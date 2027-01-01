@@ -1,0 +1,12 @@
+id: gui-callout-presentation-owner
+language: rust
+severity: error
+message: Use ui::components::paint_leader and list_fade; route geometry remains with its feature owner.
+files:
+  - crates/openlogi-desktop/src/features/keyboard/function_row.rs
+  - crates/openlogi-desktop/src/features/mouse/leader_lines.rs
+  - crates/openlogi-desktop/src/features/action_ring/editor.rs
+rule:
+  any:
+    - pattern: PathBuilder::stroke($$$)
+    - pattern: linear_gradient($$$)

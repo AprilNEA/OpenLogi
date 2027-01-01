@@ -6,15 +6,16 @@ use std::time::Duration;
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSEvent, NSRunningApplication, NSWindow, NSWorkspace};
+use objc2_app_kit::{NSEvent, NSWindow, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
-    CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListCreate,
+    CGWindowListOption, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
+use openlogi_core::app::ProcessId;
 
-use super::foreground::foreground_app_from_running_application;
+use super::foreground::application_for_process;
 use crate::{ForegroundApp, PointerContext, PointerTarget};
 
 type Dictionary = CFDictionary<CFString, CFType>;
@@ -39,12 +40,12 @@ fn number(info: &Dictionary, key: &CFString) -> Option<CFRetained<CFNumber>> {
 /// Dock and WindowManager draw Mission Control, App Exposé and Stage Manager.
 const SYSTEM_OVERLAY_OWNERS: [&str; 2] = ["com.apple.dock", "com.apple.WindowManager"];
 
-/// The previous lookup's window, keyed with its layer and owning PID so a
-/// recycled window number or layer change cannot inherit stale metadata.
+/// Keyed with its layer and owning PID so a recycled window number or layer
+/// change cannot inherit stale metadata.
 struct Resolved {
     window_id: u32,
     layer: i32,
-    process_id: Option<i32>,
+    process_id: Option<ProcessId>,
     context: PointerContext,
 }
 
@@ -56,7 +57,7 @@ static LAST_RESOLVED: Mutex<Option<Resolved>> = Mutex::new(None);
 fn classify(
     layer: i32,
     owner: Option<&ForegroundApp>,
-    process_id: Option<i32>,
+    process_id: Option<ProcessId>,
     window_id: Option<i64>,
 ) -> Option<PointerTarget> {
     if layer == CGWindowLevelForKey(CGWindowLevelKey::DesktopWindowLevelKey)
@@ -78,19 +79,10 @@ fn classify(
     })
 }
 
-fn owner_pid(info: &Dictionary) -> Option<i32> {
+fn owner_pid(info: &Dictionary) -> Option<ProcessId> {
     // SAFETY: immutable Core Graphics string constant.
     let pid = number(info, unsafe { kCGWindowOwnerPID })?.as_i32()?;
-    (pid > 0).then_some(pid)
-}
-
-fn owner_app(process_id: i32) -> Option<ForegroundApp> {
-    // This background worker has no AppKit run loop to drain temporaries.
-    // Reuse only the pure conversion; never publish a foreground Safari PID.
-    objc2::rc::autoreleasepool(|pool| {
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process_id)?;
-        foreground_app_from_running_application(&app, pool)
-    })
+    ProcessId::try_from(pid).ok()
 }
 
 /// AppKit's hit test skips click-through overlays that a `CGWindowList` scan
@@ -111,7 +103,25 @@ fn window_number_under_pointer() -> Option<isize> {
     rx.recv_timeout(MAIN_THREAD_HIT_TEST_TIMEOUT).ok()
 }
 
+/// Only a hint for the watcher. An ID on screen says nothing about the
+/// current hit target, so never use this to admit an action.
+pub(crate) fn still_on_screen(window_id: u32) -> bool {
+    let Some(ids) = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, 0) else {
+        return false;
+    };
+    (0..ids.count()).any(|index| {
+        // SAFETY: the immutable array remains alive and the index is in bounds.
+        // CGWindowListCreate stores integer CGWindowIDs in pointer slots.
+        // Never dereference them or treat them as Core Foundation objects.
+        unsafe { ids.value_at_index(index) }.addr() == window_id as usize
+    })
+}
+
 pub(crate) fn pointer_context() -> Option<PointerContext> {
+    sample().map(|(context, _)| context)
+}
+
+pub(crate) fn sample() -> Option<(PointerContext, u32)> {
     let window_number = window_number_under_pointer()?;
     let window_id = u32::try_from(window_number).ok().filter(|id| *id != 0)?;
     let windows = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
@@ -131,9 +141,9 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
         && last.layer == layer
         && last.process_id == process_id
     {
-        return Some(last.context.clone());
+        return Some((last.context.clone(), window_id));
     }
-    let owner = process_id.and_then(owner_app);
+    let owner = process_id.and_then(application_for_process);
     let target = classify(layer, owner.as_ref(), process_id, reported_window_id)?;
     let app = match target {
         PointerTarget::Window { .. } => Some(owner?),
@@ -146,7 +156,7 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
         process_id,
         context: context.clone(),
     });
-    Some(context)
+    Some((context, window_id))
 }
 
 // No public API joins AXUIElement and CGWindowID. This long-lived private SPI
@@ -174,7 +184,8 @@ pub(crate) fn pointer_target_is_focused(target: PointerTarget) -> bool {
     focused_window_id(process_id) == Some(window_id)
 }
 
-fn focused_window_id(pid: i32) -> Option<u64> {
+fn focused_window_id(pid: ProcessId) -> Option<u64> {
+    let pid = i32::try_from(pid.get()).ok()?;
     let get_window_id = (*WINDOW_ID)?;
     objc2::rc::autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -251,11 +262,11 @@ mod tests {
             classify(
                 level(CGWindowLevelKey::NormalWindowLevelKey),
                 None,
-                Some(41),
+                ProcessId::new(41),
                 Some(7)
             ),
             Some(PointerTarget::Window {
-                process_id: 41,
+                process_id: ProcessId::new(41).unwrap(),
                 window_id: 7
             })
         );
@@ -266,9 +277,9 @@ mod tests {
         let normal = level(CGWindowLevelKey::NormalWindowLevelKey);
         for (pid, window) in [
             (None, Some(7)),
-            (Some(41), None),
-            (Some(41), Some(0)),
-            (Some(41), Some(-3)),
+            (ProcessId::new(41), None),
+            (ProcessId::new(41), Some(0)),
+            (ProcessId::new(41), Some(-3)),
         ] {
             assert_eq!(classify(normal, None, pid, window), None);
         }
@@ -279,7 +290,7 @@ mod tests {
         let dock = level(CGWindowLevelKey::DockWindowLevelKey);
         for owner in SYSTEM_OVERLAY_OWNERS {
             assert_eq!(
-                classify(dock, Some(&app(owner)), Some(41), Some(7)),
+                classify(dock, Some(&app(owner)), ProcessId::new(41), Some(7)),
                 Some(PointerTarget::Desktop)
             );
         }
@@ -292,7 +303,7 @@ mod tests {
             classify(
                 floating,
                 Some(&app("com.apple.notificationcenterui")),
-                Some(41),
+                ProcessId::new(41),
                 Some(7)
             ),
             Some(PointerTarget::Unavailable)

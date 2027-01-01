@@ -13,7 +13,7 @@ use openlogi_core::binding::{
     Action, ButtonId, FlashBinding, FlashBindingsState, FlashHost, FlashWrite, GamingLayout,
     MouseButtonNumber, RefusedSlot, Slot, SlotIntent,
 };
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 
 use super::AppState;
 use crate::state::DeviceRecord;
@@ -96,7 +96,7 @@ impl AppState {
 /// mouse with no configuration key has nothing configured.
 fn flash_view(
     config: &Config,
-    key: Option<&str>,
+    key: Option<&ConfigKey>,
     layout: &GamingLayout,
     state: Option<&FlashBindingsState>,
     host: FlashHost,
@@ -161,22 +161,22 @@ fn agent_note(button: ButtonId, state: Option<&FlashBindingsState>) -> SlotNote 
 }
 
 /// The actions the picker adds for a flash-bindings mouse: the functions
-/// only its firmware runs, and every button past five its report can press,
-/// [`REPORT_BUTTONS_MAX`] included. The mouse's own profiles reach that far
+/// only its firmware runs, and every button its report can press that the
+/// catalog does not offer, [`REPORT_BUTTONS_MAX`] included. The mouse's own profiles reach that far
 /// (a G700's default layout presses buttons up to eleven), and writing a
 /// button the picker offers never takes one the agent needs: the planner
 /// routes its slots around every button a profile presses natively. The
 /// flash runs no per-app action, so an app profile is offered none of them.
 pub(crate) fn picker_extras(app_scope: bool) -> &'static [Action] {
     static EXTRAS: LazyLock<Vec<Action>> = LazyLock::new(|| {
-        MOUSE_ONLY_FUNCTIONS
-            .into_iter()
-            .chain(
-                (6..=REPORT_BUTTONS_MAX)
-                    .filter_map(|number| MouseButtonNumber::try_new(number).ok())
-                    .map(Action::MouseButton),
-            )
-            .collect()
+        let catalog = Action::catalog();
+        let presses = (1..=REPORT_BUTTONS_MAX)
+            .filter_map(|number| MouseButtonNumber::try_new(number).ok())
+            .filter_map(|button| {
+                FlashBinding::MouseButtons(button.mask()).action(FlashHost::CURRENT.modifiers)
+            })
+            .filter(|action| !catalog.contains(action));
+        MOUSE_ONLY_FUNCTIONS.into_iter().chain(presses).collect()
     });
     if app_scope { &[] } else { EXTRAS.as_slice() }
 }
@@ -188,7 +188,9 @@ mod tests {
 
     use super::*;
 
-    const KEY: &str = "receiver:C531:slot:1";
+    fn key() -> ConfigKey {
+        ConfigKey::legacy_model("receiver:C531:slot:1")
+    }
 
     const LINUX: FlashHost = FlashHost {
         modifiers: openlogi_core::binding::ModifierHost::Other,
@@ -207,7 +209,7 @@ mod tests {
                 .bindings
                 .insert(*button, Binding::Single(action.clone()));
         }
-        config.devices.insert(KEY.into(), device);
+        config.devices.insert(key(), device);
         config
     }
 
@@ -227,11 +229,8 @@ mod tests {
             word_offset: 0,
         };
         state.slots[10] = FlashBinding::Function(FlashFunction::Other(0x99));
-        let view = flash_view(&config(&[]), Some(KEY), &G700, Some(&state), LINUX);
-        assert_eq!(
-            view.shown.get(&ButtonId::G6),
-            Some(&Action::MouseButton(number(6)))
-        );
+        let view = flash_view(&config(&[]), Some(&key()), &G700, Some(&state), LINUX);
+        assert_eq!(view.shown.get(&ButtonId::G6), Some(&Action::MouseButton6));
         assert_eq!(
             view.shown.get(&ButtonId::G8),
             Some(&Action::ShowBatteryLevel)
@@ -259,7 +258,7 @@ mod tests {
             (ButtonId::G7, Action::Copy),
             (ButtonId::G8, Action::Paste),
         ]);
-        let view = flash_view(&config, Some(KEY), &G700, Some(&state), LINUX);
+        let view = flash_view(&config, Some(&key()), &G700, Some(&state), LINUX);
         assert_eq!(view.notes.get(&ButtonId::G6), Some(&SlotNote::OnMouse));
         assert_eq!(
             view.notes.get(&ButtonId::G7),
@@ -282,13 +281,19 @@ mod tests {
             hook: openlogi_core::binding::AgentButtonHook::Blind,
             ..LINUX
         };
-        let view = flash_view(&config, Some(KEY), &G700, Some(&factory_state()), windows);
+        let view = flash_view(
+            &config,
+            Some(&key()),
+            &G700,
+            Some(&factory_state()),
+            windows,
+        );
         assert_eq!(
             view.notes.get(&ButtonId::LeftClick),
             Some(&SlotNote::PrimaryKept)
         );
         assert_eq!(view.notes.get(&ButtonId::G7), Some(&SlotNote::Unavailable));
-        let view = flash_view(&config, Some(KEY), &G700, Some(&factory_state()), LINUX);
+        let view = flash_view(&config, Some(&key()), &G700, Some(&factory_state()), LINUX);
         assert_eq!(
             view.notes.get(&ButtonId::G7),
             Some(&SlotNote::ByOpenLogi(None))
@@ -298,7 +303,7 @@ mod tests {
     #[test]
     fn an_action_on_the_selected_device_says_why_the_mouse_keeps_its_slot() {
         let config = config(&[(ButtonId::G8, Action::ToggleSmartShift)]);
-        let view = flash_view(&config, Some(KEY), &G700, Some(&factory_state()), LINUX);
+        let view = flash_view(&config, Some(&key()), &G700, Some(&factory_state()), LINUX);
         assert_eq!(view.notes.get(&ButtonId::G8), Some(&SlotNote::DeviceAction));
     }
 
@@ -306,7 +311,7 @@ mod tests {
     fn nothing_is_claimed_before_the_agent_answers() {
         let view = flash_view(
             &config(&[(ButtonId::G7, Action::Copy)]),
-            Some(KEY),
+            Some(&key()),
             &G700,
             None,
             LINUX,
@@ -327,7 +332,7 @@ mod tests {
                 profile,
                 ..factory_state()
             };
-            flash_view(&config(&[]), Some(KEY), &G700, Some(&state), LINUX).status
+            flash_view(&config(&[]), Some(&key()), &G700, Some(&state), LINUX).status
         };
         assert_eq!(
             status(FlashWrite::Pending, Some(0)),
@@ -353,15 +358,16 @@ mod tests {
         assert!(picker_extras(true).is_empty());
         let extras = picker_extras(false);
         assert!(extras.contains(&Action::ShowBatteryLevel));
-        assert!(extras.contains(&Action::MouseButton(number(6))));
-        assert!(
-            extras.contains(&Action::MouseButton(number(9))),
-            "a button past the eight operating systems name stays assignable"
-        );
-        assert!(
-            extras.contains(&Action::MouseButton(number(REPORT_BUTTONS_MAX))),
-            "the last button the report carries is offered too"
-        );
+        let catalog = Action::catalog();
+        for number in 1..=REPORT_BUTTONS_MAX {
+            let press = FlashBinding::MouseButtons(1 << (number - 1))
+                .action(LINUX.modifiers)
+                .expect("a button press is an action");
+            assert!(
+                catalog.contains(&press) != extras.contains(&press),
+                "button {number} is offered once, by the catalog or here"
+            );
+        }
         assert!(
             !extras.contains(&Action::DpiShift),
             "a held DPI shift would run on the selected device, not the G700"

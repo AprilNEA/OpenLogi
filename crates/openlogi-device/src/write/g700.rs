@@ -26,7 +26,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hidpp::{
     channel::HidppChannel,
-    protocol::v10::Hidpp10Error,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
     register::{
         battery::{self, StatusReading},
         current_profile::{CurrentProfile, read_current_profile},
@@ -172,11 +172,10 @@ fn directory_places(page: &Page) -> Vec<(u8, u8)> {
 #[must_use]
 pub fn find_g700_route(inventories: &[DeviceInventory]) -> Option<DeviceRoute> {
     inventories.iter().find_map(|inventory| {
-        let receiver = &inventory.receiver;
         inventory
             .paired
             .iter()
-            .find(|paired| is_g700(receiver.vendor_id, receiver.product_id, paired.slot))
+            .find(|paired| is_g700(inventory.receiver.usb_id(), paired.slot))
             .and_then(|paired| DeviceRoute::for_slot(inventory, paired.slot))
     })
 }
@@ -185,7 +184,7 @@ pub fn find_g700_route(inventories: &[DeviceInventory]) -> Option<DeviceRoute> {
 pub(crate) struct G700Link {
     chan: Arc<HidppChannel>,
     route: DeviceRoute,
-    device_index: u8,
+    device_index: DeviceIndex,
     /// The node's register phase, held for as long as the link lives:
     /// HID++ 1.0 replies carry no software id, and every `0xA2` reply has the
     /// same header, so another process's register traffic on the node must
@@ -222,7 +221,7 @@ impl G700Link {
             return Err(registers_busy());
         };
         let device_index = match link.device_indexes() {
-            [index] => *index,
+            [index] => DeviceIndex::new(*index),
             candidates => answering_index(chan, shared.node(), candidates).await?,
         };
         Ok(Some(Self {
@@ -237,16 +236,15 @@ impl G700Link {
         &self.chan
     }
 
-    pub(crate) fn device_index(&self) -> u8 {
+    pub(crate) fn device_index(&self) -> DeviceIndex {
         self.device_index
     }
 }
 
 /// The link of the G700 `shared` addresses, if it addresses one.
 fn link_of(shared: &SharedChannel) -> Option<Link> {
-    let chan = shared.channel();
-    g700_link(chan.vendor_id, chan.product_id)
-        .filter(|link| link.addresses_g700(shared.device_index()))
+    g700_link(shared.channel().usb_id())
+        .filter(|link| link.addresses_g700(shared.device_index().get()))
 }
 
 /// The G700's register phase stayed held past its wait.
@@ -284,7 +282,7 @@ pub async fn with_g700_registers<T>(
 pub(crate) async fn wired_device_index(
     chan: &HidppChannel,
     node: &NodeId,
-) -> Result<u8, WriteError> {
+) -> Result<DeviceIndex, WriteError> {
     answering_index(chan, node, Link::Cable.device_indexes()).await
 }
 
@@ -294,7 +292,7 @@ pub(crate) async fn wired_device_index(
 /// pay again. The answer belongs to the OS node, so a mouse that comes back
 /// as a different node is asked afresh; an index that stops answering is
 /// passed over and the next one that answers replaces it.
-static ANSWERED_AT: LazyLock<Mutex<HashMap<NodeId, u8>>> = LazyLock::new(Mutex::default);
+static ANSWERED_AT: LazyLock<Mutex<HashMap<NodeId, DeviceIndex>>> = LazyLock::new(Mutex::default);
 
 /// The first of `candidates` whose current-profile register answers, with
 /// its value or with a register error — either way a device is there. The
@@ -303,16 +301,16 @@ async fn answering_index(
     chan: &HidppChannel,
     node: &NodeId,
     candidates: &[u8],
-) -> Result<u8, WriteError> {
+) -> Result<DeviceIndex, WriteError> {
     let answered_at = || ANSWERED_AT.lock().unwrap_or_else(PoisonError::into_inner);
     let last = answered_at()
         .get(node)
         .copied()
-        .filter(|index| candidates.contains(index));
+        .filter(|index| candidates.contains(&index.get()));
     let ordered = last.into_iter().chain(
         candidates
             .iter()
-            .copied()
+            .map(|index| DeviceIndex::new(*index))
             .filter(|index| Some(*index) != last),
     );
     for index in ordered {
@@ -321,7 +319,7 @@ async fn answering_index(
                 answered_at().insert(node.clone(), index);
                 return Ok(index);
             }
-            Err(error) => debug!(index, ?error, "no G700 answers at this index"),
+            Err(error) => debug!(index = index.get(), ?error, "no G700 answers at this index"),
         }
     }
     answered_at().remove(node);
@@ -366,7 +364,7 @@ async fn read_identity(link: &G700Link) -> Result<G700Identity, configure::G700E
         })?;
     Ok(G700Identity {
         route: link.route.to_string(),
-        device_index: link.device_index,
+        device_index: link.device_index.get(),
         readable_pages,
         directory: directory_places(&directory),
     })
@@ -375,7 +373,7 @@ async fn read_identity(link: &G700Link) -> Result<G700Identity, configure::G700E
 async fn read_g700_memory_on_channel(
     chan: &HidppChannel,
     route: DeviceRoute,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<G700MemoryDump, WriteError> {
     let current_profile = read_current_profile(chan, device_index).await;
     let resolution = read_current_resolution(chan, device_index).await;
@@ -387,12 +385,12 @@ async fn read_g700_memory_on_channel(
         && battery.is_err()
     {
         debug!(
-            device_index,
+            device_index = device_index.get(),
             ?current_profile,
             "no settings register answered — no G700 here"
         );
         return Err(WriteError::DeviceUnreachable {
-            index: device_index,
+            index: device_index.get(),
         });
     }
 
@@ -426,7 +424,7 @@ async fn read_g700_memory_on_channel(
 
     Ok(G700MemoryDump {
         route,
-        device_index,
+        device_index: device_index.get(),
         current_profile,
         resolution,
         report_interval,
@@ -441,6 +439,8 @@ mod tests {
     use hidpp::register::current_profile::CurrentProfile;
 
     use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+
+    use hidpp::protocol::DeviceIndex;
 
     use super::{
         G700Identity, G700Link, find_g700_route, read_g700_memory, read_g700_memory_on_channel,
@@ -499,7 +499,7 @@ mod tests {
             ScriptedRawHidChannel::with_dynamic_responder(move |request| respond(&image, request));
         let chan = scripted_channel(raw).await;
 
-        let dump = read_g700_memory_on_channel(&chan, receiver_route(), 1)
+        let dump = read_g700_memory_on_channel(&chan, receiver_route(), DeviceIndex::new(1))
             .await
             .unwrap();
 
@@ -534,7 +534,8 @@ mod tests {
             ScriptedRawHidChannel::with_responder(|request| Some(register_error(request, 0x09)));
         let chan = scripted_channel(raw).await;
 
-        let result = read_g700_memory_on_channel(&chan, receiver_route(), 1).await;
+        let result =
+            read_g700_memory_on_channel(&chan, receiver_route(), DeviceIndex::new(1)).await;
 
         assert!(
             matches!(result, Err(WriteError::DeviceUnreachable { index: 1 })),
@@ -649,7 +650,7 @@ mod tests {
 
         let link = G700Link::on_shared(&shared).await.unwrap().unwrap();
 
-        assert_eq!(link.device_index(), 0x00);
+        assert_eq!(link.device_index(), DeviceIndex::new(0x00));
         assert_eq!(indexes(), [0xff, 0x00], "0xFF first, then 0x00");
         drop(link);
 
@@ -657,7 +658,7 @@ mod tests {
         // it does not wait out 0xFF's silence again.
         let link = G700Link::on_shared(&shared).await.unwrap().unwrap();
 
-        assert_eq!(link.device_index(), 0x00);
+        assert_eq!(link.device_index(), DeviceIndex::new(0x00));
         assert_eq!(indexes(), [0xff, 0x00, 0x00]);
     }
 
@@ -675,7 +676,7 @@ mod tests {
         });
         let chan = scripted_channel(raw).await;
 
-        let dump = read_g700_memory_on_channel(&chan, receiver_route(), 1)
+        let dump = read_g700_memory_on_channel(&chan, receiver_route(), DeviceIndex::new(1))
             .await
             .unwrap();
 

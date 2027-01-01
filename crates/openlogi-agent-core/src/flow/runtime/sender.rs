@@ -14,40 +14,40 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use futures_concurrency::future::Join as _;
 use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
-use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
+use openlogi_flow::session::TrustedInitialState;
+use openlogi_flow::transport::{FlowConnection, message_envelope};
 use openlogi_hid::{
-    ChannelPool, DeviceIoGate, HostSwitchError, PreparedHostSwitch, prepare_host_switch,
+    ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
+    PrepareHostSwitchError, PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
+use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
-    AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, after_switch,
+    AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, TransferId, after_switch,
 };
 use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, ReceiverAccess};
 
 #[cfg(test)]
 mod tests;
 
-/// Longest wait for the exclusive receiver lease.
 const LEASE_BUDGET: Duration = Duration::from_secs(2);
-/// Longest preparation of one device's switch.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longest wait for the peer's answer to a request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest wait for one switch write.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The agent's device access a sender needs.
 #[derive(Clone)]
 pub(crate) struct FlowHardware {
-    /// Opens the device channels.
+    pub(crate) registry: ChannelRegistry,
     pub(crate) channel_pool: ChannelPool,
     /// Orders device I/O with the other receiver users.
     pub(crate) receiver_access: ReceiverAccess,
@@ -55,25 +55,21 @@ pub(crate) struct FlowHardware {
     pub(crate) device_io: DeviceIoGate,
 }
 
-/// How an outgoing transfer ended.
 #[derive(Debug, PartialEq)]
 pub(super) enum SendReport {
-    /// Nothing reached the peer or a device.
     NotStarted(&'static str),
-    /// The peer refused the transfer.
+    /// The follow-up paused or ended before any request was sent.
+    Withdrawn,
     Rejected(proto::HandoffRejectReason),
     /// No write started; the peer was told to disarm.
     Cancelled(proto::HandoffCancelReason),
-    /// The peer reported the outcome.
     Finished(proto::HandoffResult),
     /// A write started, and no result arrived before the deadline or the
     /// runtime stopped.
     NoResult,
 }
 
-/// One prepared write. Implemented by [`PreparedHostSwitch`]; tests script it.
 pub(super) trait Switch: Send {
-    /// Issue the write.
     fn apply(self) -> impl Future<Output = Result<bool, HostSwitchError>> + Send;
 }
 
@@ -83,22 +79,24 @@ impl Switch for PreparedHostSwitch {
     }
 }
 
-/// The parts of one transfer the negotiation phase needs.
 pub(super) struct Negotiation<S> {
     pub(super) connection: Arc<FlowConnection>,
-    pub(super) transfer_id: u64,
+    pub(super) transfer_id: TransferId,
     pub(super) entry: proto::EntryPoint,
-    /// The devices in request order, each with its prepared write.
+    /// In request order.
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
-    /// Fed by the actor when the peer's result arrives.
     pub(super) result: oneshot::Receiver<proto::HandoffResult>,
+    /// Set when the devices only follow an earlier crossing. No write starts
+    /// once that plan no longer stands.
+    pub(super) follows: Option<Validity>,
+    /// Goes along when the pointer crosses with the devices.
+    pub(super) clipboard: ClipboardSync,
+    pub(super) state: watch::Receiver<TrustedInitialState>,
     pub(super) stop: watch::Receiver<bool>,
-    /// Closed while the agent suspends device I/O.
     pub(super) device_io: DeviceIoGate,
 }
 
-/// Take the lease and prepare the switches. The lease is held until the
-/// writes are done.
+/// The lease is held until the writes are done.
 pub(super) async fn acquire_and_prepare(
     hardware: &FlowHardware,
     devices: &[OutgoingDevice],
@@ -109,67 +107,92 @@ pub(super) async fn acquire_and_prepare(
     ),
     SendReport,
 > {
-    let lease = acquire(&hardware.receiver_access)
+    let started = Instant::now();
+    let routes = devices.iter().map(|device| device.route.clone()).collect();
+    let lease = acquire(&hardware.receiver_access, routes)
         .await
         .ok_or(SendReport::NotStarted("the receivers stayed busy"))?;
     if !hardware.device_io.allows_io() {
         return Err(SendReport::NotStarted("device I/O is suspended"));
     }
+    debug!(
+        elapsed_ms = started.elapsed().as_millis(),
+        "Flow receiver lease acquired"
+    );
     let switches = prepare_all(devices, |device| async move {
-        let switch =
-            prepare_host_switch(&hardware.channel_pool, &device.route, device.slot.get()).await?;
+        let started = Instant::now();
+        let switch = if let Some(shared) = hardware.registry.lookup(&device.route) {
+            prepare_host_switch_on(&shared, device.slot.into(), PREPARE_TIMEOUT).await?
+        } else {
+            prepare_host_switch(
+                &hardware.channel_pool,
+                &device.route,
+                device.slot.into(),
+                PREPARE_TIMEOUT,
+            )
+            .await?
+        };
+        debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Flow device switch prepared"
+        );
         Ok(switch.is_required().then_some(switch))
     })
     .await?;
     Ok((lease, switches))
 }
 
-/// Prepare every device's switch, or none. `prepare` answers `None` for a
-/// device already on the peer's slot.
+/// `prepare` answers `None` for a device already on the peer's slot.
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
-/// while a keyboard stayed behind its mouse.
+/// while a keyboard stayed behind its mouse. A claimed device that does not
+/// answer in time is left out instead: that is what tells that it is away.
 async fn prepare_all<'a, S, Prepare, Prepared>(
     devices: &'a [OutgoingDevice],
     prepare: Prepare,
 ) -> Result<Vec<(proto::DeviceIdentity, S)>, SendReport>
 where
     Prepare: Fn(&'a OutgoingDevice) -> Prepared,
-    Prepared: Future<Output = Result<Option<S>, HostSwitchError>>,
+    Prepared: Future<Output = Result<Option<S>, PrepareHostSwitchError>>,
 {
+    // Device-addressed reads can overlap across receiver slots. The channel
+    // serializes identical headers; writes still wait for every check and
+    // follow the configured pointing-device-first handoff order.
+    let reads: Vec<_> = devices.iter().map(prepare).collect();
     let mut switches = Vec::with_capacity(devices.len());
-    for device in devices {
-        match tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await {
-            Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
-            Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
-            Ok(Err(error)) => {
-                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
-                return Err(SendReport::NotStarted("a device could not be prepared"));
+    for (device, result) in devices.iter().zip(reads.join().await) {
+        match result {
+            Err(PrepareHostSwitchError::NoAnswer(_)) if device.claimed => {
+                debug!(route = %device.route, "a device a Flow peer holds does not answer here");
             }
-            Err(_) => {
-                warn!(route = %device.route, "preparing the Flow switch timed out; no device moves");
+            Ok(Some(switch)) => switches.push((device.identity.clone(), switch)),
+            Ok(None) => debug!(route = %device.route, "device already on the peer's slot"),
+            Err(error) => {
+                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
                 return Err(SendReport::NotStarted("a device could not be prepared"));
             }
         }
     }
     if switches.is_empty() {
-        return Err(SendReport::NotStarted("every device is on the peer's slot"));
+        return Err(SendReport::NotStarted("no device here has to switch"));
     }
     Ok(switches)
 }
 
-async fn acquire(access: &ReceiverAccess) -> Option<ExclusiveReceiverLease> {
+async fn acquire(
+    access: &ReceiverAccess,
+    routes: Vec<DeviceRoute>,
+) -> Option<ExclusiveReceiverLease> {
     tokio::time::timeout(
         LEASE_BUDGET,
-        access.acquire_exclusive(ExclusiveAccessReason::HostTransition),
+        access.acquire_exclusive(ExclusiveAccessReason::HostTransition(routes)),
     )
     .await
     .ok()
 }
 
-/// Request the transfer, write the switches, and settle it. `lease` is
-/// released as soon as the writes end.
+/// `lease` is released as soon as the writes end.
 pub(super) async fn negotiate<S: Switch>(
     negotiation: Negotiation<S>,
     lease: impl Send,
@@ -180,22 +203,30 @@ pub(super) async fn negotiate<S: Switch>(
         entry,
         switches,
         result,
+        follows,
+        clipboard,
+        state,
         mut stop,
         device_io,
     } = negotiation;
+    let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
+    if withdrawn() {
+        return SendReport::Withdrawn;
+    }
     let mut request = proto::HandoffRequest {
-        transfer_id,
+        transfer_id: transfer_id.get(),
         devices: switches
             .iter()
             .map(|(identity, _)| identity.clone())
             .collect(),
         sent_at_ms: unix_millis(),
+        state_revision: Some(state.borrow().peer_state.revision),
         ..Default::default()
     };
     *request.entry.get_or_insert_default() = entry;
     let requested_at = Instant::now();
     let accept = match call(&connection, &request).await {
-        Ok(Answer::Accept(accept)) if accept.transfer_id == transfer_id => accept,
+        Ok(Answer::Accept(accept)) if accept.transfer_id == transfer_id.get() => accept,
         Ok(Answer::Reject(reason)) => return SendReport::Rejected(reason),
         Ok(Answer::Accept(_)) | Err(()) => {
             // The peer may have armed; no write started.
@@ -212,15 +243,29 @@ pub(super) async fn negotiate<S: Switch>(
         return await_result(result, accepted_at + NETWORK_SLACK, stop).await;
     }
 
+    debug!(
+        elapsed_ms = requested_at.elapsed().as_millis(),
+        "Flow peer accepted transfer"
+    );
+    if follows.is_none() {
+        clipboard.offer(&connection);
+    }
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
-    let mut stopping = false;
+    let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
     for (_, switch) in switches {
-        stopping = stopping || *stop.borrow_and_update();
+        if *stop.borrow_and_update() {
+            unwritten = proto::HandoffCancelReason::Shutdown;
+        } else if withdrawn() {
+            unwritten = proto::HandoffCancelReason::Superseded;
+        }
         // The request's round trip can outlast an open gate. The transport
         // would refuse the write, but a refused write counts as started and
         // leaves the peer waiting out its window instead of disarming.
-        if stopping || !device_io.allows_io() || !schedule.may_write(Instant::now()) {
+        if unwritten != proto::HandoffCancelReason::SwitchFailed
+            || !device_io.allows_io()
+            || !schedule.may_write(Instant::now())
+        {
             outcomes.push(SwitchOutcome::NotWritten);
             continue;
         }
@@ -228,25 +273,31 @@ pub(super) async fn negotiate<S: Switch>(
             match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
                 Ok(Ok(_)) => SwitchOutcome::Written,
                 Ok(Err(error)) => {
-                    warn!(%error, transfer = transfer_id, "Flow switch write failed");
+                    warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
                     SwitchOutcome::Failed
                 }
                 Err(_) => {
-                    warn!(transfer = transfer_id, "Flow switch write timed out");
+                    warn!(transfer = transfer_id.get(), "Flow switch write timed out");
                     SwitchOutcome::Failed
                 }
             },
         );
     }
+    debug!(
+        elapsed_ms = accepted_at.elapsed().as_millis(),
+        "Flow switch writes finished"
+    );
     drop(lease);
 
-    match after_switch(&outcomes, stopping) {
+    match after_switch(&outcomes, unwritten) {
         AfterSwitch::Cancel(reason) => {
             cancel(&connection, transfer_id, reason).await;
             SendReport::Cancelled(reason)
         }
         // Shutting down: nobody is left to act on the result.
-        AfterSwitch::AwaitResult if stopping => SendReport::NoResult,
+        AfterSwitch::AwaitResult if unwritten == proto::HandoffCancelReason::Shutdown => {
+            SendReport::NoResult
+        }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
     }
 }
@@ -260,9 +311,8 @@ async fn call(connection: &FlowConnection, request: &proto::HandoffRequest) -> R
     let envelope = message_envelope(FrameKind::HandoffRequest, request).map_err(|error| {
         warn!(%error, "could not encode a Flow handoff request");
     })?;
-    let response = tokio::time::timeout(REQUEST_TIMEOUT, connection.call(envelope))
+    let response = crate::flow::within(REQUEST_TIMEOUT, connection.call(envelope))
         .await
-        .unwrap_or(Err(TransportError::StreamTimeout))
         .map_err(|error| debug!(%error, "Flow handoff request failed"))?;
     match response.kind {
         FrameKind::HandoffAccept => response
@@ -286,20 +336,24 @@ async fn call(connection: &FlowConnection, request: &proto::HandoffRequest) -> R
     }
 }
 
-async fn cancel(connection: &FlowConnection, transfer_id: u64, reason: proto::HandoffCancelReason) {
+async fn cancel(
+    connection: &FlowConnection,
+    transfer_id: TransferId,
+    reason: proto::HandoffCancelReason,
+) {
     let cancel = proto::HandoffCancel {
-        transfer_id,
+        transfer_id: transfer_id.get(),
         reason: reason.into(),
         ..Default::default()
     };
-    let delivered = match message_envelope(FrameKind::HandoffCancel, &cancel) {
-        Ok(envelope) => tokio::time::timeout(NOTIFY_TIMEOUT, connection.notify(envelope))
+    let delivered = crate::flow::within(NOTIFY_TIMEOUT, async {
+        connection
+            .notify(message_envelope(FrameKind::HandoffCancel, &cancel)?)
             .await
-            .unwrap_or(Err(TransportError::StreamTimeout)),
-        Err(error) => Err(error),
-    };
+    })
+    .await;
     if let Err(error) = delivered {
-        debug!(%error, transfer = transfer_id, "Flow handoff cancel not delivered");
+        debug!(%error, transfer = transfer_id.get(), "Flow handoff cancel not delivered");
     }
 }
 
@@ -316,14 +370,14 @@ async fn await_result(
     }
 }
 
-/// A fresh transfer id. Ids must be unique, not secret: `RandomState` keys
-/// are random per process, and each id hashes a counter and the clock.
-pub(super) fn new_transfer_id() -> u64 {
+/// Ids must be unique, not secret: `RandomState` keys are random per process,
+/// and each id hashes a counter and the clock.
+pub(super) fn new_transfer_id() -> TransferId {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = RandomState::new()
             .hash_one((COUNTER.fetch_add(1, Ordering::Relaxed), SystemTime::now()));
-        if id != 0 {
+        if let Some(id) = TransferId::new(id) {
             return id;
         }
     }

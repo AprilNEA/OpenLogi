@@ -114,7 +114,6 @@ fn each_device_is_announced_on_its_own() {
 fn a_recharge_while_muted_still_ends_the_discharge() {
     let mut watch = LowBatteryWatch::default();
     assert!(watch.observe("mouse", &discharging(15)));
-    // The user turns the notices off; the mouse charges, then runs low again.
     watch.observe_muted("mouse", &discharging(80));
     watch.observe_muted("mouse", &discharging(15));
     assert!(

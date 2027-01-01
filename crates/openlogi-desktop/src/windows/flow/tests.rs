@@ -1,9 +1,16 @@
 use std::collections::BTreeMap;
 
-use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use openlogi_core::device::UnitId;
+
+use std::time::Duration;
+
+use gpui::{
+    AppContext as _, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    TestAppContext, VisualTestContext, point, px, size,
+};
 use gpui_kit::component::Root;
 use openlogi_core::config::{
-    Config, FlowConfigParts, FlowDevice, FlowHostSlot, FlowLayout, FlowPeer, FlowPublicKey,
+    Config, FlowConfigParts, FlowDevice, FlowHostSlot, FlowLayout, FlowPeer, FlowPublicKey, UiScale,
 };
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_ipc::{
@@ -19,7 +26,7 @@ use crate::services::ipc::{Command, PairFlowPeer};
 use crate::state::Sources;
 use crate::state::tests::direct_inventory;
 
-const MOUSE: [u8; 4] = [0xa3, 0x93, 0xca, 0xe0];
+const MOUSE: UnitId = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
 
 fn name(name: &str) -> FlowPeerName {
     FlowPeerName::new(name).unwrap()
@@ -33,12 +40,11 @@ fn public_key(byte: u8) -> FlowPublicKey {
     FlowPublicKey::from_bytes([byte; 32])
 }
 
-/// Flow on, with `Work PC` to the right and `Lab` paired but not placed.
 fn config() -> Config {
-    let mut config = Config::ephemeral();
-    config.flow = FlowConfig::try_from(FlowConfigParts {
+    let flow = FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard: true,
         peers: vec![
             FlowPeer {
                 name: name("Work PC"),
@@ -58,11 +64,12 @@ fn config() -> Config {
         devices: Vec::new(),
     })
     .unwrap();
-    config
+    Config {
+        flow,
+        ..Config::default()
+    }
 }
 
-/// A connected agent that sees one mouse, with `Work PC` reachable and `Lab`
-/// offline.
 fn snapshot() -> AgentSnapshot {
     AgentSnapshot {
         status: AgentStatus {
@@ -98,19 +105,33 @@ fn snapshot() -> AgentSnapshot {
                 },
             ],
             pairing: None,
+            edge_off: None,
         },
         config_revision: openlogi_core::config::ConfigRevision::default(),
     }
+}
+
+fn report_edge_off(visual: &mut VisualTestContext, edge_off: Option<FlowEdgeOff>) {
+    let mut reported = snapshot();
+    reported.flow.edge_off = edge_off;
+    visual.update(|_, cx| {
+        AppState::update(cx, |state, cx| {
+            state
+                .apply_agent_snapshot(&reported, &AssetResolver::new(), &[])
+                .events
+                .emit(cx);
+        });
+    });
+    draw(visual);
 }
 
 fn open_window(cx: &mut TestAppContext) -> &mut VisualTestContext {
     open_window_to_agent(cx).0
 }
 
-/// The window, and the commands it sends the agent. Callers hold
-/// `LOCALE_LOCK`: a press refreshes the window, and the redraw before the
-/// release re-lays it out in whatever locale a parallel test has set, so the
-/// release misses the element the press hit.
+/// Callers hold `LOCALE_LOCK`: a press refreshes the window, and the redraw
+/// before the release re-lays it out in whatever locale a parallel test has
+/// set, so the release misses the element the press hit.
 fn open_window_to_agent(
     cx: &mut TestAppContext,
 ) -> (&mut VisualTestContext, UnboundedReceiver<Command>) {
@@ -130,7 +151,11 @@ fn open_window_to_agent(
         });
     });
     let (_, visual) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| FlowView::new(window, cx));
+        let view = cx.new(|cx| FlowView {
+            // As on Windows. These tests run on the other systems.
+            syncs_clipboard: true,
+            ..FlowView::new(window, cx)
+        });
         Root::new(view, window, cx)
     });
     draw(visual);
@@ -146,6 +171,21 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("`{selector}` is drawn"));
     visual.simulate_click(bounds.center(), Modifiers::none());
+    draw(visual);
+}
+
+/// A focused button needs both the press and the release, and a dialog it
+/// closed has to fade out.
+fn press(visual: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    visual.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke });
+    draw(visual);
+    visual.executor().advance_clock(Duration::from_secs(1));
     draw(visual);
 }
 
@@ -165,10 +205,8 @@ fn health(visual: &mut VisualTestContext) -> FlowHealth {
     visual.update(|_, cx| AppState::try_read(cx).unwrap().flow_readiness().health)
 }
 
-/// The path a user takes after pairing: pick the peer, send the mouse to it
-/// on channel 2, then move it with the keyboard. The mouse reaches this
-/// computer on the lowest channel the peer left free, and Flow is ready only
-/// once a device follows.
+/// The mouse reaches this computer on the lowest channel the peer left free,
+/// and Flow is ready only once a device follows.
 #[gpui::test]
 fn a_peer_gets_a_device_and_moves_with_the_arrow_keys(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -192,6 +230,12 @@ fn a_peer_gets_a_device_and_moves_with_the_arrow_keys(cx: &mut TestAppContext) {
         .unwrap()]
     );
     assert_eq!(health(visual), FlowHealth::Ready);
+    // While the agent says no edge can switch from here, the connected peer
+    // is no route.
+    report_edge_off(visual, Some(FlowEdgeOff::NoPointer));
+    assert_eq!(health(visual), FlowHealth::Blocked);
+    report_edge_off(visual, None);
+    assert_eq!(health(visual), FlowHealth::Ready);
     assert!(
         visual.debug_bounds("flow-self-unit:a393cae0-1").is_none(),
         "the peer's inspector edits only the peer's channel"
@@ -211,8 +255,6 @@ fn a_peer_gets_a_device_and_moves_with_the_arrow_keys(cx: &mut TestAppContext) {
     assert_eq!(flow(visual).devices()[0].self_slot(), slot(2));
 }
 
-/// An unplaced peer gets an edge from the inspector, then moves by drag; the
-/// tray empties once it is placed.
 #[gpui::test]
 fn an_unplaced_peer_is_placed_from_the_inspector_and_dragged(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -244,8 +286,6 @@ fn an_unplaced_peer_is_placed_from_the_inspector_and_dragged(cx: &mut TestAppCon
     assert!(visual.debug_bounds("flow-slot-Bottom").is_none());
 }
 
-/// The toolbar switch and the trigger choice write `[flow]`, and removing a
-/// peer asks first, then forgets its key and edge.
 #[gpui::test]
 fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -253,6 +293,8 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
 
     click(visual, "flow-trigger-modifier");
     assert!(flow(visual).require_modifier);
+    click(visual, "flow-clipboard-control");
+    assert!(!flow(visual).clipboard);
     click(visual, "flow-enabled");
     assert!(!flow(visual).enabled);
     assert_eq!(health(visual), FlowHealth::Off);
@@ -263,8 +305,18 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
         flow(visual).peer("Work PC").is_some(),
         "removing waits for confirmation"
     );
-    visual.simulate_keystrokes("enter");
-    draw(visual);
+    press(visual, "enter");
+    assert!(
+        visual.debug_bounds("dialog-0").is_none(),
+        "Enter answers the confirmation"
+    );
+    assert!(
+        flow(visual).peer("Work PC").is_some(),
+        "a destructive confirmation answers Enter with Cancel"
+    );
+    click(visual, "flow-remove");
+    press(visual, "tab");
+    press(visual, "enter");
     let flow = flow(visual);
     assert!(flow.peer("Work PC").is_none());
     assert!(flow.layout().is_empty());
@@ -274,7 +326,35 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
     );
 }
 
-/// The agent's snapshot, with pairing at `phase`.
+/// The window's size is also its minimum. At 125% the clipboard switch stays in
+/// it, in a long translation too.
+#[gpui::test]
+fn the_clipboard_switch_fits_the_window_at_125_percent(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let visual = open_window(cx);
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(980.), px(640.)));
+    visual.simulate_resize(window.size);
+    visual.update(|_, cx| {
+        AppState::update(cx, |state, cx| {
+            state.commit_ui_scale(UiScale::ExtraLarge).emit(cx);
+        });
+    });
+    for (locale, synced) in [("en", false), ("de", true)] {
+        rust_i18n::set_locale(locale);
+        visual.update(|window, _| window.refresh());
+        draw(visual);
+        let inspector = visual.debug_bounds("flow-inspector").unwrap();
+        let switch = visual.debug_bounds("flow-clipboard-control").unwrap();
+        assert!(
+            window.contains(&switch.bottom_right()) && inspector.contains(&switch.origin),
+            "{locale}: {switch:?} is outside {inspector:?}"
+        );
+        click(visual, "flow-clipboard-control");
+        assert_eq!(flow(visual).clipboard, synced, "{locale}");
+    }
+    rust_i18n::set_locale("en");
+}
+
 fn show_pairing(visual: &mut VisualTestContext, phase: FlowPairingPhase) {
     let mut snapshot = snapshot();
     snapshot.flow.pairing = Some(phase);
@@ -301,8 +381,6 @@ fn row_of(key: u8) -> &'static str {
     format!("flow-pair-peer-{}", public_key(key)).leak()
 }
 
-/// Add Computer opens pairing, and Pair pairs with the computer picked in
-/// the list. A computer already added is listed but cannot be picked.
 #[gpui::test]
 fn adding_a_computer_pairs_with_the_one_picked(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -330,8 +408,6 @@ fn adding_a_computer_pairs_with_the_one_picked(cx: &mut TestAppContext) {
     assert_eq!(target, FlowPairTarget::Nearby(public_key(9)));
 }
 
-/// Once the agent has saved the computer, the dialog closes, pairing stops,
-/// and the inspector shows the computer so it can get a side.
 #[gpui::test]
 fn a_saved_computer_closes_the_dialog_and_is_selected(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -365,8 +441,8 @@ fn a_saved_computer_closes_the_dialog_and_is_selected(cx: &mut TestAppContext) {
     );
 }
 
-/// Escape closes the dialog, and pairing with it, even once the row that had
-/// focus is gone with the step it was on. Enter alone closes nothing.
+/// Escape closes the dialog even once the row that had focus is gone with the
+/// step it was on.
 #[gpui::test]
 fn closing_the_dialog_stops_pairing(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();

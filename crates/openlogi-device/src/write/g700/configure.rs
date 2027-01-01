@@ -9,7 +9,7 @@ use std::fmt;
 
 use hidpp::{
     channel::HidppChannel,
-    protocol::v10::Hidpp10Error,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
     register::{
         current_profile::{CurrentProfile, read_current_profile, write_current_profile},
         onboard_memory::{
@@ -366,7 +366,7 @@ impl fmt::Display for IdentityDiff<'_> {
 
 async fn restore_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     backup: Vec<(u8, Page)>,
 ) -> Result<Vec<RestoredPage>, G700Error> {
     let mut pages = Vec::with_capacity(backup.len());
@@ -465,7 +465,7 @@ pub async fn set_g700_profile_dpi(
 
 async fn set_profile_dpi_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     change: ProfileDpiChange,
 ) -> Result<ProfileDpiWrite, G700Error> {
     let (page, (before, after)) = rewrite_profile(chan, device_index, change.profile, |page| {
@@ -521,7 +521,7 @@ pub async fn set_g700_profile_report_interval(
 
 async fn set_profile_rate_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     change: ProfileRateChange,
 ) -> Result<ProfileRateWrite, G700Error> {
     let (page, before) = rewrite_profile(chan, device_index, change.profile, |page| {
@@ -549,7 +549,7 @@ pub(super) fn profile_interval_valid(interval: ReportInterval) -> bool {
 /// page. The base is read so it can be trusted (see [`read_trusted`]).
 async fn rewrite_profile<T>(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     profile: u8,
     edit: impl FnOnce(&Page) -> (Page, T),
 ) -> Result<(u8, T), G700Error> {
@@ -582,7 +582,7 @@ pub async fn set_g700_report_interval(
 
 pub(super) async fn set_report_interval_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     interval: ReportInterval,
 ) -> Result<ReportInterval, G700Error> {
     let register = G700Register::ReportInterval;
@@ -610,7 +610,7 @@ pub async fn set_g700_resolution(
 
 pub(super) async fn set_resolution_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     resolution: Resolution,
 ) -> Result<Resolution, G700Error> {
     let register = G700Register::CurrentResolution;
@@ -638,7 +638,7 @@ pub async fn set_g700_current_profile(
 
 pub(super) async fn set_current_profile_on(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     profile: CurrentProfile,
 ) -> Result<CurrentProfile, G700Error> {
     if let CurrentProfile::Index(index) = profile {
@@ -680,7 +680,7 @@ fn applied<T: PartialEq>(
 /// same twice.
 pub(super) async fn read_trusted(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     page: u8,
 ) -> Result<Page, G700Error> {
     let first = read(chan, device_index, page).await?;
@@ -693,7 +693,7 @@ pub(super) async fn read_trusted(
 
 pub(super) async fn read(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     page: u8,
 ) -> Result<Page, G700Error> {
     read_page(chan, device_index, page)

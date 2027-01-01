@@ -8,7 +8,7 @@ use openlogi_core::binding::{
     Action, AgentButtonHook, Binding, ButtonId, FlashWrite, G700, MouseButtonNumber, RefusedSlot,
     SlotIntent,
 };
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
 };
@@ -17,6 +17,7 @@ use openlogi_core::hid::{FlashProfileEdit, ProfileIndex};
 use super::super::Orchestrator;
 use super::flash_devices;
 use crate::observable::ObservableState;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 
 fn g700_inventory(online: bool) -> DeviceInventory {
     DeviceInventory {
@@ -46,7 +47,7 @@ fn g700_inventory(online: bool) -> DeviceInventory {
     }
 }
 
-fn g700_key() -> String {
+fn g700_key() -> ConfigKey {
     flash_devices(&Config::default(), &[g700_inventory(true)])
         .pop()
         .expect("the G700 is a flash-bindings mouse")
@@ -65,9 +66,15 @@ fn config_binding(button: ButtonId, action: Action) -> Config {
     let mut config = Config::default();
     let key = g700_key();
     config.select_flash_profile(&key, OTHER);
-    config.set_binding(&key, ButtonId::G6, Binding::Single(Action::Paste));
+    config.edit_device(&key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G6, Binding::Single(Action::Paste));
+    });
     config.select_flash_profile(&key, EDITED);
-    config.set_binding(&key, button, Binding::Single(action));
+    config.edit_device(&key, |device| {
+        device.bindings.insert(button, Binding::Single(action));
+    });
     config
 }
 
@@ -82,6 +89,18 @@ fn routed() -> SlotIntent {
 
 fn orchestrator(config: Config) -> Orchestrator {
     Orchestrator::new(config, Arc::new(ObservableState::new("test".to_string())))
+}
+
+/// Apply an enumeration that found `inventories`.
+fn refresh(orch: &mut Orchestrator, inventories: &[DeviceInventory]) {
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: inventories.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 }
 
 fn route(orch: &Orchestrator) -> openlogi_hid::DeviceRoute {
@@ -103,7 +122,7 @@ fn only_a_mouse_that_reports_flash_bindings_is_one() {
 #[test]
 fn an_online_g700_is_asked_for_its_configured_bindings_once() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     assert_eq!(
         orch.shared.flash_writes.state(&route).write,
@@ -131,7 +150,7 @@ fn an_online_g700_is_asked_for_its_configured_bindings_once() {
             "{intents:?}"
         );
     }
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     assert_eq!(orch.flash_asked.requested.get(&route), Some(&asked));
 
     let maps = orch.shared.hook_maps.read().expect("maps");
@@ -156,9 +175,9 @@ fn an_online_g700_is_asked_for_its_configured_bindings_once() {
 #[test]
 fn a_mouse_that_sleeps_is_synced_again_when_it_returns() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
-    orch.refresh_inventory(&[g700_inventory(false)], &[], false);
+    refresh(&mut orch, &[g700_inventory(false)]);
     assert!(orch.flash_asked.requested.is_empty());
     assert!(
         orch.shared
@@ -169,14 +188,14 @@ fn a_mouse_that_sleeps_is_synced_again_when_it_returns() {
             .is_empty(),
         "an offline mouse runs nothing"
     );
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     assert!(orch.flash_asked.requested.contains_key(&route));
 }
 
 #[test]
 fn a_config_change_asks_the_flash_again() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     orch.reload_config(config_binding(ButtonId::G6, Action::None));
     let slot = usize::from(G700.slot_of(ButtonId::G6).expect("slot"));
@@ -192,7 +211,7 @@ fn a_config_change_asks_the_flash_again() {
 #[test]
 fn selecting_another_profile_to_edit_asks_the_flash_nothing() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     let asked = orch.flash_asked.requested[&route].clone();
     let mut config = config_binding(ButtonId::G6, Action::Copy);
@@ -211,7 +230,7 @@ fn a_disabled_g700_is_left_alone() {
         device.enabled = false;
     }
     let mut orch = orchestrator(config);
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     assert!(orch.flash_asked.requested.is_empty());
     assert_eq!(
         orch.shared.flash_writes.state(&route(&orch)).write,
@@ -233,7 +252,7 @@ fn a_disabled_g700_is_left_alone() {
 #[test]
 fn disable_g700_before_flash_admission_boundary() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     assert_eq!(
         orch.shared.flash_writes.state(&route).write,
@@ -276,10 +295,10 @@ fn disable_g700_before_flash_admission_boundary() {
 #[tokio::test]
 async fn a_profile_selection_waits_for_the_flash_write_asked_before_it() {
     let mut orch = orchestrator(Config::default());
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     let shared = orch.shared.clone();
-    let earlier = shared.flash_order.request(&route);
+    let earlier = shared.write_orders.flash.request(&route);
     let (release, released) = tokio::sync::oneshot::channel::<()>();
     let write = tokio::spawn(earlier.in_order(|| async move {
         released.await.ok();
@@ -345,7 +364,7 @@ impl crate::flash_writes::FlashExecutor for Plays {
 #[tokio::test(start_paused = true)]
 async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     let route = route(&orch);
     assert_eq!(orch.online_flash_routes(), std::slice::from_ref(&route));
     orch.shared.flash_writes.start(Plays(0));
@@ -354,12 +373,8 @@ async fn a_profile_switched_on_the_mouse_is_synced_and_announced() {
         tokio::task::yield_now().await;
     }
     assert_eq!(orch.shared.flash_writes.played(&route), Some(Some(0)));
-    let epoch = |orch: &Orchestrator| {
-        orch.settings_epochs
-            .iter()
-            .find(|(known, _)| *known == route)
-            .map_or(0, |(_, epoch)| *epoch)
-    };
+    let epoch =
+        |orch: &Orchestrator| orch.observable.snapshot().inventory[0].paired[0].settings_revision;
     let before = epoch(&orch);
 
     orch.follow_played_profile(&route, Some(0));
@@ -413,7 +428,7 @@ fn wired_g700_inventory() -> DeviceInventory {
 #[test]
 fn a_wired_g700_is_a_flash_mouse_without_bindings() {
     let mut orch = orchestrator(Config::default());
-    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    refresh(&mut orch, &[wired_g700_inventory()]);
     let [device] = orch.flash_devices.as_slice() else {
         panic!("one flash mouse: {:?}", orch.flash_devices);
     };
@@ -434,7 +449,7 @@ fn a_wired_g700_is_a_flash_mouse_without_bindings() {
 #[tokio::test(start_paused = true)]
 async fn wired_g700_initial_profile_poll_boundary() {
     let mut orch = orchestrator(Config::default());
-    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    refresh(&mut orch, &[wired_g700_inventory()]);
     let route = route(&orch);
     assert_eq!(
         orch.shared.flash_writes.state(&route).write,
@@ -447,7 +462,7 @@ async fn wired_g700_initial_profile_poll_boundary() {
         tokio::task::yield_now().await;
     }
     assert_eq!(orch.shared.flash_writes.played(&route), Some(Some(0)));
-    orch.refresh_inventory(&[wired_g700_inventory()], &[], false);
+    refresh(&mut orch, &[wired_g700_inventory()]);
     assert_eq!(
         orch.shared.flash_writes.state(&route).write,
         FlashWrite::Idle,
@@ -477,7 +492,7 @@ fn keyless_g700_sync_preserves_hook_routes_boundary() {
 
     let mut orch = orchestrator(config_binding(ButtonId::G6, Action::Copy));
     let both = [g700_inventory(true), wired_g700_inventory()];
-    orch.refresh_inventory(&both, &[], false);
+    refresh(&mut orch, &both);
     let wireless = orch
         .flash_devices
         .iter()
@@ -516,7 +531,7 @@ fn keyless_g700_sync_preserves_hook_routes_boundary() {
         routed,
         "the wired mouse's sync routes nothing here"
     );
-    orch.refresh_inventory(&both, &[], false);
+    refresh(&mut orch, &both);
     assert_eq!(published(&orch), routed, "a rebuild keeps them");
 
     let mut config = config_binding(ButtonId::G6, Action::Copy);
@@ -537,18 +552,20 @@ fn keyless_g700_sync_preserves_hook_routes_boundary() {
 /// focused app is marked so, on its own profile's page, and no other.
 #[test]
 fn flash_pointer_profile_focus_boundary() {
-    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::app::{ForegroundApp, ProcessId};
     use openlogi_hook::{PointerContext, PointerTarget};
 
     let mut config = config_binding(ButtonId::G6, Action::Copy);
-    config.set_per_app_binding(&g700_key(), "browser", ButtonId::G6, Some(Action::Undo));
+    config.edit_device(&g700_key(), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::G6, Some(Action::Undo));
+    });
     let mut orch = orchestrator(config);
-    orch.refresh_inventory(&[g700_inventory(true)], &[], false);
+    refresh(&mut orch, &[g700_inventory(true)]);
     orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
     orch.set_pointer_context(PointerContext {
         app: Some(ForegroundApp::unnamed("browser".into())),
         target: PointerTarget::Window {
-            process_id: 41,
+            process_id: ProcessId::new(41).expect("a process id"),
             window_id: 7,
         },
     });

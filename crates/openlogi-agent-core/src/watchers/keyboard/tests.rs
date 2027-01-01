@@ -3,7 +3,6 @@ use crate::receiver_access::ReceiverAccess;
 use openlogi_core::binding::Action;
 use openlogi_hid::{CaptureChannelSlot, ChannelRegistry};
 
-/// The Search key (`0x1b04` control `0x00d4`).
 const SEARCH_KEY: ButtonId = ButtonId::control(0x00d4);
 
 fn target() -> KeyboardTarget {
@@ -12,14 +11,16 @@ fn target() -> KeyboardTarget {
             vendor_id: 0x046d,
             product_id: 0xc548,
         },
+        resumes: 0,
     }
 }
 
-/// A published spec for the keyboard at `route`, named `config_key`.
-fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
+fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
     KeyboardSpec {
         config_key: config_key.to_owned(),
         route,
+        resumes: 0,
+        online: true,
         wanted: dispatch(Action::MissionControl).keys.controls,
         grid: dispatch(Action::MissionControl).keys.grid,
         gaming: GamingWanted::default(),
@@ -28,7 +29,6 @@ fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
     }
 }
 
-/// A second keyboard: a keypad wired next to the receiver keyboard.
 fn keypad_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -36,24 +36,18 @@ fn keypad_route() -> DeviceRoute {
     }
 }
 
-fn slots(
-    entries: impl IntoIterator<Item = (DeviceRoute, KeyboardSlot)>,
-) -> HashMap<DeviceRoute, KeyboardSlot> {
-    entries.into_iter().collect()
-}
-
 fn session_id(epoch: u64) -> HidppSessionId {
-    HidppSessionId::with_epoch("keyboard-a", epoch)
+    HidppSessionId::with_epoch(&ConfigKey::legacy_model("keyboard-a"), epoch)
 }
 
 fn dispatch(action: Action) -> KeyboardDispatchPlan {
     KeyboardDispatchPlan {
-        config_key: "keyboard-a".to_owned(),
+        config_key: ConfigKey::legacy_model("keyboard-a"),
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
-            controls: BTreeMap::from([(0x00d4, SEARCH_KEY)]),
-            grid: BTreeMap::new(),
+            controls: BTreeSet::from([ControlId(0x00d4)]),
+            grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
         },
     }
@@ -85,14 +79,14 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
     let mut requests = access.subscribe_requests();
 
     spec_tx.send_replace(Arc::new(vec![
-        spec_at("keyboard-a", target().route),
-        spec_at("keypad", keypad_route()),
+        spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+        spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
     ]));
     spec_rx
         .changed()
         .await
         .expect("spec publication should remain open");
-    let wanted = wanted_sessions(*requests.borrow(), &spec_rx.borrow());
+    let wanted = wanted_sessions(&requests.borrow(), &spec_rx.borrow());
     assert_eq!(
         wanted
             .iter()
@@ -103,7 +97,7 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
     );
 
     let session_lease = access
-        .try_acquire_for_session()
+        .try_acquire_for_session(&[target().route])
         .expect("the test session should hold shared access");
     let exclusive = tokio::spawn({
         let access = access.clone();
@@ -118,13 +112,27 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
         .await
         .expect("request publication should remain open");
     assert!(
-        wanted_sessions(*requests.borrow(), &spec_rx.borrow()).is_empty(),
+        wanted_sessions(&requests.borrow(), &spec_rx.borrow()).is_empty(),
         "a queued request should retire every keyboard's capture without waiting for a tick"
     );
 
     exclusive.abort();
     let _ = exclusive.await;
     drop(session_lease);
+
+    let _moving = futures_lite::future::poll_once(access.acquire_exclusive(
+        crate::receiver_access::ExclusiveAccessReason::HostTransition(vec![target().route]),
+    ))
+    .await
+    .expect("nothing holds the transition up");
+    assert_eq!(
+        wanted_sessions(&requests.borrow(), &spec_rx.borrow())
+            .iter()
+            .map(|(target, _)| target.route.clone())
+            .collect::<Vec<_>>(),
+        [keypad_route()],
+        "a host transition retires only the capture on the keyboard it moves"
+    );
 }
 
 #[test]
@@ -156,9 +164,8 @@ fn binding_changes_refresh_without_rearming_hardware() {
     assert_eq!(session.dispatch(), &new_dispatch);
 }
 
-/// A per-app profile that binds one more key changes the plan, not the
-/// target (#2140): the session stays active, and the new divert set reaches
-/// it. A plan with the same divert set publishes nothing.
+/// A per-app profile that binds one more key changes the plan, not the target
+/// (#2140).
 #[tokio::test]
 async fn divert_set_changes_reach_the_running_session_in_place() {
     let access = ReceiverAccess::default();
@@ -168,11 +175,9 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         Arc::default(),
         Arc::default(),
         DeviceAccess {
-            channel: CaptureChannelSlot::default(),
-            registry: ChannelRegistry::default(),
             receiver_access: access,
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         },
         ring,
     )
@@ -185,13 +190,12 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
     per_app
         .bindings
         .insert(backlight_down, Binding::Single(Action::Copy));
-    per_app.keys.controls.insert(0x01a1, backlight_down);
-    // A keypad grid key bound by the same profile joins in place too.
+    per_app.keys.controls.insert(ControlId(0x01a1));
     let grid_key = ButtonId::grid(openlogi_core::binding::GridKey::TopLeft);
     per_app
         .bindings
         .insert(grid_key, Binding::Single(Action::Paste));
-    per_app.keys.grid.insert(1, grid_key);
+    per_app.keys.grid.insert(GridKey::TopLeft);
 
     let resets_profile = reconcile_session(
         &mut session,
@@ -248,44 +252,51 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
 
 #[test]
 fn target_changes_freeze_dispatch_until_teardown_finishes() {
-    let mut session = live_session(7);
-    let old_dispatch = session.dispatch().clone();
-    let replacement = KeyboardTarget {
+    let new_route = KeyboardTarget {
         route: DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc52b,
         },
+        ..target()
     };
-    let new_dispatch = dispatch(Action::ShowDesktop);
+    let resumed = KeyboardSpec {
+        resumes: 1,
+        ..spec_at(&ConfigKey::legacy_model("keyboard"), target().route)
+    };
+    for replacement in [new_route, KeyboardTarget::for_spec(&resumed)] {
+        let mut session = live_session(7);
+        let old_dispatch = session.dispatch().clone();
+        let new_dispatch = dispatch(Action::ShowDesktop);
 
-    assert!(
-        replacement != *session.target(),
-        "the test must require different firmware capture"
-    );
-    assert_eq!(
-        session.reconcile_with(Some((&replacement, &new_dispatch)), |_, _| {
-            CaptureSessionStop::Shutdown
-        }),
-        ReconcileAction::Retiring
-    );
-    assert!(!session.is_active());
-    assert_eq!(session.dispatch(), &old_dispatch);
+        assert!(
+            replacement != *session.target(),
+            "the test must require different firmware capture"
+        );
+        assert_eq!(
+            session.reconcile_with(Some((&replacement, &new_dispatch)), |_, _| {
+                CaptureSessionStop::Shutdown
+            }),
+            ReconcileAction::Retiring
+        );
+        assert!(!session.is_active());
+        assert_eq!(session.dispatch(), &old_dispatch);
+    }
 }
 
 #[test]
 fn suspended_device_io_disables_retry_deadlines() {
-    let retry_at = tokio::time::Instant::now() + RETRY_DELAY;
-    let slots = slots([(
-        target().route,
-        KeyboardSlot::recovering(None, Some(retry_at)),
-    )]);
+    let now = tokio::time::Instant::now();
+    let retry_at = now + RETRY_DELAY;
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &rearm),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), false, &slots),
+        next_deadline(&ReceiverRequestState::default(), false, &slots, &rearm),
         None,
         "keyboard retries must stay dormant until visible resume",
     );
@@ -298,16 +309,19 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
     let exclusive = access
         .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing)
         .await;
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, tokio::time::Instant::now());
+    tokio::time::advance(RETRY_DELAY).await;
     let restart_at = tokio::time::Instant::now();
-    let slots = slots([(
-        target().route,
-        KeyboardSlot::recovering(None, Some(restart_at)),
-    )]);
 
-    assert_eq!(next_deadline(*requests.borrow(), true, &slots), None);
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &rearm),
+        None
+    );
     drop(exclusive);
     assert_eq!(
-        next_deadline(*requests.borrow(), true, &slots),
+        next_deadline(&requests.borrow(), true, &slots, &rearm),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
@@ -316,19 +330,13 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
 #[test]
 fn the_earliest_keyboard_retry_sets_the_deadline() {
     let now = tokio::time::Instant::now();
-    let slots = slots([
-        (
-            target().route,
-            KeyboardSlot::recovering(None, Some(now + RETRY_DELAY * 2)),
-        ),
-        (
-            keypad_route(),
-            KeyboardSlot::recovering(None, Some(now + RETRY_DELAY)),
-        ),
-    ]);
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, now + RETRY_DELAY);
+    rearm.failed_online(&keypad_route(), now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &rearm),
         Some(now + RETRY_DELAY)
     );
 }
@@ -340,6 +348,7 @@ fn input_is_matched_to_its_own_keyboard_route() {
         (
             KeyboardTarget {
                 route: keypad_route(),
+                ..target()
             },
             dispatch(Action::ShowDesktop),
         ),
@@ -366,8 +375,8 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
 
     for shutdown_requested in [false, true] {
         let (spec_tx, specs) = watch::channel(Arc::new(vec![
-            spec_at("keyboard-a", target().route),
-            spec_at("keypad", keypad_route()),
+            spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+            spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
         ]));
         let capture = CaptureChannelSlot::default();
         // A missing inventory channel makes the real session task fail without
@@ -381,7 +390,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -400,8 +409,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         }));
 
         for _ in 0..3 {
-            // Poll the actual manager and its detached forwarder/session tasks
-            // through repeated failures. Each poll must return to event wait.
+            // Through repeated failures, each poll must return to event wait.
             for _ in 0..4 {
                 assert!(poll_once(&mut manager).await.is_none());
                 tokio::task::yield_now().await;
@@ -421,18 +429,14 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
     }
 }
 
-/// Two published keyboards get two concurrent sessions, one per route, and
-/// withdrawing one retires only its own.
 #[tokio::test(start_paused = true)]
 async fn each_published_keyboard_runs_its_own_session() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: ChannelRegistry::default(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -448,13 +452,13 @@ async fn each_published_keyboard_runs_its_own_session() {
         events,
     };
     let mut state = KeyboardManagerState::new(actions.dispatcher());
-    let both = [
-        spec_at("keyboard-a", target().route),
-        spec_at("keypad", keypad_route()),
-    ];
+    let both = Arc::new(vec![
+        spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+        spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
+    ]);
 
     state
-        .reconcile(ReceiverRequestState::default(), true, &both, &channels)
+        .reconcile(&ReceiverRequestState::default(), &both, &channels)
         .await;
     for route in [target().route, keypad_route()] {
         assert!(
@@ -468,7 +472,11 @@ async fn each_published_keyboard_runs_its_own_session() {
     }
 
     state
-        .reconcile(ReceiverRequestState::default(), true, &both[..1], &channels)
+        .reconcile(
+            &ReceiverRequestState::default(),
+            &Arc::new(both[..1].to_vec()),
+            &channels,
+        )
         .await;
     assert!(
         state.slots[&target().route]
@@ -488,8 +496,8 @@ async fn each_published_keyboard_runs_its_own_session() {
 /// `0x1b04` index of the keyboard [`publish_search_keyboard`] scripts.
 const REPROG: u8 = 2;
 
-/// A keyboard at `route` whose only `0x1b04` control is the divertable
-/// Search key. `setCidReporting` writes are echoed.
+/// The Search key is the only `0x1b04` control. `setCidReporting` writes are
+/// echoed.
 async fn publish_search_keyboard(
     registry: &ChannelRegistry,
     node_id: &str,
@@ -549,6 +557,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     use openlogi_device::test_support::{republish_scripted_channel, withdraw_scripted_channel};
     use std::time::Duration;
 
+    let idle = ReceiverRequestState::default();
     let route = target().route;
     let registry = ChannelRegistry::default();
     let (shared, handle) = tokio::time::timeout(
@@ -560,11 +569,10 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
         registry: registry.clone(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -579,18 +587,18 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         access: device_access,
         events,
     };
-    let published = [spec_at("keyboard-a", route.clone())];
-    let (_spec_tx, specs) = watch::channel(Arc::new(published.to_vec()));
+    let published = Arc::new(vec![spec_at(
+        &ConfigKey::legacy_model("keyboard-a"),
+        route.clone(),
+    )]);
+    let (_spec_tx, specs) = watch::channel(published.clone());
     let requests = access.subscribe_requests();
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let wait = Duration::from_secs(5);
 
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the first reconcile arms the keyboard");
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
+        .await
+        .expect("the first reconcile arms the keyboard");
     tokio::time::timeout(wait, async {
         while search_key_writes(&handle).is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -621,26 +629,20 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     // The production loop expedites owed restores on a registry change.
     republish_scripted_channel(&registry, "keyboard", &shared);
     state.expedite_pending_restores();
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the reconcile after the republish finishes its restore");
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
+        .await
+        .expect("the reconcile after the republish finishes its restore");
     assert!(
         !state.has_pending_restores(),
         "the restore lands on the republished channel"
     );
     assert_eq!(search_key_writes(&handle), [true, false]);
 
-    // Only the restart pacing remains; once it elapses the keyboard re-arms.
+    // Only the restart pacing remains.
     tokio::time::sleep(RETRY_DELAY).await;
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the reconcile after the restart pacing finishes");
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
+        .await
+        .expect("the reconcile after the restart pacing finishes");
     assert!(
         state
             .slots
@@ -707,64 +709,185 @@ fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
     let m2 = CapturedInput::ButtonDown(ButtonId::ModeKey(ModeKey::M2));
     let mut profiles = GKeyProfiles::default();
     let keyboard = target().route;
+    let first = session_id(7).epoch();
+    let next = session_id(8).epoch();
+    let last = session_id(9).epoch();
 
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, first, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, m2),
+        profiles.resolve(&keyboard, first, mode, m2),
         Resolved::SelectedProfile
     );
     assert_eq!(
         profiles.resolve(
             &keyboard,
-            7,
+            first,
             mode,
             CapturedInput::ButtonUp(ButtonId::ModeKey(ModeKey::M2))
         ),
         Resolved::Ignored
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, first, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M2)
     );
     // Pressing the profile already running changes nothing, so it ends no
     // held G-key.
-    assert_eq!(profiles.resolve(&keyboard, 7, mode, m2), Resolved::Ignored);
+    assert_eq!(
+        profiles.resolve(&keyboard, first, mode, m2),
+        Resolved::Ignored
+    );
     // A reconnect is a new session: it starts on M1 like the firmware.
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // A wake inside the same session puts the keyboard back on M1 too.
-    profiles.resolve(&keyboard, 8, mode, m2);
+    profiles.resolve(&keyboard, next, mode, m2);
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::Interrupted),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::Interrupted),
         Resolved::Dispatch(CapturedInput::Interrupted)
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // Another keyboard never runs this one's profile.
-    profiles.resolve(&keyboard, 9, mode, m2);
+    profiles.resolve(&keyboard, last, mode, m2);
     assert_eq!(
-        profiles.resolve(&keypad_route(), 9, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keypad_route(), last, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // Nine keys: M2 is a key of its own and G1 stays on its M1 binding.
     assert_eq!(
-        profiles.resolve(&keyboard, 9, GamingKeyMode::NineButtons, m2),
+        profiles.resolve(&keyboard, last, GamingKeyMode::NineButtons, m2),
         Resolved::Dispatch(m2)
     );
     assert_eq!(
         profiles.resolve(
             &keyboard,
-            9,
+            last,
             GamingKeyMode::NineButtons,
             CapturedInput::ButtonDown(g1)
         ),
         g1_on(GKeyProfile::M1)
     );
+}
+
+/// The registry has no channel, so every arming attempt fails.
+struct UnreachableKeyboard {
+    state: KeyboardManagerState,
+    channels: KeyboardSessionChannels,
+    event_rx: mpsc::UnboundedReceiver<KeyboardSessionEvent>,
+    requests: watch::Receiver<ReceiverRequestState>,
+    actions: crate::runtime::ActionRuntime,
+}
+
+impl UnreachableKeyboard {
+    fn new() -> Self {
+        let access = ReceiverAccess::default();
+        let (_signal, device_io) = openlogi_hid::device_io_channel();
+        let device_access = DeviceAccess {
+            receiver_access: access.clone(),
+            device_io,
+            ..crate::test_support::device_access()
+        };
+        let (ring, _ring_rx) = mpsc::unbounded_channel();
+        let actions = crate::runtime::ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            device_access.clone(),
+            ring,
+        )
+        .unwrap();
+        let (events, event_rx) = mpsc::unbounded_channel();
+        Self {
+            state: KeyboardManagerState::new(actions.dispatcher()),
+            channels: KeyboardSessionChannels {
+                access: device_access,
+                events,
+            },
+            event_rx,
+            requests: access.subscribe_requests(),
+            actions,
+        }
+    }
+
+    async fn reconcile(&mut self, spec: &KeyboardSpec) {
+        self.state
+            .reconcile(
+                &ReceiverRequestState::default(),
+                &Arc::new(vec![spec.clone()]),
+                &self.channels,
+            )
+            .await;
+    }
+
+    async fn delay_after_failure(&mut self, spec: &KeyboardSpec) -> std::time::Duration {
+        self.reconcile(spec).await;
+        assert!(
+            self.state.slots.contains_key(&spec.route),
+            "a due attempt starts a session"
+        );
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), self.event_rx.recv())
+            .await
+            .expect("the failed attempt reports its completion within 5 s")
+            .expect("the manager keeps its event channel");
+        let (_spec_tx, specs) = watch::channel(Arc::new(vec![spec.clone()]));
+        assert!(
+            self.state
+                .handle_session_event(event, true, &self.requests, &specs)
+        );
+        let deadline = self
+            .state
+            .deadline(&ReceiverRequestState::default(), true, &specs.borrow())
+            .expect("the failed attempt is retried");
+        deadline - tokio::time::Instant::now()
+    }
+}
+
+/// A keyboard paired to two slots of one receiver answers on one of them, and
+/// the other stays offline for as long as the pairing exists. Arming it fails
+/// every time, so the attempts must thin out instead of repeating every second.
+#[tokio::test(start_paused = true)]
+async fn an_offline_keyboard_backs_off_until_it_comes_online() {
+    let mut keyboard = UnreachableKeyboard::new();
+    let offline = KeyboardSpec {
+        online: false,
+        ..spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route)
+    };
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        let delay = keyboard.delay_after_failure(&offline).await;
+        delays.push(delay.as_secs());
+        tokio::time::advance(delay).await;
+    }
+    assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+
+    let delay = keyboard.delay_after_failure(&offline).await;
+    assert_eq!(delay.as_secs(), 60);
+    keyboard.reconcile(&offline).await;
+    assert!(
+        !keyboard.state.slots.contains_key(&offline.route),
+        "a republished offline keyboard keeps waiting"
+    );
+
+    let online = KeyboardSpec {
+        online: true,
+        ..offline.clone()
+    };
+    assert_eq!(
+        keyboard.delay_after_failure(&online).await,
+        RETRY_DELAY,
+        "coming online arms at once, and an online keyboard keeps the short delay"
+    );
+    tokio::time::advance(RETRY_DELAY).await;
+    assert_eq!(keyboard.delay_after_failure(&online).await, RETRY_DELAY);
+    tokio::time::advance(RETRY_DELAY).await;
+    assert_eq!(
+        keyboard.delay_after_failure(&offline).await,
+        RETRY_DELAY,
+        "going offline again starts a new backoff"
+    );
+    keyboard.actions.shutdown();
 }

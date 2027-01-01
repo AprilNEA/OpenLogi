@@ -14,22 +14,20 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// What one host's sweep found.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct LaneReport {
     /// The host triple clippy compiled for, from `rustc -vV`.
     pub(crate) lane: String,
-    /// `rustc -V` for that run.
     pub(crate) rustc: String,
     pub(crate) sites: Vec<SiteReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SiteReport {
-    /// Repository-relative path.
+    /// Repository-relative.
     pub(crate) file: String,
     pub(crate) line: usize,
-    /// 1-based column of the attribute's `#`: two attributes can share a line.
+    /// 1-based: two attributes can share a line.
     pub(crate) column: usize,
     pub(crate) lints: Vec<LintReport>,
 }
@@ -40,27 +38,21 @@ pub(crate) struct LintReport {
     pub(crate) verdict: Verdict,
 }
 
-/// One lint on one host, with its `allow` removed.
+/// With the `allow` removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verdict {
-    /// Clippy raised it, so this host needs the `allow`.
     Fires,
-    /// Clippy did not raise it on this host.
     Silent,
     /// The edited tree did not build, the name is a lint group, or the
     /// attribute names the lint more than once.
     Inconclusive,
 }
 
-/// One lint across every host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// At least one host raises it.
     Needed,
-    /// Every host ran and none raises it: remove it from the `allow`.
     Stale,
-    /// A host has no verdict for it, or could not tell.
     Inconclusive,
 }
 
@@ -70,21 +62,30 @@ pub(crate) struct Row {
     pub(crate) line: usize,
     pub(crate) column: usize,
     pub(crate) lint: String,
-    /// One entry per report, in argument order; `None` when that report has
-    /// no such site.
+    /// In argument order; `None` when that report has no such site.
     pub(crate) verdicts: Vec<Option<Verdict>>,
     pub(crate) outcome: Outcome,
 }
 
-/// Join `reports` into one row per (site, lint).
 pub(crate) fn merge(reports: &[LaneReport]) -> Vec<Row> {
-    type Key = (String, usize, usize, String);
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Key {
+        file: String,
+        line: usize,
+        column: usize,
+        lint: String,
+    }
     let mut table: BTreeMap<Key, Vec<Option<Verdict>>> = BTreeMap::new();
     for (index, report) in reports.iter().enumerate() {
         for site in &report.sites {
             for lint in &site.lints {
                 let verdicts = table
-                    .entry((site.file.clone(), site.line, site.column, lint.lint.clone()))
+                    .entry(Key {
+                        file: site.file.clone(),
+                        line: site.line,
+                        column: site.column,
+                        lint: lint.lint.clone(),
+                    })
                     .or_insert_with(|| vec![None; reports.len()]);
                 verdicts[index] = Some(lint.verdict);
             }
@@ -92,14 +93,24 @@ pub(crate) fn merge(reports: &[LaneReport]) -> Vec<Row> {
     }
     table
         .into_iter()
-        .map(|((file, line, column, lint), verdicts)| Row {
-            outcome: outcome(&verdicts),
-            file,
-            line,
-            column,
-            lint,
-            verdicts,
-        })
+        .map(
+            |(
+                Key {
+                    file,
+                    line,
+                    column,
+                    lint,
+                },
+                verdicts,
+            )| Row {
+                outcome: outcome(&verdicts),
+                file,
+                line,
+                column,
+                lint,
+                verdicts,
+            },
+        )
         .collect()
 }
 
@@ -116,7 +127,6 @@ fn outcome(verdicts: &[Option<Verdict>]) -> Outcome {
     }
 }
 
-/// A Markdown table: one column per host, then the cross-host outcome.
 pub(crate) fn render(lanes: &[&str], rows: &[Row]) -> String {
     let mut table = String::from("| Site | Lint |");
     for lane in lanes {

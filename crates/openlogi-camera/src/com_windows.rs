@@ -1,10 +1,6 @@
-//! COM apartment and Media Foundation platform lifetimes, as guards.
-//!
-//! Both Windows backends have to initialize COM — DirectShow enumeration for
-//! controls, Media Foundation for capture — and both used to do it and never
-//! tear it down, so every enumeration and every preview session left a count
-//! behind on a thread that then exited. Initialization is paired here instead,
-//! by types whose drop is the teardown.
+//! An initialization that is never torn down leaves a count behind on its
+//! thread, so each one is paired here with its teardown, by types whose drop
+//! performs it.
 //!
 //! The two halves count differently, which is why they are two guards:
 //!
@@ -29,18 +25,14 @@ use std::sync::{Mutex, PoisonError};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFShutdown, MFStartup};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-/// A COM apartment entered on the current thread, left on drop.
-///
 /// Every COM interface pointer obtained under a guard must be released **before**
 /// the guard drops. Rust drops locals in reverse declaration order, so the guard
 /// is declared first in its scope; anything that outlives it borrows it, which
 /// turns that ordering into a compile error rather than a convention.
 pub(crate) struct ComApartment {
-    /// Whether *this* guard's call incremented the thread's initialization
-    /// count. `RPC_E_CHANGED_MODE` means the thread already sits in an
-    /// incompatible apartment: both backends work under either model, so the
-    /// existing one is borrowed — but never torn down, since nothing was added
-    /// to its count.
+    /// `RPC_E_CHANGED_MODE` means the thread already sits in an incompatible
+    /// apartment: both backends work under either model, so the existing one is
+    /// borrowed — but never torn down, since nothing was added to its count.
     owned: bool,
     /// `CoUninitialize` has to run on the thread that initialized, so the guard
     /// cannot travel to another one.
@@ -48,7 +40,6 @@ pub(crate) struct ComApartment {
 }
 
 impl ComApartment {
-    /// Enter the multithreaded apartment on this thread.
     pub(crate) fn enter() -> Self {
         // SAFETY: no reserved parameter, and a single concurrency flag. The
         // returned HRESULT is a success code for both `S_OK` and `S_FALSE`,
@@ -60,8 +51,7 @@ impl ComApartment {
         }
     }
 
-    /// Start the Media Foundation platform for as long as the returned guard
-    /// lives — and no longer than this apartment, which the borrow enforces:
+    /// The guard lives no longer than this apartment, which the borrow enforces:
     /// Media Foundation's objects are COM, so the apartment has to outlive the
     /// platform, and dropping them the other way round will not compile.
     ///
@@ -96,8 +86,6 @@ impl Drop for ComApartment {
     }
 }
 
-/// The Media Foundation platform, started for as long as this guard lives.
-///
 /// `!Send` follows from the borrowed [`ComApartment`], which is itself pinned to
 /// its thread.
 pub(crate) struct MediaFoundation<'a> {
@@ -119,7 +107,6 @@ impl Drop for MediaFoundation<'_> {
     }
 }
 
-/// How many [`MediaFoundation`] guards are alive process-wide.
 fn live_guards() -> std::sync::MutexGuard<'static, usize> {
     static LIVE: Mutex<usize> = Mutex::new(0);
     // Poisoning is impossible — no holder panics — but recover rather than

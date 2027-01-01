@@ -6,7 +6,5 @@ plus `host`, which supplies it to `openlogi-device`'s entry points.
 
 The layer's contract — the `HidBackend` seam, the device-kind vocabularies,
 enumeration grace — is [`crates/openlogi-device/AGENTS.md`](../openlogi-device/AGENTS.md);
-read it before changing this crate. Serde types here ride the IPC wire
-([`crates/openlogi-ipc/AGENTS.md`](../openlogi-ipc/AGENTS.md)), and the
-cfg-gated platform code falls under
-[`.agents/rules/cross-platform.md`](../../.agents/rules/cross-platform.md).
+read it before changing this crate. The cfg-gated code falls under the
+[platform rules](../AGENTS.md#platform-code-macos-green-proves-nothing).

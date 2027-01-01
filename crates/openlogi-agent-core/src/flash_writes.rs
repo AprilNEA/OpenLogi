@@ -35,6 +35,7 @@ use openlogi_core::binding::{
     ButtonId, FlashBinding, FlashBindingsState, FlashPlan, FlashSync, FlashWrite, G700,
     MouseButtonNumber, ProfileRequest, SlotIntent,
 };
+use openlogi_core::config::ConfigKey;
 use openlogi_core::hid::ReportRate;
 use openlogi_hid::{DeviceRoute, G700DpiSave, G700Edit, G700Job};
 use tokio::sync::{Notify, watch};
@@ -67,11 +68,11 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// What a flash mouse's configuration asks of the buttons of each of its
 /// onboard profiles.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlashBindingsRequest {
     /// The configuration entry the mouse is stored under, which the record
     /// of the agent's own writes is kept by.
-    pub owner: String,
+    pub owner: ConfigKey,
     /// What each profile's configuration wants of its slots, in layout
     /// order, by the flash page the profile is stored on.
     pub pages: BTreeMap<u8, Vec<SlotIntent>>,

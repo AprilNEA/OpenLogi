@@ -2,49 +2,46 @@
 //!
 //! The OS hook callback must never wait, so it only marks the pointer as
 //! moved and wakes this thread through a [`PointerWaker`]. The thread then
-//! reads one pointer state per wake, feeds the edge detector, and reports each
-//! crossing to the Flow runtime without waiting for it. The hook reports
-//! motion before the desktop applies it, so the thread reads once more
-//! [`MOTION_SETTLE`] after the last motion. A cursor resting on an edge sends
+//! asks the session's [`PointerProbe`] once per wake what it sees, feeds the edge
+//! detector, and reports each crossing to the Flow runtime without waiting for
+//! it. A session that decides on its own that the cursor left skips the detector.
+//! The hook reports motion before the desktop applies it, so the thread asks once
+//! more [`MOTION_SETTLE`] after the last motion. A cursor resting on an edge sends
 //! no motion, so the thread also wakes itself when a pending dwell is due.
-//! Every
-//! [`GEOMETRY_REFRESH`] it reads the display layout again and replaces the
-//! edges only when the layout changed. It also places the cursor when a
-//! handoff arrives, so one thread reads and moves the cursor in one coordinate
-//! space.
+//!
+//! Every [`GEOMETRY_REFRESH`] it reads the display layout again. It replaces the
+//! edges, and tells the session which of them to watch, only when the layout
+//! changed. It also places the cursor when a handoff arrives, so one thread reads
+//! and moves the cursor in one coordinate space.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use openlogi_flow::generated as proto;
+use openlogi_core::config::FlowEdge;
 use openlogi_hook::{
-    DesktopPoint as HookPoint, DisplayBounds, PointerProbe, PointerState, WarpError,
+    DesktopPoint, EdgeSegment, ExposedEdges, KeyModifiers, PointerProbe, Sighting, WarpError,
+    connect_pointer_probe,
 };
-use tokio::sync::mpsc as async_mpsc;
+use tokio::sync::{mpsc as async_mpsc, watch};
 use tracing::{debug, warn};
 
-use super::edge::{
-    ArmedSides, DesktopPoint, DisplayRect, EdgeCrossing, EdgeDetector, EdgeDetectorParams,
-    EdgeSide, ExposedEdges,
-};
+use super::edge::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, EntrySpot};
 
-/// How often the thread reads the display layout again.
 pub(crate) const GEOMETRY_REFRESH: Duration = Duration::from_secs(2);
-/// How long after the last motion the thread reads the pointer once more.
 /// The hook reports motion before the desktop applies it, and on Linux before
 /// it sends the movement back through uinput, so the read a motion wakes can
-/// see the old position. This read sees where the cursor stopped.
+/// see the old position. A read this long after the last motion sees where the
+/// cursor stopped.
 const MOTION_SETTLE: Duration = Duration::from_millis(50);
-/// How far inside the display an arriving cursor lands. It exceeds the
-/// detector's 1 px contact tolerance, so an arrival cannot cross straight back.
+/// Exceeds the detector's 1 px contact tolerance, so an arrival cannot cross
+/// straight back.
 const ENTRY_INSET: f64 = 2.0;
 
-/// What the pointer thread watches for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PointerSettings {
-    /// The sides with a peer beyond them. [`ArmedSides::NONE`] stops detection.
+    /// [`ArmedSides::NONE`] stops detection.
     pub(crate) sides: ArmedSides,
     /// Whether Control must be held for a crossing.
     pub(crate) require_modifier: bool,
@@ -52,37 +49,11 @@ pub(crate) struct PointerSettings {
 
 enum Command {
     Configure(PointerSettings),
-    Place(proto::EntryPoint),
+    Place(EntrySpot),
     Stop,
 }
 
-/// The pointer operations the thread needs. [`PointerProbe`] provides them
-/// outside tests.
-pub(crate) trait Pointer {
-    /// Read the cursor and the held modifiers.
-    fn state(&mut self) -> Option<PointerState>;
-    /// Read the active displays.
-    fn displays(&mut self) -> Vec<DisplayBounds>;
-    /// Move the cursor.
-    fn warp(&mut self, to: HookPoint) -> Result<(), WarpError>;
-}
-
-impl Pointer for PointerProbe {
-    fn state(&mut self) -> Option<PointerState> {
-        Self::state(self)
-    }
-
-    fn displays(&mut self) -> Vec<DisplayBounds> {
-        Self::displays(self)
-    }
-
-    fn warp(&mut self, to: HookPoint) -> Result<(), WarpError> {
-        Self::warp(self, to)
-    }
-}
-
-/// Wakes the pointer thread after cursor motion. It never blocks, so the OS
-/// hook callback may call it.
+/// Never blocks, so the OS hook callback may call it.
 #[derive(Clone, Debug)]
 pub(crate) struct PointerWaker {
     moved: Arc<AtomicBool>,
@@ -90,7 +61,6 @@ pub(crate) struct PointerWaker {
 }
 
 impl PointerWaker {
-    /// Record that the cursor moved.
     pub(crate) fn moved(&self) {
         // Only the first motion since the last sample needs to wake the
         // thread; later ones fold into the same sample.
@@ -100,8 +70,8 @@ impl PointerWaker {
     }
 }
 
-/// The running pointer thread. Dropping the handle asks the thread to stop
-/// without waiting for it; [`Self::stop`] also waits.
+/// Dropping the handle asks the thread to stop without waiting for it;
+/// [`Self::stop`] also waits.
 pub(crate) struct PointerThread {
     commands: mpsc::Sender<Command>,
     waker: PointerWaker,
@@ -109,46 +79,44 @@ pub(crate) struct PointerThread {
 }
 
 impl PointerThread {
-    /// Start the thread on this session's pointer. Crossings go to
-    /// `crossings`; one that does not fit is dropped.
-    pub(crate) fn spawn(crossings: async_mpsc::Sender<EdgeCrossing>) -> std::io::Result<Self> {
-        Self::spawn_with(PointerProbe::connect, crossings)
-    }
-
-    /// Start the thread on this session's pointer, or with `probe` off on
-    /// no pointer at all, as in a session that has no probe. Such a thread
-    /// exits at once and drops `crossings`.
+    /// With `probe` off the thread has no pointer at all, as in a session that has
+    /// no probe. It then exits and drops `crossings`. `sees_edges` tells whether
+    /// the session can see the cursor reach an edge, first when the thread knows
+    /// and then on every change.
     pub(crate) fn start(
         probe: bool,
         crossings: async_mpsc::Sender<EdgeCrossing>,
+        sees_edges: watch::Sender<bool>,
     ) -> std::io::Result<Self> {
-        if probe {
-            Self::spawn(crossings)
-        } else {
-            Self::spawn_with(|| None::<PointerProbe>, crossings)
-        }
+        let connect = move |waker: PointerWaker| {
+            probe
+                .then(|| connect_pointer_probe(Arc::new(move || waker.moved())))
+                .flatten()
+        };
+        Self::spawn_with(connect, crossings, sees_edges)
     }
 
-    /// Start the thread on the pointer `connect` opens on the new thread.
-    fn spawn_with<P, F>(
-        connect: F,
+    fn spawn_with(
+        connect: impl FnOnce(PointerWaker) -> Option<Box<dyn PointerProbe>> + Send + 'static,
         crossings: async_mpsc::Sender<EdgeCrossing>,
-    ) -> std::io::Result<Self>
-    where
-        P: Pointer,
-        F: FnOnce() -> Option<P> + Send + 'static,
-    {
+        sees_edges: watch::Sender<bool>,
+    ) -> std::io::Result<Self> {
         let (commands, receiver) = mpsc::channel();
         let moved = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&moved);
         let join = thread::Builder::new()
             .name("openlogi-flow-pointer".to_owned())
             .spawn(move || {
-                let Some(pointer) = connect() else {
+                let waker = PointerWaker {
+                    moved: Arc::clone(&flag),
+                    thread: thread::current(),
+                };
+                let Some(probe) = connect(waker) else {
+                    let _ = sees_edges.send(false);
                     warn!("Flow cannot read the pointer in this session; edge handoff is off");
                     return;
                 };
-                run(pointer, &receiver, &flag, &crossings);
+                run(probe, &receiver, &flag, &crossings, &sees_edges);
             })?;
         let waker = PointerWaker {
             moved,
@@ -161,22 +129,19 @@ impl PointerThread {
         })
     }
 
-    /// The waker the OS hook callback calls on motion.
     pub(crate) fn waker(&self) -> PointerWaker {
         self.waker.clone()
     }
 
-    /// Replace what the thread watches for.
     pub(crate) fn configure(&self, settings: PointerSettings) {
         self.send(Command::Configure(settings));
     }
 
-    /// Place the cursor at a handoff's entry point.
-    pub(crate) fn place(&self, entry: proto::EntryPoint) {
+    pub(crate) fn place(&self, entry: EntrySpot) {
         self.send(Command::Place(entry));
     }
 
-    /// Stop the thread and wait for it. Blocks for at most one pointer query.
+    /// Blocks for at most one pointer query.
     pub(crate) fn stop(mut self) {
         self.send(Command::Stop);
         if let Some(join) = self.join.take()
@@ -202,14 +167,16 @@ impl Drop for PointerThread {
     }
 }
 
-fn run<P: Pointer>(
-    pointer: P,
+fn run(
+    probe: Box<dyn PointerProbe>,
     commands: &mpsc::Receiver<Command>,
     moved: &AtomicBool,
     crossings: &async_mpsc::Sender<EdgeCrossing>,
+    sees_edges: &watch::Sender<bool>,
 ) {
     let epoch = Instant::now();
-    let mut state = PointerLoop::new(pointer, Duration::ZERO);
+    let mut state = PointerLoop::new(probe, Duration::ZERO);
+    let _ = sees_edges.send(state.sees_edges);
     let mut settle_at = None;
     loop {
         loop {
@@ -222,6 +189,7 @@ fn run<P: Pointer>(
         }
         let now = epoch.elapsed();
         state.refresh(now);
+        sees_edges.send_if_modified(|seen| std::mem::replace(seen, state.sees_edges) != *seen);
         let motion = moved.swap(false, Ordering::AcqRel);
         let settled = settle_at.is_some_and(|due| due <= now);
         // Each motion pushes the follow-up read back, so a burst of motion
@@ -231,8 +199,6 @@ fn run<P: Pointer>(
         } else if settled {
             settle_at = None;
         }
-        // A cursor resting on an edge sends no motion, so a due dwell is
-        // sampled without one.
         let dwell_due = state.dwell_deadline().is_some_and(|due| due <= now);
         if (motion || settled || dwell_due)
             && let Some(crossing) = state.sample(now)
@@ -250,151 +216,174 @@ fn run<P: Pointer>(
     }
 }
 
-/// The pointer thread's state between wakes. Time is a duration from the
-/// thread's own epoch, passed in so tests control it.
-struct PointerLoop<P> {
-    pointer: P,
+/// Time is a duration from the thread's own epoch, passed in so tests control
+/// it.
+struct PointerLoop {
+    probe: Box<dyn PointerProbe>,
     params: EdgeDetectorParams,
     settings: PointerSettings,
+    /// The last layout the session showed.
     edges: ExposedEdges,
+    /// Whether the session showed its displays when last asked.
+    sees_edges: bool,
     detector: EdgeDetector,
     gate_open: bool,
+    warned_unreadable_keys: bool,
     next_refresh: Duration,
 }
 
-impl<P: Pointer> PointerLoop<P> {
-    fn new(mut pointer: P, now: Duration) -> Self {
-        let edges = exposed_edges(&pointer.displays());
+impl PointerLoop {
+    fn new(probe: Box<dyn PointerProbe>, now: Duration) -> Self {
         let params = EdgeDetectorParams::default();
-        Self {
-            detector: EdgeDetector::new(edges.clone(), ArmedSides::NONE, params),
-            pointer,
+        let mut state = Self {
+            probe,
             params,
             settings: PointerSettings::default(),
-            edges,
+            edges: ExposedEdges::default(),
+            sees_edges: false,
+            detector: EdgeDetector::new(ExposedEdges::default(), ArmedSides::NONE, params),
             gate_open: true,
+            warned_unreadable_keys: false,
             next_refresh: now + GEOMETRY_REFRESH,
-        }
+        };
+        state.read_layout();
+        state
     }
 
     fn configure(&mut self, settings: PointerSettings) {
-        if settings.sides != self.settings.sides {
-            self.detector = EdgeDetector::new(self.edges.clone(), settings.sides, self.params);
-        }
+        let rearm = settings.sides != self.settings.sides;
         self.settings = settings;
+        if rearm {
+            self.detector = EdgeDetector::new(self.edges.clone(), settings.sides, self.params);
+            self.arm();
+        }
+    }
+
+    fn arm(&mut self) {
+        let armed: Vec<EdgeSegment> = self
+            .edges
+            .segments()
+            .iter()
+            .copied()
+            .filter(|segment| self.settings.sides.contains(segment.side()))
+            .collect();
+        self.probe.arm(&armed);
     }
 
     const fn next_refresh(&self) -> Duration {
         self.next_refresh
     }
 
-    /// When the detector's contact in progress is next due a sample.
     fn dwell_deadline(&self) -> Option<Duration> {
         self.detector.dwell_deadline()
     }
 
-    /// Read the display layout again when the refresh is due.
     fn refresh(&mut self, now: Duration) {
         if now < self.next_refresh {
             return;
         }
         self.next_refresh = now + GEOMETRY_REFRESH;
-        let edges = exposed_edges(&self.pointer.displays());
-        // No displays means the window system did not answer; keep the last
-        // layout rather than stop detection.
-        if edges.segments().is_empty() || edges == self.edges {
+        self.read_layout();
+    }
+
+    fn read_layout(&mut self) {
+        let edges = ExposedEdges::from_displays(&self.probe.displays());
+        self.sees_edges = !edges.segments().is_empty();
+        // Keep the last layout while there is none: it is most likely still the
+        // layout when the session answers again.
+        if !self.sees_edges || edges == self.edges {
             return;
         }
         self.edges = edges;
         self.detector.set_edges(self.edges.clone());
+        self.arm();
     }
 
-    /// Read the pointer once and feed the detector.
     fn sample(&mut self, now: Duration) -> Option<EdgeCrossing> {
         if self.settings.sides == ArmedSides::NONE {
             return None;
         }
-        let Some(state) = self.pointer.state() else {
+        let Some(sighting) = self.probe.observe() else {
             // Without a position the approach cannot continue, and a pending
             // dwell must not keep the thread waking for it.
-            self.detector.set_edges(self.edges.clone());
+            self.detector.forget_approach();
             return None;
         };
-        let open = !self.settings.require_modifier || state.modifiers.control;
-        let was_open = std::mem::replace(&mut self.gate_open, open);
-        if !open {
-            if was_open {
-                // Forget an approach made with Control held, so releasing and
-                // pressing it again cannot complete a stale dwell.
-                self.detector.set_edges(self.edges.clone());
+        match sighting {
+            Sighting::At(state) => {
+                if !self.gate(state.modifiers) {
+                    return None;
+                }
+                self.detector.update(state.position, now)
             }
-            return None;
+            Sighting::OffEdges => {
+                self.detector.leave_edges();
+                None
+            }
+            Sighting::Crossed { side, state } => {
+                if !self.gate(state.modifiers) {
+                    return None;
+                }
+                self.detector.crossing_at(side, state.position)
+            }
         }
-        self.detector.update(
-            DesktopPoint {
-                x: state.position.x,
-                y: state.position.y,
-            },
-            now,
-        )
     }
 
-    /// Move the cursor to a handoff's entry point.
-    fn place(&mut self, entry: &proto::EntryPoint) {
+    /// Whether the held keys allow a crossing.
+    fn gate(&mut self, modifiers: Option<KeyModifiers>) -> bool {
+        if self.settings.require_modifier && modifiers.is_none() && !self.warned_unreadable_keys {
+            self.warned_unreadable_keys = true;
+            warn!("Flow cannot read Control in this session, so require_modifier stops every edge");
+        }
+        let open =
+            !self.settings.require_modifier || modifiers.is_some_and(|modifiers| modifiers.control);
+        if !open && self.gate_open {
+            // Forget an approach made with Control held, so releasing and
+            // pressing it again cannot complete a stale dwell.
+            self.detector.forget_approach();
+        }
+        self.gate_open = open;
+        open
+    }
+
+    fn place(&mut self, entry: &EntrySpot) {
+        // A session that just became usable has not shown its layout yet, and
+        // the entry point must not come from an outdated one.
+        self.read_layout();
+        if !self.sees_edges {
+            warn!("the session does not show its displays; the cursor stays");
+            return;
+        }
         let Some(target) = entry_position(&self.edges, entry) else {
             warn!("no exposed display edge for the Flow entry point; the cursor stays");
             return;
         };
-        match self.pointer.warp(HookPoint {
-            x: target.x,
-            y: target.y,
-        }) {
+        match self.probe.warp(target) {
             // The jump is not motion: start the next approach from here.
-            Ok(()) => self.detector.set_edges(self.edges.clone()),
+            Ok(()) => self.detector.forget_approach(),
+            Err(error @ WarpError::Unsupported) => debug!(%error, "the cursor stays"),
             Err(error) => warn!(%error, "Flow could not place the cursor"),
         }
     }
 }
 
-fn exposed_edges(displays: &[DisplayBounds]) -> ExposedEdges {
-    let rects: Vec<_> = displays
-        .iter()
-        .filter_map(|display| DisplayRect::new(display.x, display.y, display.width, display.height))
-        .collect();
-    ExposedEdges::from_displays(&rects)
-}
-
-/// Where an entry point lands on this host's exposed edges.
-///
 /// `t` is mapped with the detector's rule: a proportion of the side's
 /// cumulative exposed length, in [`ExposedEdges::for_side`] order. The point
 /// lands [`ENTRY_INSET`] inside the display and at least as far from either
 /// end of its segment, so it touches no edge: at a corner, the neighboring
 /// edge could otherwise start a dwell toward another peer.
-fn entry_position(edges: &ExposedEdges, entry: &proto::EntryPoint) -> Option<DesktopPoint> {
-    let side = match entry.side.as_known()? {
-        proto::Side::Left => EdgeSide::Left,
-        proto::Side::Right => EdgeSide::Right,
-        proto::Side::Top => EdgeSide::Top,
-        proto::Side::Bottom => EdgeSide::Bottom,
-        proto::Side::Unspecified => return None,
-    };
-    if !entry.t.is_finite() {
-        return None;
-    }
+fn entry_position(edges: &ExposedEdges, entry: &EntrySpot) -> Option<DesktopPoint> {
+    let side = entry.side();
     let segments: Vec<_> = edges.for_side(side).copied().collect();
-    let total: f64 = segments
-        .iter()
-        .map(|segment| segment.end() - segment.start())
-        .sum();
+    let total: f64 = segments.iter().map(|segment| segment.length()).sum();
     if total <= 0.0 {
         return None;
     }
-    let mut remaining = entry.t.clamp(0.0, 1.0) * total;
+    let mut remaining = entry.fraction() * total;
     let mut chosen = *segments.last()?;
-    let mut offset = chosen.end() - chosen.start();
+    let mut offset = chosen.length();
     for segment in &segments {
-        let length = segment.end() - segment.start();
+        let length = segment.length();
         if remaining <= length {
             chosen = *segment;
             offset = remaining;
@@ -402,21 +391,21 @@ fn entry_position(edges: &ExposedEdges, entry: &proto::EntryPoint) -> Option<Des
         }
         remaining -= length;
     }
-    let along = if chosen.end() - chosen.start() > 2.0 * ENTRY_INSET {
+    let along = if chosen.length() > 2.0 * ENTRY_INSET {
         (chosen.start() + offset).clamp(chosen.start() + ENTRY_INSET, chosen.end() - ENTRY_INSET)
     } else {
         f64::midpoint(chosen.start(), chosen.end())
     };
     let across = match side {
-        EdgeSide::Left | EdgeSide::Top => chosen.coordinate() + ENTRY_INSET,
-        EdgeSide::Right | EdgeSide::Bottom => chosen.coordinate() - ENTRY_INSET,
+        FlowEdge::Left | FlowEdge::Top => chosen.coordinate() + ENTRY_INSET,
+        FlowEdge::Right | FlowEdge::Bottom => chosen.coordinate() - ENTRY_INSET,
     };
     Some(match side {
-        EdgeSide::Left | EdgeSide::Right => DesktopPoint {
+        FlowEdge::Left | FlowEdge::Right => DesktopPoint {
             x: across,
             y: along,
         },
-        EdgeSide::Top | EdgeSide::Bottom => DesktopPoint {
+        FlowEdge::Top | FlowEdge::Bottom => DesktopPoint {
             x: along,
             y: across,
         },

@@ -51,24 +51,21 @@ mod tests {
     use cmd::fixture::verify::VerifyArgs;
     use cmd::fixture::{FixtureCmd, FixtureRecordCmd};
 
-    /// Clap's own structural validation (arg ID collisions, invalid
-    /// `conflicts_with` targets, etc.) — cheap and catches a broken derive
-    /// tree before it ever reaches a user.
+    /// Cheap, and catches a broken derive tree before it ever reaches a user.
     #[test]
     fn cli_command_tree_is_well_formed() {
         Cli::command().debug_assert();
     }
 
-    /// A bare `openlogi` invocation must remain valid — `run()` defaults the
-    /// missing subcommand to `list`.
+    /// `run()` defaults the missing subcommand to `list`.
     #[test]
     fn bare_invocation_has_no_subcommand() {
         let cli = Cli::try_parse_from(["openlogi"]).expect("bare invocation parses");
         assert!(cli.cmd.is_none());
     }
 
-    /// A bare `openlogi backlight` must stay valid — `run` treats a missing
-    /// action as `status`, so it can never write to the device by accident.
+    /// `run` treats a missing action as `status`, so it can never write to the
+    /// device by accident.
     #[test]
     fn backlight_defaults_to_status_and_accepts_a_device_filter() {
         let cli = Cli::try_parse_from(["openlogi", "backlight", "--device", "MX KEYS S"])
@@ -145,7 +142,7 @@ mod tests {
             (vec!["off"], "Off"),
             (vec!["auto", "on"], "Auto { set: On }"),
             (vec!["auto", "off"], "Auto { set: Off }"),
-            (vec!["level", "3"], "Level { level: 3 }"),
+            (vec!["level", "3"], "Level { level: BacklightLevel(3) }"),
             (vec!["battery-saving", "on"], "BatterySaving { set: On }"),
             (vec!["battery-saving", "off"], "BatterySaving { set: Off }"),
         ] {
@@ -234,7 +231,11 @@ mod tests {
             Cli::try_parse_from(["openlogi", "diag", "smartshift", "--torque", "75"]).unwrap();
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::Smartshift(args)) => {
-                assert_eq!(args.torque.map(std::num::NonZeroU8::get), Some(75));
+                assert_eq!(
+                    args.torque
+                        .map(openlogi_core::hid::TunableTorque::into_inner),
+                    Some(75)
+                );
             }
             other => panic!("expected Diag(Smartshift), got {other:?}"),
         }
@@ -271,7 +272,7 @@ mod tests {
 
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::Lighting(args)) => {
-                assert_eq!(args.color, "ff0000");
+                assert_eq!(args.color.components(), (255, 0, 0));
                 assert!(matches!(args.method, Method::Effects));
             }
             other => panic!("expected Diag(Lighting), got {other:?}"),
@@ -284,6 +285,23 @@ mod tests {
             "openlogi", "diag", "lighting", "ff0000", "--method", "bogus",
         ]);
         result.expect_err("an unknown lighting method must be rejected");
+    }
+
+    #[test]
+    fn invalid_device_arguments_fail_during_cli_parsing() {
+        for args in [
+            vec!["diag", "hidpp", "--feature", "0x1b05", "--call", "16"],
+            vec!["diag", "lighting", "gg1234"],
+            vec!["diag", "zones", "--color", "#12345"],
+            vec!["diag", "smartshift", "--torque", "101"],
+            vec!["diag", "sidetone", "101"],
+            vec!["camera", "set", "unknown", "1"],
+            vec!["camera", "--camera", ""],
+            vec!["snapshot", "--camera", ""],
+        ] {
+            let error = Cli::try_parse_from(std::iter::once("openlogi").chain(args)).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
     }
 
     #[test]
@@ -350,10 +368,22 @@ mod tests {
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::HostSwitch(args)) => {
                 assert_eq!(args.device, "MX Master 3S");
-                assert_eq!(args.host, 1);
+                assert_eq!(args.host.get(), 1);
             }
             other => panic!("expected Diag(HostSwitch), got {other:?}"),
         }
+
+        let error = Cli::try_parse_from([
+            "openlogi",
+            "diag",
+            "host-switch",
+            "--device",
+            "MX Master 3S",
+            "--host",
+            "255",
+        ])
+        .expect_err("the current-host sentinel cannot select a channel");
+        assert!(error.to_string().contains("not an Easy-Switch slot"));
     }
 
     #[test]

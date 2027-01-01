@@ -2,27 +2,13 @@
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::Hidpp20Error;
+use crate::{
+    feature::{LedBinIndex, Rgb},
+    protocol::v20::{Hidpp20Error, be16},
+};
 
 /// Number of effect parameters carried by `setZoneEffect` / `getZoneEffect`.
 pub const ZONE_EFFECT_PARAM_COUNT: usize = 10;
-
-/// Reads a big-endian `u16` at `offset` of a payload.
-pub(super) fn be16(payload: &[u8; 16], offset: usize) -> u16 {
-    u16::from_be_bytes([payload[offset], payload[offset + 1]])
-}
-
-/// An 8-bit-per-channel RGB color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct Rgb {
-    /// Red channel.
-    pub red: u8,
-    /// Green channel.
-    pub green: u8,
-    /// Blue channel.
-    pub blue: u8,
-}
 
 /// Identifies the type of a zone effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
@@ -142,34 +128,12 @@ pub enum CyclingDirection {
 #[non_exhaustive]
 #[repr(u8)]
 pub enum NvCapabilityState {
-    /// The stored value has never been explicitly set (read-only sentinel,
-    /// enabled assumed).
+    /// Never explicitly set (read-only sentinel, enabled assumed).
     NoChange = 0,
     /// The capability is enabled.
     Enabled = 1,
     /// The capability is disabled.
     Disabled = 2,
-}
-
-/// Selects which LED bin parameter a `getLedBinInfo` / `setLedBinInfo` call
-/// addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-#[repr(u8)]
-pub enum LedBinIndex {
-    /// Bin value: brightness.
-    BinValueBrightness = 0,
-    /// Bin value: color.
-    BinValueColor = 1,
-    /// Calibration factors.
-    CalibrationFactors = 2,
-    /// Brightness.
-    Brightness = 3,
-    /// Colorimetric X.
-    ColorimetricX = 4,
-    /// Colorimetric Y.
-    ColorimetricY = 5,
 }
 
 bitflags::bitflags! {
@@ -187,8 +151,6 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// Extended capabilities, from `getInfo`.
-    ///
     /// Several bits are "NOT supported" flags whose set state *removes* a
     /// function — named to reflect that.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -208,8 +170,6 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// Persistency capabilities of a zone, from `getZoneInfo`.
-    ///
     /// A value of zero means persistency is not supported.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -223,8 +183,7 @@ bitflags::bitflags! {
     }
 }
 
-/// General feature information from
-/// [`getInfo`](super::ColorLedEffectsFeature::get_info).
+/// General feature information, from `getInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -247,8 +206,7 @@ impl ColorLedInfo {
     }
 }
 
-/// Information about one zone, from
-/// [`getZoneInfo`](super::ColorLedEffectsFeature::get_zone_info).
+/// Information about one zone, from `getZoneInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -257,8 +215,7 @@ pub struct ZoneInfo {
     pub zone_index: u8,
     /// Physical location the zone covers.
     pub location: LocationEffect,
-    /// Number of effects the zone supports (iterate `0..effects_number` with
-    /// `getZoneEffectInfo`).
+    /// Number of effects, indexed `0..effects_number` in `getZoneEffectInfo`.
     pub effects_number: u8,
     /// Persistency capabilities of the zone.
     pub persistency: PersistencyCapabilities,
@@ -276,8 +233,7 @@ impl ZoneInfo {
     }
 }
 
-/// Information about one effect of a zone, from
-/// [`getZoneEffectInfo`](super::ColorLedEffectsFeature::get_zone_effect_info).
+/// Information about one effect of a zone, from `getZoneEffectInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -288,8 +244,8 @@ pub struct ZoneEffectInfo {
     pub zone_effect_index: u8,
     /// The effect type.
     pub effect_id: EffectId,
-    /// Effect capability bitmask. The bit meanings depend on `effect_id`; a value
-    /// of `0` means the Raptor-compatibility defaults apply.
+    /// The bit meanings depend on `effect_id`; a value of `0` means the
+    /// Raptor-compatibility defaults apply.
     pub effect_capabilities: u16,
     /// Effect period in milliseconds, or `0` when not available.
     pub effect_period: u16,
@@ -308,8 +264,7 @@ impl ZoneEffectInfo {
     }
 }
 
-/// Software-control state, from
-/// [`getSwControl`](super::ColorLedEffectsV1Feature::get_sw_control).
+/// Software-control state, from `getSwControl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -320,8 +275,7 @@ pub struct SwControlState {
     pub sync_events: bool,
 }
 
-/// Effect settings of a zone, from
-/// [`getEffectSettings`](super::ColorLedEffectsFeature::get_effect_settings).
+/// Effect settings of a zone, from `getEffectSettings`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -354,8 +308,7 @@ impl EffectSettings {
     }
 }
 
-/// The configured effect of a zone, from
-/// [`getZoneEffect`](super::ColorLedEffectsFeature::get_zone_effect).
+/// The configured effect of a zone, from `getZoneEffect`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -364,8 +317,7 @@ pub struct ZoneEffect {
     pub zone_index: u8,
     /// Index of the configured effect within the zone.
     pub zone_effect_index: u8,
-    /// The effect parameters. Their meaning depends on the effect's
-    /// [`EffectId`].
+    /// Their meaning depends on the effect's [`EffectId`].
     pub params: [u8; ZONE_EFFECT_PARAM_COUNT],
 }
 
@@ -381,8 +333,7 @@ impl ZoneEffect {
     }
 }
 
-/// A non-volatile configuration entry, from
-/// [`getNvConfig`](super::ColorLedEffectsV1Feature::get_nv_config).
+/// A non-volatile configuration entry, from `getNvConfig`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -397,8 +348,7 @@ pub struct NvConfig {
     pub param2: u8,
 }
 
-/// Manufacturing LED bin information, from
-/// [`getLedBinInfo`](super::ColorLedEffectsFeature::get_led_bin_info).
+/// Manufacturing LED bin information, from `getLedBinInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

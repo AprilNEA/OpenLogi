@@ -1,4 +1,5 @@
 use crate::ui::theme::FocusRingStyle as _;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection, HeldDrag};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -35,22 +36,18 @@ use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder}
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{
-    AppState, BindingLayer, DeviceKey, DeviceRecord, FlashView, SlotNote, StateEvent, picker_extras,
+    AppState, BindingLayer, ConfigKey, DeviceRecord, FlashView, SlotNote, StateEvent, picker_extras,
 };
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
-/// The narrowest a label card gets, however short its values.
 const LABEL_MIN_W: f32 = 156.;
-/// Below this content width the labels all go on the left: two columns of
-/// cards would squeeze the render.
+/// Below this content width two columns of cards would squeeze the render, so
+/// the labels all go on the left.
 const TWO_SIDED_LABEL_MIN_W: f32 = 700.;
-/// The narrowest the render gets to make room for cards wide enough for
-/// their values.
 const MODEL_MIN_IMAGE_W: f32 = 240.;
-/// The widest a label card gets: two columns of them in the widest content
-/// still leave the render [`MODEL_MIN_IMAGE_W`]. A value longer than its card
-/// wraps instead.
+/// Two columns of them in the widest content still leave the render
+/// [`MODEL_MIN_IMAGE_W`]. A value longer than its card wraps instead.
 const LABEL_MAX_W: f32 = (MODEL_CONTENT_MAX_W - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
 const _: () = assert!(
     TWO_SIDED_LABEL_MIN_W >= 2. * (LABEL_MIN_W + SIDE_GAP) + MODEL_MIN_IMAGE_W,
@@ -63,7 +60,7 @@ const HOTSPOT_DOT: f32 = 12.;
 /// Left out for a device without an Actions Ring tab.
 const NO_ACTIONS_RING: &[Action] = &[Action::ShowActionsRing];
 
-/// The held actions, which only a button press can run.
+/// Only a button press can run these.
 fn held_actions(offer_gshift: bool) -> &'static [Action] {
     const ACTIONS: [Action; 2] = [Action::DpiShift, Action::GShift];
     if offer_gshift {
@@ -73,29 +70,33 @@ fn held_actions(offer_gshift: bool) -> &'static [Action] {
     }
 }
 
-/// Vertical space occupied by the device bar, profile context, and canvas
-/// padding: the estimate of the canvas area until it is first measured.
+/// The device bar, profile context, and canvas padding: the estimate of the
+/// canvas area until it is first measured.
 const MODEL_VERTICAL_RESERVE: f32 = 154.;
 
 mod labels;
 use labels::{
-    BindingLabel, CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control, label_control,
+    BindingLabel, CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control,
+    callout_held_modes, label_control,
 };
-/// Floor for the scaled model height. Below this the evenly-slotted side labels
-/// (≈[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
-/// keep the viewport above [`MODEL_VERTICAL_RESERVE`] + this.
+pub(super) use labels::{drag_hold_fingers, drag_hold_icon, drag_hold_text};
+/// Below this the evenly-slotted side labels
+/// (≈[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's
+/// minimum height is sized to keep the viewport above this plus
+/// [`MODEL_VERTICAL_RESERVE`].
 const MODEL_MIN_H: f32 = 360.;
 
-/// Max width the model (side gutter + image) may occupy, matching the
-/// `buttons_tab` content cap so a wide keyboard image never overflows the panel.
 const MODEL_CONTENT_MAX_W: f32 = 760.;
-/// Horizontal chrome the model can't draw into (the buttons-tab padding): the
-/// estimate of the canvas area until it is first measured.
+/// Chrome the model can't draw into, with the buttons-tab padding: the estimate
+/// of the canvas area until it is first measured.
 const MODEL_HORIZONTAL_RESERVE: f32 =
     crate::ui::theme::DETAIL_RAIL_W + super::inspector::INSPECTOR_W + 48.;
-/// Floor for the model's available width on a narrow window.
 const MODEL_MIN_CONTENT_W: f32 = 200.;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent device capability flags, each read straight into the inspector"
+)]
 struct MouseWorkspaceData<'a> {
     asset: Option<&'a ResolvedAsset>,
     layout: Option<&'static GamingLayout>,
@@ -106,12 +107,12 @@ struct MouseWorkspaceData<'a> {
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
+    drag_hold_capable: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
+    drag_hold: &'a BTreeMap<ButtonId, HeldDrag>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
-    /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
-    /// Catalog actions the picker leaves out.
     hidden_actions: &'static [Action],
     /// What a mouse whose flash holds its bindings holds and who runs what.
     flash: Option<FlashView>,
@@ -144,7 +145,12 @@ impl<'a> MouseWorkspaceData<'a> {
                 .current_record()
                 .and_then(|record| record.capabilities)
                 .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
+            drag_hold_capable: state
+                .current_record()
+                .and_then(|record| record.capabilities)
+                .is_some_and(|capabilities| capabilities.drag_hold),
             wheel_hold: state.wheel_hold_buttons(),
+            drag_hold: state.drag_hold_buttons(),
             editing_app: if state.binding_layer() == BindingLayer::GShift {
                 Some(tr!("actions.g_shift").to_string())
             } else {
@@ -176,6 +182,7 @@ impl<'a> MouseWorkspaceData<'a> {
         static NO_GESTURE_MAPS: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> =
             BTreeMap::new();
         static NO_WHEEL_HOLD: BTreeSet<ButtonId> = BTreeSet::new();
+        static NO_DRAG_HOLD: BTreeMap<ButtonId, HeldDrag> = BTreeMap::new();
         Self {
             asset: None,
             layout: None,
@@ -186,7 +193,9 @@ impl<'a> MouseWorkspaceData<'a> {
             thumbwheel: false,
             dpi_gestures: false,
             virtual_thumbwheel: false,
+            drag_hold_capable: false,
             wheel_hold: &NO_WHEEL_HOLD,
+            drag_hold: &NO_DRAG_HOLD,
             editing_app: None,
             overridden: None,
             extra_actions: &[],
@@ -199,17 +208,16 @@ impl<'a> MouseWorkspaceData<'a> {
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
-    current_device_key: Option<DeviceKey>,
+    current_device_key: Option<ConfigKey>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
-    /// The Record button's area; a recording lasts while focus stays in it.
+    /// A recording lasts while focus stays in it.
     shortcut_record_focus: FocusHandle,
-    /// The canvas area as last laid out, which the model and its cards fit
-    /// inside. `None` until the first frame measures it.
+    /// As last laid out; `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
     _state_obs: Subscription,
 }
@@ -285,21 +293,19 @@ impl MouseModelView {
         }
     }
 
-    /// Edit `control` in the inspector, closing the picker; selecting the
-    /// control already edited changes nothing. Callers must `cx.notify()`.
+    /// Callers must `cx.notify()`.
     pub(super) fn select(&mut self, control: MouseControlId) {
         self.mode = mem::take(&mut self.mode).select(control);
     }
 
-    /// Show `direction` in the selected button's gesture inspector, closing
-    /// the picker. Callers must `cx.notify()`.
+    /// Callers must `cx.notify()`.
     pub(super) fn select_gesture_direction(&mut self, direction: GestureDirection) {
         self.mode = mem::take(&mut self.mode).select_gesture_direction(direction);
     }
 
-    /// Open the action picker on the selection with every custom-action
-    /// draft cleared, so a shortcut, application or command typed for one
-    /// button doesn't reappear for another. Callers must `cx.notify()`.
+    /// Clears every custom-action draft, so a shortcut, application or command
+    /// typed for one button doesn't reappear for another. Callers must
+    /// `cx.notify()`.
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.action_search,
@@ -312,14 +318,13 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).open_picker();
     }
 
-    /// Close the action picker, ending any recording. Callers must
-    /// `cx.notify()`.
+    /// Callers must `cx.notify()`.
     pub(super) fn close_action_picker(&mut self) {
         self.mode = mem::take(&mut self.mode).close_picker();
     }
 
-    /// Open or close the selection's action picker. On the thumb wheel that
-    /// picker is the capacitive tap, not the rotation preset.
+    /// On the thumb wheel that picker is the capacitive tap, not the rotation
+    /// preset.
     pub(super) fn toggle_action_picker(
         &mut self,
         window: &mut Window,
@@ -333,9 +338,6 @@ impl MouseModelView {
         }
     }
 
-    /// Open or close the thumb wheel's rotation-preset list without touching
-    /// the tap's action picker or its drafts. Idle and a selected button
-    /// ignore it.
     pub(super) fn toggle_thumbwheel_preset_picker(
         &mut self,
         _window: &mut Window,
@@ -349,13 +351,11 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
     }
 
-    /// Close the thumb wheel's rotation-preset list. Callers must `cx.notify()`.
+    /// Callers must `cx.notify()`.
     pub(super) fn close_thumbwheel_preset_picker(&mut self) {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
     }
 
-    /// Start recording the custom shortcut, or stop the recording in
-    /// progress.
     pub(super) fn toggle_shortcut_recording(
         &mut self,
         window: &mut Window,
@@ -367,20 +367,17 @@ impl MouseModelView {
         cx.notify();
     }
 
-    /// Change the open picker's drafts; nothing while it is closed. Callers
-    /// must `cx.notify()`.
+    /// Callers must `cx.notify()`.
     pub(super) fn edit_picker_drafts(&mut self, edit: impl FnOnce(&mut PickerDrafts)) {
         if let Some(drafts) = self.mode.drafts_mut() {
             edit(drafts);
         }
     }
 
-    /// The press-force slider, while the haptic panel's inspector shows it.
     pub(super) fn press_force(&self) -> Option<&ForceSensingSlider> {
         self.mode.press_force()
     }
 
-    /// The action picker's state, as the inspector reads it.
     fn action_picker_context<'a>(&'a self, view: &'a Entity<Self>) -> ActionPickerContext<'a> {
         let drafts = self.mode.drafts().copied();
         let PickerDrafts {
@@ -404,7 +401,7 @@ impl MouseModelView {
         }
     }
 
-    fn reset_for_device(&mut self, device_key: Option<DeviceKey>) {
+    fn reset_for_device(&mut self, device_key: Option<ConfigKey>) {
         if self.current_device_key == device_key {
             return;
         }
@@ -413,8 +410,6 @@ impl MouseModelView {
         self.mode = EditorMode::Idle;
     }
 
-    /// Keep the canvas area measured in the last frame, and lay the model out
-    /// again when it changed.
     fn set_canvas_room(&mut self, room: Size<Pixels>, cx: &mut Context<Self>) {
         if self.canvas_room != Some(room) {
             self.canvas_room = Some(room);
@@ -422,9 +417,6 @@ impl MouseModelView {
         }
     }
 
-    /// Lay the model and its cards out in the canvas area as last measured,
-    /// or before the first measurement, the viewport less the chrome around
-    /// the tab. The cards are sized for what `value` says each control does.
     fn fitted_layout(
         &self,
         asset: Option<&ResolvedAsset>,
@@ -480,8 +472,7 @@ fn set_control_hovered(
 }
 
 impl MouseModelView {
-    /// Re-stamp every action-picker input's placeholder after a language
-    /// switch, split out of `render` to keep it under clippy's line budget.
+    /// Split out of `render` to keep it under clippy's line budget.
     fn localize_action_picker_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::components::localize_placeholder(
             &self.action_search,
@@ -503,10 +494,8 @@ impl MouseModelView {
         );
     }
 
-    /// Follow a device change, then keep a selected haptic panel's
-    /// press-force slider in step with the device. Runs before `render` reads
-    /// the state for the frame, since the slider sync needs the context
-    /// mutably.
+    /// Runs before `render` reads the state for the frame, since the slider sync
+    /// needs the context mutably.
     fn sync_selection(
         &mut self,
         window: &mut Window,
@@ -525,9 +514,6 @@ impl MouseModelView {
 }
 
 impl RecordsShortcut for MouseModelView {
-    /// A recorded chord fills the shortcut field, and Add commits it in the
-    /// chosen mode. A key the recorder cannot turn into a chord shows the
-    /// field's error and leaves the field as it was.
     fn shortcut_recorded(
         &mut self,
         recording: Recording,
@@ -570,26 +556,30 @@ impl Render for MouseModelView {
             thumbwheel,
             dpi_gestures,
             virtual_thumbwheel,
+            drag_hold_capable,
             wheel_hold,
+            drag_hold,
             editing_app,
             overridden,
             extra_actions,
             hidden_actions,
             flash,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
-        let flash_bindings = with_flash_contents(bindings, flash.as_ref());
-        let bindings = flash_bindings.as_ref().unwrap_or(bindings);
+        let bindings: &BTreeMap<_, _> = &with_flash_contents(bindings, flash.as_ref());
 
-        let gesture_buttons: Vec<ButtonId> = gesture_maps
-            .keys()
-            .copied()
-            .filter(|button| {
-                editing_app.is_none()
-                    || !overridden.is_some_and(|overrides| overrides.contains_key(button))
-            })
-            .collect();
+        let (gesture_buttons, shown_drags) =
+            callout_held_modes(gesture_maps, drag_hold, editing_app.is_some(), overridden);
 
-        let value = |control| binding_label_for_control(control, bindings, &gesture_buttons).text;
+        let caption = |control| {
+            control_label(
+                flash.as_ref(),
+                control,
+                bindings,
+                &gesture_buttons,
+                &shown_drags,
+            )
+        };
+        let value = |control| caption(control).text;
         let ModelLayout {
             canvas_w,
             canvas_h,
@@ -624,11 +614,10 @@ impl Render for MouseModelView {
             .child(breathing_art)
             .child(leader_canvas)
             .children(labels_outer.iter().enumerate().map(|(idx, label)| {
-                let binding = control_label(flash.as_ref(), label.id, bindings, &gesture_buttons);
                 label_control(
                     idx,
                     *label,
-                    binding,
+                    caption(label.id),
                     hovered == Some(label.id) || active == Some(label.id),
                     model,
                     selected == Some(label.id),
@@ -646,7 +635,9 @@ impl Render for MouseModelView {
                 gesture_maps,
                 dpi_gestures,
                 virtual_thumbwheel,
+                drag_hold_capable,
                 wheel_hold,
+                drag_hold,
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
@@ -662,15 +653,17 @@ impl Render for MouseModelView {
 }
 
 /// `bindings` with what the mouse holds on each flash slot nothing
-/// configures; `None` when that adds nothing.
-fn with_flash_contents(
-    bindings: &BTreeMap<ButtonId, Action>,
+/// configures.
+fn with_flash_contents<'a>(
+    bindings: &'a BTreeMap<ButtonId, Action>,
     flash: Option<&FlashView>,
-) -> Option<BTreeMap<ButtonId, Action>> {
-    let flash = flash.filter(|flash| !flash.shown.is_empty())?;
+) -> Cow<'a, BTreeMap<ButtonId, Action>> {
+    let Some(flash) = flash.filter(|flash| !flash.shown.is_empty()) else {
+        return Cow::Borrowed(bindings);
+    };
     let mut shown = bindings.clone();
     shown.extend(flash.shown.clone());
-    Some(shown)
+    Cow::Owned(shown)
 }
 
 /// A control's label: what its binding does, or what the mouse holds on a
@@ -680,9 +673,10 @@ fn control_label(
     control: MouseControlId,
     bindings: &BTreeMap<ButtonId, Action>,
     gesture_buttons: &[ButtonId],
+    drags: &BTreeMap<ButtonId, HeldDrag>,
 ) -> BindingLabel {
     held_on_mouse_label(flash, control)
-        .unwrap_or_else(|| binding_label_for_control(control, bindings, gesture_buttons))
+        .unwrap_or_else(|| binding_label_for_control(control, bindings, gesture_buttons, drags))
 }
 
 /// The label of a flash slot that holds what no action names.
@@ -700,10 +694,8 @@ fn held_on_mouse_label(flash: Option<&FlashView>, control: MouseControlId) -> Op
     Some(BindingLabel::held_on_mouse(text))
 }
 
-/// The canvas around `band`, which holds the model and its cards laid out
-/// against the model's own `mouse_h`. The cards a crowded side pushes past
-/// the model's top or bottom still land inside the canvas, which grows to
-/// `canvas_h` to hold them, with the model `mouse_top` down from its top.
+/// The cards a crowded side pushes past the model's top or bottom still land
+/// inside the canvas, which grows to `canvas_h` to hold them.
 fn model_canvas(
     band: gpui::Div,
     canvas_w: f32,
@@ -725,8 +717,8 @@ fn model_canvas(
         )
 }
 
-/// The canvas area beside the inspector. Its content box is the room the
-/// model fits: measured here and handed back to `view` for the next layout.
+/// Its content box is the room the model fits: measured here and handed back to
+/// `view` for the next layout.
 fn workspace_layout(
     canvas: impl IntoElement,
     profile_status: Option<gpui::Div>,
@@ -778,8 +770,7 @@ struct ModelLayout {
     canvas_w: f32,
     /// The model's height plus whatever the cards reach past it.
     canvas_h: f32,
-    /// How far the model sits below the canvas top: how far the cards reach
-    /// above it.
+    /// How far the cards reach above the model.
     mouse_top: f32,
     mouse_left: f32,
     mouse_w: f32,
@@ -789,11 +780,8 @@ struct ModelLayout {
     labels: Vec<Label>,
 }
 
-/// Lay the model and its label cards out inside `room`, the canvas area. The
-/// cards are as wide as their widest value needs (see [`label_columns`]); the
-/// model takes the rest and is scaled to fit it in both axes. A tall mouse is
-/// bound by the room's height; a wide keyboard is bound by its width and drops
-/// the label gutter so it remains centred.
+/// A tall mouse is bound by the room's height; a wide keyboard is bound by its
+/// width and drops the label gutter so it remains centred.
 fn model_layout(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
@@ -855,10 +843,7 @@ fn model_layout(
     }
 }
 
-/// Which sides the label cards take in `content_w`, and how wide they are:
-/// `needed_w`, what the widest value needs on one line, kept between
-/// [`LABEL_MIN_W`] and [`LABEL_MAX_W`] and narrow enough to leave the render
-/// [`MODEL_MIN_IMAGE_W`].
+/// `needed_w` is what the widest value needs on one line.
 fn label_columns(content_w: f32, needed_w: f32) -> (LabelDistribution, f32) {
     let (distribution, columns) = if content_w >= TWO_SIDED_LABEL_MIN_W {
         (LabelDistribution::BothSides, 2.)
@@ -872,10 +857,7 @@ fn label_columns(content_w: f32, needed_w: f32) -> (LabelDistribution, f32) {
     )
 }
 
-/// The cards `card_w` wide, with as many value lines as the longest value
-/// needs at that width — up to [`MAX_VALUE_LINES`] — as long as `count`
-/// cards that tall still fit `room_h` with their gaps. Past that a value
-/// keeps the lines that fit and ends in an ellipsis.
+/// A value keeps the lines that fit `room_h` and ends in an ellipsis past that.
 fn card_size(
     card_w: f32,
     values: ValueMetrics,
@@ -891,7 +873,6 @@ fn card_size(
         h: LABEL_H,
         value_lines: 1,
     };
-    // Each line makes every card taller: the most that still fit.
     std::iter::successors(Some(one_line), |card| {
         Some(CardSize {
             h: card.h + values.line_h,
@@ -905,8 +886,6 @@ fn card_size(
     .unwrap_or(one_line)
 }
 
-/// The model's size fit inside a `max_w` × `target_h` box at the render's
-/// aspect, or the synthetic silhouette's when there is no render.
 fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32, f32) {
     if let Some(a) = asset {
         asset_dimensions_for_png(a, target_h, max_w)
@@ -916,9 +895,6 @@ fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32,
     }
 }
 
-/// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render
-/// recomputes them from its markers; the synthetic silhouette's authored
-/// coordinates are scaled to that size.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
@@ -1008,17 +984,14 @@ fn breathing_art(
         .top(px(0.))
         .w(px(mouse_w))
         .h(px(mouse_h))
-        // Paint the keyboard's RGB *behind* the render so the opaque keys occlude
-        // it and the colour only reads through the inter-key gaps — light from
-        // behind, not specks on top. Same effect as the home gallery, scaled to
-        // this render with no pre-baked PNG (#272).
+        // *Behind* the render so the opaque keys occlude it and the colour only reads
+        // through the inter-key gaps — light from behind, not specks on top (#272).
         .when_some(glow, |this, (geom, color)| {
             this.child(glow_canvas(geom, color))
         })
         .child(device_art)
 }
 
-/// The model's place in the canvas, and the size of the cards beside it.
 #[derive(Clone, Copy)]
 struct ModelRect {
     left: f32,
@@ -1053,8 +1026,6 @@ fn hotspots_layer(
         }))
 }
 
-/// Shape-based silhouette used when no asset is cached for the device.
-///
 /// Its `rounded_*` values are illustration proportions — the body shell and the
 /// two drawn side buttons — not UI chrome, so they stay fixed rather than
 /// tracking the `Palette` radius tokens the way real cards and controls do.

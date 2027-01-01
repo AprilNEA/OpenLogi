@@ -1,5 +1,3 @@
-//! Shared ownership of the agent's hardware backend and host-I/O policy.
-
 use std::sync::Arc;
 
 use openlogi_core::device::{LightState, StandaloneDevice};
@@ -9,15 +7,13 @@ use openlogi_hid::inventory::persist::ProbeCacheStore;
 use openlogi_hid::pairing::ReceiverIdentityCache;
 use openlogi_hid::{
     ChannelPool, DeviceIoGate, DeviceRoute, Enumerator, FileProbeCacheStore, InventoryError,
-    LightWatch, LitraModel, PairingCommand, PairingEvent, ReceiverSelector,
+    LightWatch, PairingCommand, PairingEvent, ReceiverSelector,
 };
 use tokio::sync::mpsc;
 
-/// One coherent source for every backend-dependent agent hardware service.
-///
-/// Production uses the process-wide native backend and device-I/O gate. Tests
-/// and alternate hosts inject one backend identity and gate; their enumerator,
-/// hotplug stream, standalone discovery, and channel pool all derive from it.
+/// Tests and alternate hosts inject one backend identity and gate; their
+/// enumerator, hotplug stream, standalone discovery, and channel pool all
+/// derive from it.
 #[derive(Clone)]
 pub struct HardwareContext {
     backend: Arc<dyn HidBackend>,
@@ -25,6 +21,7 @@ pub struct HardwareContext {
     channel_pool: ChannelPool,
     probe_cache: Option<Arc<dyn ProbeCacheStore>>,
     receiver_identities: ReceiverIdentityCache,
+    pub(super) light_order: super::WriteOrder,
 }
 
 impl HardwareContext {
@@ -41,18 +38,10 @@ impl HardwareContext {
         )
     }
 
-    /// Build an injected, memory-cache-only context over `backend` and
-    /// `device_io`.
+    /// Keeps the probe cache in memory only.
     #[must_use]
     pub fn injected(backend: Arc<dyn HidBackend>, device_io: DeviceIoGate) -> Self {
         Self::from_parts(backend, device_io, None)
-    }
-
-    /// Supply an explicit persistent probe-cache store.
-    #[must_use]
-    pub fn with_probe_cache(mut self, store: Arc<dyn ProbeCacheStore>) -> Self {
-        self.probe_cache = Some(store);
-        self
     }
 
     /// A read capability for the shared host-lifecycle gate.
@@ -75,7 +64,6 @@ impl HardwareContext {
         route: &DeviceRoute,
         command: LightCommand,
     ) -> Result<(), WriteError> {
-        super::light::cancel_light_reapply(route);
         super::light::apply_light(self, route, command).await
     }
 
@@ -131,20 +119,17 @@ impl HardwareContext {
     pub(super) async fn apply_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
         command: LightCommand,
     ) -> Result<Option<LightState>, WriteError> {
-        openlogi_hid::write::apply_litra(&*self.backend, route, model, command).await
+        openlogi_hid::write::apply_litra(&*self.backend, route, command).await
     }
 
-    /// Watch the Litra `route` reaches for changes made on the light itself
-    /// (`None` when only its raw report reaches it).
+    /// `None` when only the light's raw report reaches it.
     pub(crate) async fn watch_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
     ) -> Result<Option<LightWatch>, WriteError> {
-        openlogi_hid::write::watch_litra(&*self.backend, route, model).await
+        openlogi_hid::write::watch_litra(&*self.backend, route).await
     }
 
     fn from_parts(
@@ -159,6 +144,7 @@ impl HardwareContext {
             channel_pool,
             probe_cache,
             receiver_identities: ReceiverIdentityCache::default(),
+            light_order: super::WriteOrder::default(),
         }
     }
 }

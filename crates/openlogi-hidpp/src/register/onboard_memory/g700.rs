@@ -29,7 +29,9 @@ use num_enum::{FromPrimitive, IntoPrimitive};
 
 use super::{MemoryWriter, Page, directory::ProfileDirectory};
 use crate::{
-    channel::HidppChannel, protocol::v10::Hidpp10Error, register::report_rate::ReportInterval,
+    channel::HidppChannel,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
+    register::report_rate::ReportInterval,
 };
 
 /// How many profiles the G700 keeps.
@@ -499,7 +501,7 @@ pub fn parse_directory(page: &Page) -> ProfileDirectory {
 /// A [`MemoryWriter`] for the G700 at `device_index`, with the G700's
 /// [`PROFILE_COUNT`].
 #[must_use]
-pub fn memory_writer(chan: &HidppChannel, device_index: u8) -> MemoryWriter<'_> {
+pub fn memory_writer(chan: &HidppChannel, device_index: DeviceIndex) -> MemoryWriter<'_> {
     MemoryWriter::new(chan, device_index, PROFILE_COUNT)
 }
 

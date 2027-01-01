@@ -1,0 +1,9 @@
+id: overlay-indicator-lifecycle-owner
+language: rust
+severity: error
+message: platform::present_indicator owns indicator window lifecycle and backend selection; present the indicator through that owner.
+files:
+  - crates/openlogi-overlay/src/backlight.rs
+  - crates/openlogi-overlay/src/lock_key.rs
+rule:
+  pattern: $CX.open_window($$$ARGS)

@@ -2,7 +2,7 @@
 
 use tracing::debug;
 
-use openlogi_core::config::{Config, MomentumScrolling};
+use openlogi_core::config::{LinkSetting, MomentumScrolling};
 
 use crate::state::devices::DeviceRecord;
 
@@ -28,10 +28,9 @@ impl AppState {
             .and_then(|record| record.capabilities)
             .is_some_and(|capabilities| capabilities.scroll_inversion)
     }
-    /// Whether the toggle should be offered at all — natively, or through the
-    /// capture layer for a device whose firmware has no invert bit (#694,
-    /// #776). Requires a device with resolved capabilities either way, so an
-    /// unprobed device still reads as unavailable rather than silently
+    /// Natively, or through the capture layer for a device whose firmware has no
+    /// invert bit (#694, #776). Requires a device with resolved capabilities either
+    /// way, so an unprobed device still reads as unavailable rather than silently
     /// offering a control that would do nothing.
     #[must_use]
     pub fn current_scroll_inversion_available(&self) -> bool {
@@ -59,21 +58,24 @@ impl AppState {
             debug!("active device cannot invert its scroll wheel");
             return events;
         }
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
-        else {
+        let Some((key, route_key)) = self.current_record().and_then(|record| {
+            Some((
+                record.persistent_config_key()?.clone(),
+                record.route_key.clone(),
+            ))
+        }) else {
             debug!("no persistent device key — invert-scroll change ignored");
             return events;
         };
-        self.config
-            .edit(|config| config.set_invert_scroll(&key, invert));
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| {
+                device.set_link_setting(&route_key, LinkSetting::InvertScroll(invert));
+            });
+        });
         self.persist_and_reload("invert scroll");
         events
     }
-    /// The active device's persisted wheel resolution, or `None` when OpenLogi
-    /// leaves the device default untouched.
+    /// `None` when OpenLogi leaves the device default untouched.
     #[must_use]
     pub fn current_scroll_resolution(&self) -> Option<openlogi_core::config::ScrollResolution> {
         self.current_record().and_then(|record| {
@@ -90,12 +92,10 @@ impl AppState {
             .and_then(|record| record.capabilities)
             .is_some_and(|capabilities| capabilities.hires_wheel)
     }
-    /// Whether some *other* link of the active device measured a hi-res wheel.
-    ///
-    /// A device may expose `0x2121` on one transport and not another, so an
-    /// absent capability here is not the same claim as "this device cannot do
-    /// it" — and telling a user their mouse lacks a feature it demonstrably
-    /// has on its receiver is the confusing half of #660.
+    /// A device may expose `0x2121` on one transport and not another, so an absent
+    /// capability here is not the same claim as "this device cannot do it" — and
+    /// telling a user their mouse lacks a feature it demonstrably has on its
+    /// receiver is the confusing half of #660.
     #[must_use]
     pub fn hires_wheel_supported_on_another_link(&self) -> bool {
         let Some(record) = self.current_record() else {
@@ -103,7 +103,7 @@ impl AppState {
         };
         self.config
             .devices
-            .get(record.config_key.as_str())
+            .get(&record.config_key)
             .is_some_and(|device| {
                 device.links.iter().any(|(route, link)| {
                     route != &record.route_key
@@ -111,18 +111,17 @@ impl AppState {
                 })
             })
     }
-    /// Persist the active device's wheel resolution and ask the agent to reload
-    /// it. `None` removes OpenLogi's override. No-op without a selected,
-    /// HiResWheel-capable device.
+    /// `None` removes OpenLogi's override.
     pub fn commit_scroll_resolution(
         &mut self,
         resolution: Option<openlogi_core::config::ScrollResolution>,
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some((key, supported)) = self.current_record().and_then(|record| {
-            let key = record.persistent_config_key()?.to_string();
+        let Some((key, route_key, supported)) = self.current_record().and_then(|record| {
+            let key = record.persistent_config_key()?.clone();
             Some((
                 key,
+                record.route_key.clone(),
                 record
                     .capabilities
                     .is_some_and(|capabilities| capabilities.hires_wheel),
@@ -131,13 +130,15 @@ impl AppState {
             debug!("no persistent device key — wheel-resolution change ignored");
             return events;
         };
-        if !self
-            .config
-            .edit(|config| set_scroll_resolution_if_supported(config, &key, supported, resolution))
-        {
+        if !supported {
             debug!("active device does not support HiResWheel");
             return events;
         }
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| {
+                device.set_link_setting(&route_key, LinkSetting::ScrollResolution(resolution));
+            });
+        });
         self.persist_and_reload("wheel resolution");
         events
     }
@@ -148,7 +149,7 @@ impl AppState {
     pub fn current_smooth_wheel(&self) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| self.config.smooth_wheel(key))
+            .is_some_and(|key| self.config.device(key).smooth_wheel)
     }
 
     /// The active device's effective momentum-scrolling settings: its own,
@@ -188,11 +189,8 @@ impl AppState {
         };
         self.commit_device_momentum_scrolling(&key, momentum)
     }
-    /// Turn the active device's smooth wheel on or off, persist it, and reload
-    /// the agent so it diverts the wheel or hands it back. Turning it on needs
-    /// `0x2121 HiResWheel` on the current link; turning it off stays possible
-    /// without it, so a setting made on another link can always be removed.
-    /// Committing the current value saves and reloads nothing.
+    /// Turning it off stays possible without `0x2121 HiResWheel` on the current
+    /// link, so a setting made on another link can always be removed.
     pub fn commit_smooth_wheel(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         if enabled && !self.current_hires_wheel_supported() {
@@ -202,25 +200,22 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — smooth-wheel change ignored");
             return events;
         };
-        if self.config.smooth_wheel(&key) == enabled {
+        if self.config.device(&key).smooth_wheel == enabled {
             return events;
         }
         self.config
-            .edit(|config| config.set_smooth_wheel(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.smooth_wheel = enabled));
         self.persist_and_reload("smooth wheel");
         events
     }
 
-    /// Turn the active device's Glide on free spin and smooth wheel on or off
-    /// together — the glide only works on a smoothed wheel — with one save
-    /// and one agent reload. Turning them on needs `0x2121 HiResWheel` on the
-    /// current link; without it nothing changes. The glide switch is this
-    /// device's own: its override is cleared when the result matches
+    /// Both switch together: the glide only works on a smoothed wheel. The glide
+    /// switch is this device's own: its override is cleared when the result matches
     /// Settings → General, and other mice keep theirs.
     pub fn commit_glide_with_smooth_wheel(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
@@ -231,7 +226,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — glide and smooth-wheel change ignored");
             return events;
@@ -240,39 +235,24 @@ impl AppState {
             enabled,
             ..self.config.momentum_scrolling(&key)
         };
-        if self.config.smooth_wheel(&key) == enabled
+        if self.config.device(&key).smooth_wheel == enabled
             && self.config.momentum_scrolling(&key).enabled == enabled
         {
             return events;
         }
-        let override_value =
-            (momentum != self.config.app_settings.momentum_scrolling).then_some(momentum);
         self.config.edit(|config| {
-            config.set_smooth_wheel(&key, enabled);
-            config.set_device_momentum_scrolling(&key, override_value);
+            config.edit_device(&key, |device| device.smooth_wheel = enabled);
+            config.set_device_momentum_scrolling(&key, momentum);
         });
         self.persist_and_reload("glide and smooth wheel");
         events
     }
 }
 
-pub(crate) fn set_scroll_resolution_if_supported(
-    config: &mut Config,
-    key: &str,
-    supported: bool,
-    resolution: Option<openlogi_core::config::ScrollResolution>,
-) -> bool {
-    if !supported {
-        return false;
-    }
-    config.set_scroll_resolution(key, resolution);
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
-    use openlogi_core::device::{Capabilities, DeviceKind};
+    use openlogi_core::config::{Config, ConfigKey, DeviceConfig, LinkConfig, LinkOverrides};
+    use openlogi_core::device::{Capabilities, DeviceKind, UnitId};
 
     use crate::services::assets::AssetResolver;
     use crate::state::Sources;
@@ -281,12 +261,11 @@ mod tests {
     use super::AppState;
 
     impl AppState {
-        /// Test-only: select a single synthetic record without going through
-        /// inventory enumeration, so a test can pin `config_key` / `route_key`
-        /// independently of any real HID++ probe.
-        fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+        /// Lets a test pin `config_key` / `route_key` independently of any real HID++
+        /// probe.
+        fn set_current_record_for_test(&mut self, config_key: &ConfigKey, route_key: &str) {
             let record = DeviceRecord {
-                config_key: config_key.to_string(),
+                config_key: config_key.clone(),
                 canonical_key: None,
                 persistent: true,
                 route_key: route_key.to_string(),
@@ -298,12 +277,12 @@ mod tests {
                 codename: None,
                 wpid: None,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 driver_id: None,
                 registry_model_id: None,
                 route: None,
                 receiver_brand: None,
-                capture_id: None,
+                camera: None,
                 kind: DeviceKind::Mouse,
                 capabilities: None,
                 hidpp10: false,
@@ -320,15 +299,13 @@ mod tests {
         }
     }
 
-    /// An in-memory-only `AppState` around `config`, with no live inventory.
     fn test_state(config: Config) -> AppState {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         AppState::new(Sources::in_memory(config, &resolver, commands))
     }
 
-    /// An `AppState` whose selected device is on the **first** listed link and
-    /// whose config records `hires_wheel` per link as given.
+    /// The selected device is on the **first** listed link.
     fn state_with_links(links: &[(&str, bool)]) -> AppState {
         let mut device = DeviceConfig::default();
         for (route, hires_wheel) in links {
@@ -344,9 +321,11 @@ mod tests {
             );
         }
         let mut config = Config::default();
-        config.devices.insert("unit:6be9d300".to_string(), device);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
         let mut state = test_state(config);
-        state.set_current_record_for_test("unit:6be9d300", links[0].0);
+        state.set_current_record_for_test(&ConfigKey::legacy_model("unit:6be9d300"), links[0].0);
         state
     }
 
@@ -367,5 +346,98 @@ mod tests {
     fn a_device_that_never_had_it_is_not_excused() {
         let state = state_with_links(&[("direct:046d:b012", false)]);
         assert!(!state.hires_wheel_supported_on_another_link());
+    }
+
+    #[test]
+    fn an_incomplete_receiver_probe_keeps_its_owner_and_overrides() {
+        use crate::state::tests::{direct_inventory, state_with_inventory};
+
+        let unit = [0x6b, 0xe9, 0xd3, 0].into();
+        let route = "receiver:82839805:slot:1";
+        let key = ConfigKey::legacy_model("unit:6be9d300");
+        let mut config = Config::default();
+        config.edit_device(&ConfigKey::legacy_model(route), |device| {
+            device.dpi = Some(800.into());
+        });
+        config.edit_device(&key, |device| device.dpi = Some(1600.into()));
+        let mut inventory = direct_inventory(unit);
+        inventory.receiver.product_id = 0xc548;
+        inventory.receiver.unique_id = Some("82839805".into());
+        inventory.paired[0].slot = 1;
+        let (mut state, _receiver) = state_with_inventory(config, &[inventory.clone()]);
+        let resolver = AssetResolver::new();
+        let mut incomplete = inventory.clone();
+        incomplete.paired[0].model_info = None;
+        incomplete.paired[0].capabilities = None;
+        for snapshot in [incomplete.clone(), inventory.clone()] {
+            let _ = state.refresh_inventories(&[snapshot], &[], &resolver, &[]);
+            assert_eq!(state.devices().len(), 1);
+            assert_eq!(state.devices()[0].config_key, key);
+            assert_eq!(
+                state.config.device(&key).effective_dpi(route),
+                Some(800.into())
+            );
+            assert!(state.config.device(&key).links.contains_key(route));
+            assert!(!state.config.devices.contains_key(route));
+        }
+
+        let mut replacement = inventory;
+        replacement.paired[0].model_info.as_mut().unwrap().unit_id = [0, 0, 0, 2].into();
+        let _ = state.refresh_inventories(&[replacement], &[], &resolver, &[]);
+        assert!(!state.config.device(&key).links.contains_key(route));
+        assert!(
+            state.config.devices["unit:00000002"]
+                .links
+                .contains_key(route)
+        );
+
+        incomplete.paired[0].hidpp10 = true;
+        let _ = state.refresh_inventories(&[incomplete], &[], &resolver, &[]);
+        assert!(
+            !state.config.devices["unit:00000002"]
+                .links
+                .contains_key(route)
+        );
+        assert!(state.config.devices[route].links.contains_key(route));
+    }
+
+    #[test]
+    fn a_completed_probe_without_device_information_replaces_the_slot_owner() {
+        use crate::state::tests::{direct_inventory, state_with_inventory};
+
+        let key = ConfigKey::legacy_model("unit:6be9d300");
+        let route = "receiver:82839805:slot:1";
+        let mut config = Config::default();
+        config.edit_device(&key, |device| device.dpi = Some(1600.into()));
+        let mut inventory = direct_inventory([0x6b, 0xe9, 0xd3, 0].into());
+        inventory.receiver.product_id = 0xc548;
+        inventory.receiver.unique_id = Some("82839805".into());
+        inventory.paired[0].slot = 1;
+        let (mut state, _receiver) = state_with_inventory(config, &[inventory.clone()]);
+        let resolver = AssetResolver::new();
+        inventory.paired[0].model_info = None;
+        inventory.paired[0].codename = Some("Replacement mouse".into());
+        assert!(inventory.paired[0].capabilities.is_some());
+        for _ in 0..3 {
+            let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
+            assert_eq!(state.devices().len(), 2);
+            let replacement = state
+                .devices()
+                .iter()
+                .find(|record| record.is_online())
+                .unwrap();
+            assert_eq!(replacement.config_key.as_str(), route);
+            assert_eq!(replacement.display_name, "Replacement mouse");
+            assert_eq!(
+                state
+                    .config
+                    .device(&replacement.config_key)
+                    .effective_dpi(route),
+                None
+            );
+            assert_eq!(state.config.device(&key).dpi, Some(1600.into()));
+            assert!(!state.config.device(&key).links.contains_key(route));
+            assert!(state.config.devices[route].links.contains_key(route));
+        }
     }
 }

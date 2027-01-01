@@ -20,45 +20,35 @@
 //! lists the same action catalog the mouse picker uses, plus a Power User
 //! section.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "GPUI builders take owned Copy palette values"
-)]
-
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Refineable as _, Render,
-    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rems, rgb, svg,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Refineable as _, Render, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window, canvas,
+    div, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
 };
-use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
-};
+use openlogi_core::binding::{Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage};
 use openlogi_core::config::GamingKeyMode;
 
-use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
-};
+use super::editors::{PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed};
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
-    editor_scroll_list, editor_section,
+    ActionOffer, PickFn, WorkflowEditor, action_icon_path, action_rows_with, compact_panel,
+    divider, editor_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
+use crate::state::{AppState, ConfigKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_button};
+use crate::ui::components::{LIST_FADE_H, MenuRow, control_button, list_fade, paint_leader};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SCREEN_PAD, Typography as _,
 };
@@ -78,158 +68,111 @@ use key_points::{EVEN_SPACING_END, EVEN_SPACING_START, key_x_fractions};
 use key_points::{KeySlotLayout, KeySurface, StoredAs, key_surface, keypad_canvas, shows_g_keys};
 use keypad::{KeypadPane, KeypadPhotoPane, LastPage, keypad_page_bar, keypad_photo_render_size};
 
-/// Narrowest width of the inspector column beside the device: the key
-/// overview, or the selected key's config panel. The column grows past it
-/// to keep every key's name and binding on one line (see
-/// [`inspector_width`]).
+/// The column grows past it to keep every key's name and binding on one line
+/// (see [`inspector_width`]).
 const PANEL_W: f32 = 320.;
-/// Widest the inspector column grows; past this a long name wraps instead.
-/// The board gives up what the column takes past [`PANEL_W`].
+/// Past this a long name wraps instead. The board gives up what the column
+/// takes past [`PANEL_W`].
 const PANEL_MAX_W: f32 = 440.;
-/// Space between the device pane and the inspector column.
 const INSPECTOR_GAP: f32 = 20.;
-/// What the narrowest inspector column takes from the row.
 const INSPECTOR_W: f32 = PANEL_W + INSPECTOR_GAP;
-/// The Keys tab's content width: the widest board beside the narrowest
-/// inspector column.
 const KEYS_CONTENT_W: f32 = KEYBOARD_W + INSPECTOR_W;
-/// The inspector column's height while the key overview needs no more: room
-/// for the key panel's action list. The column keeps one height whatever it
-/// shows, so swapping the overview for a panel never resizes the row; a
+/// Room for the key panel's action list. The column keeps one height whatever
+/// it shows, so swapping the overview for a panel never resizes the row; a
 /// longer overview grows it up to the height the Keys tab has (see
 /// [`inspector_height`]).
 const INSPECTOR_H: f32 = 540.;
-/// The least the column shrinks to in a short window, which then scrolls the
-/// tab instead.
+/// A shorter window scrolls the tab instead.
 const INSPECTOR_MIN_H: f32 = 240.;
-/// Height of the fade over the overview's cut-off bottom edge, the Actions
-/// Ring library's treatment. The list then ends with as much padding, so its
-/// last row can scroll clear of the fade.
-const OVERVIEW_FADE_H: f32 = 24.;
-/// An overview row's binding icon, and the gap after it, in rems.
+/// In rems.
 const OVERVIEW_ICON: f32 = 0.875;
 const OVERVIEW_ICON_GAP: f32 = 0.375;
-/// What an overview row adds around its key name and binding, in rems: the
-/// card's padding and the row's either side (`compact_panel`'s `p_1p5`,
-/// `MenuRow`'s `px_2`), the row's `gap_2` between the two, and the binding's
-/// icon and gap.
+/// In rems: the card's padding and the row's either side (`compact_panel`'s
+/// `p_1p5`, `MenuRow`'s `px_2`), the row's `gap_2` between key name and
+/// binding, and the binding's icon and gap.
 const OVERVIEW_ROW_CHROME: f32 = 2. * 0.375 + 2. * 0.5 + 0.5 + OVERVIEW_ICON + OVERVIEW_ICON_GAP;
-/// What it adds in pixels: the card's border either side, and the pixel each
-/// of the two texts can lose when layout snaps it to whole pixels.
+/// In pixels: the card's border either side, and the pixel each of the two
+/// texts can lose when layout snaps it to whole pixels.
 const OVERVIEW_ROW_PX: f32 = 2. + 2.;
-/// How long the config panel takes to fade in when a key is selected.
 const PANEL_ENTER: std::time::Duration = std::time::Duration::from_millis(160);
-/// How far the config panel travels while it fades in: out of the gap beside
-/// the board, never over the board itself.
+/// Out of the gap beside the board, never over the board itself.
 const PANEL_ENTER_SHIFT: f32 = 12.;
-/// Maximum keyboard render width in the Keys inspector — with the inspector
-/// column, the Keys tab's full content width.
 const KEYBOARD_W: f32 = 700.;
-/// Narrowest the board pane gets to keep the inspector beside it; a narrower
-/// window wraps the inspector under the board instead.
+/// A narrower window wraps the inspector under the board instead.
 const KEYBOARD_MIN_BESIDE_W: f32 = 520.;
-/// Render size when no asset resolved: the placeholder box.
 const FALLBACK_KEYBOARD_SIZE: (f32, f32) = (KEYBOARD_W, 220.);
-/// Space above the keyboard reserved for function-key callouts.
 const CALLOUT_BAND_H: f32 = 84.;
-/// Vertical chrome around the keyboard pane (header, tab strip, screen
-/// padding, footer) — the viewport height minus this and the callout band is
-/// what the render may occupy before it scales down to fit.
+/// The header, tab strip, screen padding and footer.
 const KEYS_VERTICAL_RESERVE: f32 = 224.;
-/// Horizontal chrome around the Keys tab body: the device rail and the tab's
-/// padding.
+/// The device rail and the tab's padding.
 const KEYS_HORIZONTAL_RESERVE: f32 = crate::ui::theme::DETAIL_RAIL_W + 48.;
-/// Floor on the render height so a tiny window still shows a usable model.
+/// So a tiny window still shows a usable model.
 const KEYBOARD_MIN_IMG_H: f32 = 160.;
 /// A callout carries one icon: a key pitch holds no readable name.
 const KEY_CALLOUT_H: f32 = 28.;
 const KEY_CALLOUT_ICON: f32 = 14.;
-/// The quiet mark a callout carries while its key keeps its own function —
-/// the glyph printed on the key already says what that is.
+/// Marks a key that keeps its own function: the glyph printed on the key
+/// already says what that is.
 const KEY_CALLOUT_DOT: f32 = 5.;
 const KEY_CALLOUT_TOP_UPPER: f32 = 2.;
 const KEY_CALLOUT_TOP_LOWER: f32 = KEY_CALLOUT_TOP_UPPER + KEY_CALLOUT_H + 8.;
 const KEY_TARGET_W: f32 = 30.;
 const KEY_TARGET_H: f32 = 30.;
 const KEY_HOTSPOT_DOT: f32 = 12.;
-/// The glyph for a key on its own function, as the panel's Native function
-/// row shows it.
 const NATIVE_FUNCTION_ICON: &str = "action-icons/keyboard.svg";
 
-/// Plain-string Power User editors that commit directly without input rejection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextEditorKind {
-    TypeText,
-    RunAppleScript,
-    RunShellCommand,
+#[derive(Clone, Default)]
+struct KeyHighlight {
+    selected: Option<KeyTarget>,
+    hovered: Option<KeyTarget>,
 }
 
-impl TextEditorKind {
-    #[must_use]
-    pub const fn power_user_kind(self) -> PowerUserKind {
-        match self {
-            Self::TypeText => PowerUserKind::TypeText,
-            Self::RunAppleScript => PowerUserKind::RunAppleScript,
-            Self::RunShellCommand => PowerUserKind::RunShellCommand,
-        }
+impl KeyHighlight {
+    fn contains(&self, target: &KeyTarget) -> bool {
+        self.selected.as_ref() == Some(target) || self.hovered.as_ref() == Some(target)
     }
 }
 
-/// Which key and edit context an open Power User draft belongs to, so saving
-/// after the key, page, G-profile, device, or app profile moves is refused.
+/// Saving after the key, page, G-profile, device, or app profile moves is
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EditorTarget {
-    pub key_idx: usize,
-    pub key_target: Option<KeyTarget>,
+    key_target: KeyTarget,
     scope: EditScope,
     page: KeypadPage,
     g_profile: GKeyProfile,
 }
 
-/// Single explicit lifecycle enum for the inspector's Power User editor so
-/// drafts, text inputs, workflow steps, and validation errors never span
-/// independent fields.
+/// A single enum so drafts, text inputs, workflow steps, and validation errors
+/// never span independent fields.
 #[derive(Default)]
 pub(crate) enum EditorState {
     #[default]
     Closed,
     CustomShortcut {
         target: EditorTarget,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
         invalid: bool,
     },
     Text {
         target: EditorTarget,
         kind: TextEditorKind,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
     },
     Application {
         target: EditorTarget,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
         invalid: bool,
     },
     Workflow {
         target: EditorTarget,
-        steps: Vec<WorkflowStep>,
-        seeded: bool,
+        editor: Entity<WorkflowEditor>,
     },
 }
 
 pub(crate) enum EditorTransition<'a> {
     Close,
-    Open {
-        kind: PowerUserKind,
-        key_target: Option<KeyTarget>,
-    },
-    SyncSlot {
-        key_idx: usize,
-        key_target: KeyTarget,
-        current_action: Option<&'a Action>,
-    },
-    AttachInput(Entity<InputState>),
     MarkInvalid,
-    PushWorkflowStep(WorkflowStep),
-    RemoveWorkflowStep(usize),
     CommitText {
         expected_target: &'a KeyTarget,
         raw_text: String,
@@ -240,6 +183,7 @@ pub(crate) enum EditorTransition<'a> {
     },
     CommitWorkflow {
         expected_target: &'a KeyTarget,
+        picked: Action,
     },
 }
 
@@ -253,46 +197,30 @@ pub(crate) enum EditorOutcome {
 
 /// The function-row remapper view.
 pub struct FunctionRowView {
-    /// The single selected key index (0 = Esc), or `None` when nothing is
-    /// selected (no panel shown).
-    selected_key: Option<usize>,
-    /// The hovered function-row key index, shared by callout bubbles, key hit
-    /// zones, and leader lines.
-    hovered_key: Option<usize>,
-    /// Unified Power User editor state mutated solely through [`Self::transition_editor`].
+    highlight: KeyHighlight,
     editor: EditorState,
-    /// The keypad binding page the grid keys are being edited on — this
-    /// editor's own choice, independent of the page the keypad is showing.
+    /// This editor's own choice, independent of the page the keypad is showing.
     keypad_page: KeypadPage,
-    /// The M profile whose G-key bindings are being edited — this editor's
-    /// own choice, independent of the profile the keyboard is on.
+    /// This editor's own choice, independent of the profile the keyboard is on.
     g_profile: GKeyProfile,
-    /// Whether the selected key is an M1–M3 card in profile mode, as of the
-    /// last render: such a card makes its profile the edited one.
+    /// As of the last render: an M1–M3 card in profile mode makes its profile the
+    /// edited one.
     selected_profile_card: bool,
-    /// The gaming-key mode of the last render. A mode change reorders the
-    /// G-series keys (nine-button mode adds MR before G1–G5), so the selected
-    /// index and any open draft would land on another key.
+    /// A mode change changes whether M-keys are buttons or profile switches.
     gaming_mode: GamingKeyMode,
-    /// The device and app profile being edited: another device starts back
-    /// on page 1 and profile M1, and either change drops the open editor.
     edit_scope: EditScope,
-    /// The height the Keys tab leaves the inspector column, and the height
-    /// the key overview took in it, as the last frame laid them out (see
-    /// [`inspector_height`]).
+    /// As the last frame laid them out (see [`inspector_height`]).
     inspector_room: Option<f32>,
     overview_h: Option<f32>,
     overview_scroll: ScrollHandle,
     _state_obs: Subscription,
 }
 
-/// Which device's bindings, in which app profile, the view edits — beside
-/// the key and the page, what a draft was started for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EditScope {
-    device: Option<DeviceKey>,
-    /// The open app profile, `None` for the device's global one.
-    profile: Option<String>,
+    device: Option<ConfigKey>,
+    /// `None` for the device's global one.
+    profile: Option<openlogi_core::app::AppProfileKey>,
 }
 
 impl FunctionRowView {
@@ -301,8 +229,7 @@ impl FunctionRowView {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
         Self {
-            selected_key: None,
-            hovered_key: None,
+            highlight: KeyHighlight::default(),
             editor: EditorState::Closed,
             keypad_page: KeypadPage::FIRST,
             g_profile: GKeyProfile::M1,
@@ -316,46 +243,58 @@ impl FunctionRowView {
         }
     }
 
-    /// Select a key (or deselect with `None`), opening/closing the panel.
-    pub(crate) fn select_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
-        // Changing selection also drops any open editor + its drafts.
-        if self.selected_key != idx {
+    pub(crate) fn select_key(&mut self, target: Option<KeyTarget>, cx: &mut Context<Self>) {
+        if self.highlight.selected != target {
             self.drop_editor();
         }
-        self.selected_key = idx;
+        self.highlight.selected = target;
         cx.notify();
     }
 
-    /// Close the open editor and discard its drafts. Every change of the key
-    /// being edited — another key, page, device, or app profile — calls
-    /// this, or a draft started for one would save onto the next.
+    /// Every change of the key being edited — another key, page, device, or app
+    /// profile — calls this, or a draft started for one would save onto the next.
     fn drop_editor(&mut self) {
         let _ = self.transition_editor(EditorTransition::Close);
     }
 
-    /// Edit the grid keys on `page`, dropping any open editor when it moves.
     fn move_keypad_page(&mut self, page: KeypadPage) {
         if self.keypad_page != page {
             self.keypad_page = page;
+            self.highlight.selected = self.highlight.selected.take().map(|key| key.on_page(page));
+            self.highlight.hovered = self.highlight.hovered.take().map(|key| key.on_page(page));
             self.drop_editor();
         }
     }
 
-    /// Toggle a key selection from a click on either its callout or key hit
-    /// target.
-    pub(crate) fn click_key(&mut self, idx: usize, cx: &mut Context<Self>) {
-        self.select_key(next_selection_after_click(self.selected_key, idx), cx);
+    pub(crate) fn click_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
+        let next = (self.highlight.selected.as_ref() != Some(&target)).then_some(target);
+        self.highlight.hovered = None;
+        self.select_key(next, cx);
     }
 
-    pub(crate) fn set_hovered_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
-        if self.hovered_key != idx {
-            self.hovered_key = idx;
+    pub(crate) fn set_hovered_key(&mut self, target: Option<KeyTarget>, cx: &mut Context<Self>) {
+        if self.highlight.hovered != target {
+            self.highlight.hovered = target;
             cx.notify();
         }
     }
 
-    /// Keep `height`, which the last frame measured into `slot`, and lay the
-    /// row out again when it moved.
+    fn key_hover(view: Entity<Self>, target: KeyTarget) -> impl Fn(&bool, &mut Window, &mut App) {
+        move |hovered, _, cx| {
+            let next = hovered.then(|| target.clone());
+            view.update(cx, |view, cx| view.set_hovered_key(next, cx));
+        }
+    }
+
+    fn key_click(
+        view: Entity<Self>,
+        target: KeyTarget,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+        move |_, _, cx| {
+            view.update(cx, |view, cx| view.click_key(target.clone(), cx));
+        }
+    }
+
     fn remeasure(
         &mut self,
         slot: fn(&mut Self) -> &mut Option<f32>,
@@ -369,9 +308,6 @@ impl FunctionRowView {
         }
     }
 
-    /// The inspector column's content and height. The column keeps its place
-    /// and size either way, so selecting a key never moves the board: it
-    /// lists every key until one is selected, then holds that key's panel.
     fn inspector(
         &self,
         selected: Option<usize>,
@@ -387,7 +323,7 @@ impl FunctionRowView {
             Some(selected) => Inspector::Panel(self.config_panel(selected, slots, view, cx)),
             None => Inspector::Overview(key_overview(
                 slots,
-                self.hovered_key,
+                self.highlight.hovered.as_ref(),
                 &self.overview_scroll,
                 room,
                 view,
@@ -397,20 +333,16 @@ impl FunctionRowView {
         (inspector, inspector_height(self.overview_h, room))
     }
 
-    /// Follow the selected device and the open app profile — dropping a
-    /// draft started for another, and starting a new device on page 1 — keep
-    /// the edited page on the device's pages (clamped when pages were
-    /// removed), and answer the device's last page and whether removing it
-    /// would drop bindings (so removal asks).
     fn sync_edit_scope(&mut self, state: Option<&AppState>) -> LastPage {
         let scope = EditScope {
             device: state
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
-            profile: state.and_then(AppState::editing_app).map(str::to_owned),
+            profile: state.and_then(AppState::editing_app).cloned(),
         };
         if self.edit_scope != scope {
             if self.edit_scope.device != scope.device {
+                self.highlight = KeyHighlight::default();
                 self.move_keypad_page(KeypadPage::FIRST);
                 self.g_profile = GKeyProfile::M1;
             }
@@ -427,7 +359,6 @@ impl FunctionRowView {
         }
     }
 
-    /// Edit the grid keys on `page`.
     pub(crate) fn set_keypad_page(&mut self, page: KeypadPage, cx: &mut Context<Self>) {
         if self.keypad_page != page {
             self.move_keypad_page(page);
@@ -435,9 +366,6 @@ impl FunctionRowView {
         }
     }
 
-    /// The keys `layouts` places, as this view edits them: on its keypad page
-    /// and G-key profile. A selected profile key in profile mode makes its
-    /// profile the edited one first.
     fn edited_slots(
         &mut self,
         layouts: Vec<KeySlotLayout>,
@@ -447,13 +375,14 @@ impl FunctionRowView {
         let gaming_mode = gaming.map_or_else(GamingKeyMode::default, |gaming| gaming.mode);
         if gaming_mode != self.gaming_mode {
             self.gaming_mode = gaming_mode;
-            self.selected_key = None;
+            self.highlight = KeyHighlight::default();
             self.drop_editor();
         }
         let card = self
-            .selected_key
-            .and_then(|idx| layouts.get(idx))
-            .and_then(|layout| profile_key(&layout.target, gaming_mode));
+            .highlight
+            .selected
+            .as_ref()
+            .and_then(|target| profile_key(target, gaming_mode));
         self.selected_profile_card = card.is_some();
         if let Some(profile) = card
             && profile != self.g_profile
@@ -472,8 +401,6 @@ impl FunctionRowView {
         )
     }
 
-    /// The bar over the device: a keypad's binding pages, or a G-series
-    /// keyboard's gaming cluster.
     fn device_bar(
         &self,
         keypad: bool,
@@ -491,52 +418,43 @@ impl FunctionRowView {
         gaming.map(|gaming| gaming_bar(gaming, self.g_profile, view, pal, cx).into_any_element())
     }
 
-    /// Edit the G-keys of `profile`, dropping any open editor when it moves.
-    /// A selected M1–M3 card is deselected: it names the profile it selects,
-    /// and would switch the editor straight back on the next render.
+    /// A selected M1–M3 card is deselected: it names the profile it selects, and
+    /// would switch the editor straight back on the next render.
     pub(crate) fn set_g_profile(&mut self, profile: GKeyProfile, cx: &mut Context<Self>) {
         if self.g_profile != profile {
             if self.selected_profile_card {
-                self.selected_key = None;
+                self.highlight.selected = None;
                 self.selected_profile_card = false;
             }
             self.g_profile = profile;
+            self.highlight.selected = self
+                .highlight
+                .selected
+                .take()
+                .map(|key| key.on_profile(profile));
+            self.highlight.hovered = self
+                .highlight
+                .hovered
+                .take()
+                .map(|key| key.on_profile(profile));
             self.drop_editor();
             cx.notify();
         }
     }
 
     fn target_matches_live_context(&self, target: &EditorTarget) -> bool {
-        self.selected_key == Some(target.key_idx)
+        self.highlight.selected.as_ref() == Some(&target.key_target)
             && self.edit_scope == target.scope
             && self.keypad_page == target.page
             && self.g_profile == target.g_profile
     }
 
-    /// Single transition owner for all [`EditorState`] writes.
     pub(crate) fn transition_editor(&mut self, op: EditorTransition<'_>) -> EditorOutcome {
         match op {
             EditorTransition::Close => {
                 self.editor = EditorState::Closed;
                 EditorOutcome::Applied
             }
-            EditorTransition::Open { kind, key_target } => {
-                self.open_editor_transition(kind, key_target)
-            }
-            EditorTransition::SyncSlot {
-                key_idx,
-                key_target,
-                current_action,
-            } => self.sync_editor_slot(key_idx, key_target, current_action),
-            EditorTransition::AttachInput(state) => match &mut self.editor {
-                EditorState::CustomShortcut { input, .. }
-                | EditorState::Text { input, .. }
-                | EditorState::Application { input, .. } => {
-                    *input = Some(state);
-                    EditorOutcome::Applied
-                }
-                EditorState::Closed | EditorState::Workflow { .. } => EditorOutcome::Refused,
-            },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
                 | EditorState::Application { invalid, .. } => {
@@ -546,24 +464,6 @@ impl FunctionRowView {
                 EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => {
                     EditorOutcome::Refused
                 }
-            },
-            EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
-                EditorState::Workflow { steps, seeded, .. } => {
-                    *seeded = true;
-                    steps.push(step);
-                    EditorOutcome::Applied
-                }
-                EditorState::Closed
-                | EditorState::CustomShortcut { .. }
-                | EditorState::Text { .. }
-                | EditorState::Application { .. } => EditorOutcome::Refused,
-            },
-            EditorTransition::RemoveWorkflowStep(idx) => match &mut self.editor {
-                EditorState::Workflow { steps, .. } if idx < steps.len() => {
-                    steps.remove(idx);
-                    EditorOutcome::Applied
-                }
-                _ => EditorOutcome::Refused,
             },
             EditorTransition::CommitText {
                 expected_target,
@@ -579,110 +479,106 @@ impl FunctionRowView {
                 let target = target.clone();
                 self.finish_target_commit(&target, expected_target, picked)
             }
-            EditorTransition::CommitWorkflow { expected_target } => {
-                let EditorState::Workflow { target, steps, .. } = &self.editor else {
+            EditorTransition::CommitWorkflow {
+                expected_target,
+                picked,
+            } => {
+                let EditorState::Workflow { target, .. } = &self.editor else {
                     return EditorOutcome::Refused;
                 };
-                let (target, steps) = (target.clone(), steps.clone());
-                self.finish_target_commit(&target, expected_target, Action::Workflow(steps))
+                let target = target.clone();
+                self.finish_target_commit(&target, expected_target, picked)
             }
         }
     }
 
-    fn open_editor_transition(
+    pub(crate) fn open_editor_for_target(
         &mut self,
         kind: PowerUserKind,
-        key_target: Option<KeyTarget>,
-    ) -> EditorOutcome {
-        let Some(key_idx) = self.selected_key else {
-            return EditorOutcome::Refused;
-        };
+        key_target: KeyTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.highlight.selected.as_ref() != Some(&key_target) {
+            return;
+        }
+        let current_action =
+            AppState::try_read(cx).and_then(|state| bound_action(state, &key_target));
         let target = EditorTarget {
-            key_idx,
             key_target,
             scope: self.edit_scope.clone(),
             page: self.keypad_page,
             g_profile: self.g_profile,
         };
+        let seed = text_editor_seed(current_action.as_ref(), kind);
+        let placeholder = text_editor_placeholder(kind);
+        let input = || {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                input.set_value(seed, window, cx);
+                input
+            })
+        };
         self.editor = match kind {
             PowerUserKind::CustomShortcut => EditorState::CustomShortcut {
                 target,
-                input: None,
+                input: input(),
                 invalid: false,
             },
             PowerUserKind::TypeText => EditorState::Text {
                 target,
                 kind: TextEditorKind::TypeText,
-                input: None,
+                input: input(),
             },
             PowerUserKind::RunAppleScript => EditorState::Text {
                 target,
                 kind: TextEditorKind::RunAppleScript,
-                input: None,
+                input: input(),
             },
             PowerUserKind::RunShellCommand => EditorState::Text {
                 target,
                 kind: TextEditorKind::RunShellCommand,
-                input: None,
+                input: input(),
             },
             PowerUserKind::OpenApplication => EditorState::Application {
                 target,
-                input: None,
+                input: input(),
                 invalid: false,
             },
-            PowerUserKind::Workflow => EditorState::Workflow {
-                target,
-                steps: Vec::new(),
-                seeded: false,
-            },
-        };
-        EditorOutcome::Applied
-    }
-
-    fn sync_editor_slot(
-        &mut self,
-        key_idx: usize,
-        key_target: KeyTarget,
-        current_action: Option<&Action>,
-    ) -> EditorOutcome {
-        let valid = match &self.editor {
-            EditorState::Closed => return EditorOutcome::Refused,
-            EditorState::CustomShortcut { target, .. }
-            | EditorState::Text { target, .. }
-            | EditorState::Application { target, .. }
-            | EditorState::Workflow { target, .. } => {
-                self.target_matches_live_context(target)
-                    && target.key_idx == key_idx
-                    && target
-                        .key_target
-                        .as_ref()
-                        .is_none_or(|existing| existing == &key_target)
+            PowerUserKind::Workflow => {
+                let view = cx.weak_entity();
+                let cancel = view.clone();
+                let expected = target.key_target.clone();
+                let editor = cx.new(|cx| {
+                    WorkflowEditor::new(
+                        current_action.as_ref(),
+                        Rc::new(move |action, _, cx| {
+                            let outcome = view.update(cx, |view, cx| {
+                                let outcome =
+                                    view.transition_editor(EditorTransition::CommitWorkflow {
+                                        expected_target: &expected,
+                                        picked: action,
+                                    });
+                                cx.notify();
+                                outcome
+                            });
+                            if let Ok(EditorOutcome::Commit { target, action }) = outcome {
+                                AppState::apply(cx, |state| {
+                                    commit_key_action(state, &target, Some(action))
+                                });
+                            }
+                        }),
+                        Rc::new(move |_, cx| {
+                            let _ = cancel.update(cx, FunctionRowView::close_editor);
+                        }),
+                        window,
+                        cx,
+                    )
+                });
+                EditorState::Workflow { target, editor }
             }
         };
-        if !valid {
-            self.editor = EditorState::Closed;
-            return EditorOutcome::Refused;
-        }
-        match &mut self.editor {
-            EditorState::CustomShortcut { target, .. }
-            | EditorState::Text { target, .. }
-            | EditorState::Application { target, .. } => {
-                target.key_target = Some(key_target);
-            }
-            EditorState::Workflow {
-                target,
-                steps,
-                seeded,
-            } => {
-                target.key_target = Some(key_target);
-                if !*seeded {
-                    *steps = workflow_editor_seed(current_action);
-                    *seeded = true;
-                }
-            }
-            EditorState::Closed => {}
-        }
-        EditorOutcome::Applied
+        cx.notify();
     }
 
     fn commit_editor_text(
@@ -694,7 +590,7 @@ impl FunctionRowView {
             EditorState::CustomShortcut { target, .. } => {
                 let target = target.clone();
                 if !self.target_matches_live_context(&target)
-                    || target.key_target.as_ref() != Some(expected_target)
+                    || &target.key_target != expected_target
                 {
                     self.editor = EditorState::Closed;
                     return EditorOutcome::Refused;
@@ -714,11 +610,7 @@ impl FunctionRowView {
             }
             EditorState::Text { target, kind, .. } => {
                 let (target, kind) = (target.clone(), *kind);
-                let action = match kind {
-                    TextEditorKind::TypeText => Action::TypeText(raw_text),
-                    TextEditorKind::RunAppleScript => Action::RunAppleScript(raw_text),
-                    TextEditorKind::RunShellCommand => Action::RunShellCommand(raw_text),
-                };
+                let action = kind.action(raw_text);
                 self.finish_target_commit(&target, expected_target, action)
             }
             EditorState::Closed
@@ -733,9 +625,7 @@ impl FunctionRowView {
         expected_target: &KeyTarget,
         action: Action,
     ) -> EditorOutcome {
-        if !self.target_matches_live_context(target)
-            || target.key_target.as_ref() != Some(expected_target)
-        {
+        if !self.target_matches_live_context(target) || &target.key_target != expected_target {
             self.editor = EditorState::Closed;
             return EditorOutcome::Refused;
         }
@@ -743,32 +633,6 @@ impl FunctionRowView {
         EditorOutcome::Commit {
             target: expected_target.clone(),
             action,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_editor(&mut self, kind: PowerUserKind, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::Open {
-            kind,
-            key_target: None,
-        }) == EditorOutcome::Applied
-        {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn open_editor_for_target(
-        &mut self,
-        kind: PowerUserKind,
-        key_target: KeyTarget,
-        cx: &mut Context<Self>,
-    ) {
-        if self.transition_editor(EditorTransition::Open {
-            kind,
-            key_target: Some(key_target),
-        }) == EditorOutcome::Applied
-        {
-            cx.notify();
         }
     }
 
@@ -808,53 +672,8 @@ impl FunctionRowView {
         match &self.editor {
             EditorState::CustomShortcut { input, .. }
             | EditorState::Text { input, .. }
-            | EditorState::Application { input, .. } => input.clone(),
+            | EditorState::Application { input, .. } => Some(input.clone()),
             EditorState::Closed | EditorState::Workflow { .. } => None,
-        }
-    }
-
-    pub(crate) fn new_text_state(
-        &mut self,
-        seed: String,
-        placeholder: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
-            if !seed.is_empty() {
-                s.set_value(seed, window, cx);
-            }
-            s
-        });
-        let _ = self.transition_editor(EditorTransition::AttachInput(state.clone()));
-        state
-    }
-
-    #[cfg(test)]
-    pub(crate) fn workflow_draft(&self) -> &[WorkflowStep] {
-        match &self.editor {
-            EditorState::Workflow { steps, .. } => steps,
-            EditorState::Closed
-            | EditorState::CustomShortcut { .. }
-            | EditorState::Text { .. }
-            | EditorState::Application { .. } => &[],
-        }
-    }
-
-    pub(crate) fn push_workflow_step(&mut self, step: WorkflowStep, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::PushWorkflowStep(step))
-            == EditorOutcome::Applied
-        {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn remove_workflow_step(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::RemoveWorkflowStep(idx))
-            == EditorOutcome::Applied
-        {
-            cx.notify();
         }
     }
 }
@@ -877,13 +696,12 @@ impl Render for FunctionRowView {
         let image_path = asset.map(|asset| asset.image_path.clone());
         let (surface, gaming) = device_keys(state, asset, known_keypad);
         let keypad = matches!(surface, KeySurface::Keypad(_));
-        // A keypad on its photo draws its keys on the render itself: the
-        // keyboard's callout band cannot lay eleven bubbles across a
-        // portrait render, and the keys sit under the user's eyes already.
+        // The keyboard's callout band cannot lay eleven bubbles across a portrait
+        // render, and the keys sit under the user's eyes already.
         let keypad_photo = matches!(surface, KeySurface::Photo(_)) && known_keypad.is_some();
         // The schematic keeps photo and keycaps on one alignment line.
         let photo = asset
-            .filter(|asset| asset.png_height > 0)
+            .filter(|asset| asset.image_size.is_some())
             .map_or((0., 0.), |asset| {
                 asset_dimensions_for_png(asset, keypad_canvas().1, 360.)
             });
@@ -909,61 +727,60 @@ impl Render for FunctionRowView {
             )
         };
 
-        // A stale selection can outlive a device switch to a shorter F-row;
-        // drop it instead of indexing past the new slot list.
-        if self.selected_key.is_some_and(|idx| idx >= slots.len()) {
-            self.selected_key = None;
+        let selected = self
+            .highlight
+            .selected
+            .as_ref()
+            .and_then(|target| slots.iter().position(|slot| &slot.target == target));
+        if self.highlight.selected.is_some() && selected.is_none() {
+            self.highlight.selected = None;
             self.drop_editor();
         }
-        let selected = self.selected_key;
-        let hovered = self.hovered_key;
-        if let (Some(selected_idx), Some(kind)) = (selected, self.active_editor_kind())
-            && let Some(slot) = slots.get(selected_idx)
+        if self
+            .highlight
+            .hovered
+            .as_ref()
+            .is_some_and(|target| !slots.iter().any(|slot| &slot.target == target))
         {
-            let current_action = state.and_then(|state| bound_action(state, &slot.target));
-            if self.transition_editor(EditorTransition::SyncSlot {
-                key_idx: selected_idx,
-                key_target: slot.target.clone(),
-                current_action: current_action.as_ref(),
-            }) == EditorOutcome::Applied
-                && kind != PowerUserKind::Workflow
-            {
-                if let Some(input_state) = self.text_state() {
-                    crate::ui::components::localize_placeholder(
-                        &input_state,
-                        text_editor_placeholder(kind),
-                        window,
-                        cx,
-                    );
-                } else {
-                    self.new_text_state(
-                        text_editor_seed(current_action.as_ref(), kind),
-                        text_editor_placeholder(kind),
-                        window,
-                        cx,
-                    );
-                }
-            }
+            self.highlight.hovered = None;
+        }
+        if let (Some(kind), Some(input)) = (self.active_editor_kind(), self.text_state()) {
+            crate::ui::components::localize_placeholder(
+                &input,
+                text_editor_placeholder(kind),
+                window,
+                cx,
+            );
         }
         let view = cx.entity();
-        // The same selection, panel, and editor machinery on either surface:
-        // the keyboard's photo with callouts, or the keypad's photo beside
-        // drawn keycaps.
         let device = if keypad {
-            KeypadPane::new(slots.clone(), image_path, photo, view.clone())
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element()
+            KeypadPane::new(
+                slots.clone(),
+                image_path,
+                photo,
+                self.highlight.clone(),
+                view.clone(),
+            )
+            .into_any_element()
         } else if keypad_photo {
-            KeypadPhotoPane::new(slots.clone(), image_path, render_size, view.clone())
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element()
+            KeypadPhotoPane::new(
+                slots.clone(),
+                image_path,
+                render_size,
+                self.highlight.clone(),
+                view.clone(),
+            )
+            .into_any_element()
         } else {
-            KeyboardPane::new(slots.clone(), image_path, glow, render_size, view.clone())
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element()
+            KeyboardPane::new(
+                slots.clone(),
+                image_path,
+                glow,
+                render_size,
+                self.highlight.clone(),
+                view.clone(),
+            )
+            .into_any_element()
         };
         let (inspector, column_h) = self.inspector(selected, &slots, &view, &pal, cx);
         let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
@@ -973,10 +790,9 @@ impl Render for FunctionRowView {
     }
 }
 
-/// The Keys tab's content — a keypad's page bar over the device and its
-/// inspector column — reporting to `view` the room the tab's visible height
-/// leaves the column once this frame laid it out: the tab body clips to that
-/// height, inset by its padding. The next frame fits the column to it.
+/// Reports to `view` the room the tab's visible height leaves the column once
+/// this frame laid it out: the tab body clips to that height, inset by its
+/// padding. The next frame fits the column to it.
 fn keys_tab_content(
     page_bar: Option<impl IntoElement>,
     row: InspectorRow,
@@ -1002,8 +818,6 @@ fn keys_tab_content(
     )
 }
 
-/// The keys the selected device shows, and its gaming cluster when the
-/// render places its G-keys.
 fn device_keys(
     state: Option<&AppState>,
     asset: Option<&ResolvedAsset>,
@@ -1056,28 +870,24 @@ fn binding_line(
         )
 }
 
-/// The widest the render may get. The whole pane — the render and any band
-/// of cards beside the board — keeps to what [`KEYS_CONTENT_W`] leaves beside
-/// a `column_w` inspector column, so the column always fits beside it in the
-/// Keys tab, and shrinks further to keep the inspector beside it in a
-/// narrower window. Below [`KEYBOARD_MIN_BESIDE_W`] the inspector wraps
-/// under the board instead, which then keeps [`KEYBOARD_W`].
+/// The pane includes any band of cards beside the board, so the inspector
+/// column always fits beside it in the Keys tab. Below
+/// [`KEYBOARD_MIN_BESIDE_W`] the inspector wraps under the board instead, which
+/// then takes the window's width up to [`KEYBOARD_W`].
 fn keyboard_max_width(viewport_w: f32, side_bands_w: f32, column_w: f32) -> f32 {
     let inspector_w = column_w + INSPECTOR_GAP;
-    let beside =
-        (viewport_w - KEYS_HORIZONTAL_RESERVE - inspector_w).min(KEYS_CONTENT_W - inspector_w);
+    let room = viewport_w - KEYS_HORIZONTAL_RESERVE;
+    let beside = room.min(KEYS_CONTENT_W) - inspector_w;
     let pane_w = if beside >= KEYBOARD_MIN_BESIDE_W {
         beside
     } else {
-        KEYBOARD_W
+        room.min(KEYBOARD_W)
     };
     pane_w - side_bands_w
 }
 
-/// The inspector column's width: what the widest overview row — key name,
-/// binding icon and binding — takes on one line, from [`PANEL_W`] up to
-/// [`PANEL_MAX_W`]. Measured in the rows' own text style, so a language's
-/// long key names widen the column instead of being cut off.
+/// Measured in the rows' own text style, so a language's long key names widen
+/// the column instead of being cut off.
 fn inspector_width(slots: &[KeySlot], window: &Window) -> f32 {
     let mut style = window.text_style();
     style.refine(div().text_caption().text_style());
@@ -1109,27 +919,24 @@ fn inspector_width(slots: &[KeySlot], window: &Window) -> f32 {
     (widest + chrome).clamp(PANEL_W, PANEL_MAX_W)
 }
 
-/// The inspector column's height: what the key overview took when it last
-/// showed, no less than [`INSPECTOR_H`] for the key panel, and no more than
-/// the `room` the Keys tab leaves it.
 fn inspector_height(overview_h: Option<f32>, room: f32) -> f32 {
     overview_h.unwrap_or(0.).max(INSPECTOR_H).min(room)
 }
 
-/// The keyboard render size: the actual PNG aspect at up to `max_w` wide,
-/// shrunk to fit the viewport height. Sizing off the real aspect keeps
-/// `ObjectFit::Contain` from letterboxing and keeps the marker overlays
-/// registered with the rendered keys — the G513 render (with wrist rest) is
-/// nearly twice as tall as an MX Keys render at the same width.
+/// Sizing off the real aspect keeps `ObjectFit::Contain` from letterboxing and
+/// keeps the marker overlays registered with the rendered keys — the G513
+/// render (with wrist rest) is nearly twice as tall as an MX Keys render at the
+/// same width.
 fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32, max_w: f32) -> (f32, f32) {
-    let Some(asset) = asset.filter(|a| a.png_height > 0) else {
-        return FALLBACK_KEYBOARD_SIZE;
+    let Some(asset) = asset.filter(|a| a.image_size.is_some()) else {
+        let (w, h) = FALLBACK_KEYBOARD_SIZE;
+        let scale = (max_w / w).min(1.);
+        return (w * scale, h * scale);
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE - CALLOUT_BAND_H).max(KEYBOARD_MIN_IMG_H);
     asset_dimensions_for_png(asset, target_h, max_w)
 }
 
-/// One key with its resolved layout + binding.
 #[derive(Clone)]
 struct KeySlot {
     idx: usize,
@@ -1137,41 +944,29 @@ struct KeySlot {
     target: KeyTarget,
     x_frac: f32,
     y_frac: f32,
-    /// What the key does now: the bound action's name, or what it does
-    /// unbound (see [`unbound_binding`]).
+    /// What the key does now, bound or not (see [`unbound_binding`]).
     binding: SharedString,
-    /// The icon for [`Self::binding`].
     binding_icon: &'static str,
-    /// Whether an action is bound, rather than the key doing what it does
-    /// unbound.
     bound: bool,
-    /// The glyph the keypad's LCD shows for this key's binding — the agent
-    /// paints exactly this icon on the device, so the render mirrors it.
+    /// The agent paints exactly this icon on the keypad's LCD, so the render
+    /// mirrors it.
     lcd_icon: Option<&'static str>,
 }
 
 impl KeySlot {
-    /// The key's name with what it does, for a tooltip or an accessible
-    /// label: "Brightness Down Key · Native function".
     fn summary(&self) -> SharedString {
         format!("{} · {}", self.label, self.binding).into()
     }
 }
 
-/// Which binding of a key with several the view edits: a keypad grid key's
-/// page, and a G-key's M profile.
 #[derive(Clone, Copy, Debug)]
 struct KeyEditScope {
     page: KeypadPage,
     g_profile: GKeyProfile,
-    /// What M1–M3 do on a G-series keyboard.
     gaming_mode: GamingKeyMode,
 }
 
-/// One [`KeySlot`] per displayed key, each carrying the action it is bound
-/// to right now — the panes and the config panel render the same truth
-/// from the same source. Grid keys are read on the scope's page, G-keys in
-/// its profile.
+/// The panes and the config panel render the same truth from the same source.
 fn key_slots_from_layouts(
     layouts: Vec<KeySlotLayout>,
     state: Option<&AppState>,
@@ -1238,11 +1033,9 @@ fn key_slots_from_layouts(
         .collect()
 }
 
-/// The action `target` is bound to in the selected device's open profile:
-/// a per-device binding (a control or keypad key) or the global F-row map
-/// (a function key). `None` when the key is on its native function. A
-/// control bound to [`Action::None`] is suppressed, so that is its action; a
-/// keypad key is only ever observed, so [`Action::None`] there does nothing.
+/// `None` when the key is on its native function. A control bound to
+/// [`Action::None`] is suppressed, so that is its action; a keypad key is only
+/// ever observed, so [`Action::None`] there does nothing.
 pub(super) fn bound_action(state: &AppState, target: &KeyTarget) -> Option<Action> {
     match target {
         KeyTarget::Grid(slot) => state
@@ -1257,8 +1050,6 @@ pub(super) fn bound_action(state: &AppState, target: &KeyTarget) -> Option<Actio
     }
 }
 
-/// The profile `target` switches to when it is M1–M3 in profile mode, where
-/// it binds nothing.
 fn profile_key(target: &KeyTarget, mode: GamingKeyMode) -> Option<GKeyProfile> {
     match target {
         KeyTarget::ModeKey(key) if mode == GamingKeyMode::Profiles => key.profile(),
@@ -1266,11 +1057,8 @@ fn profile_key(target: &KeyTarget, mode: GamingKeyMode) -> Option<GKeyProfile> {
     }
 }
 
-/// Persist `action` for `target`: controls and keypad keys bind per device
-/// (and per open app profile) like any mouse button; a function key binds
-/// globally. `None` removes the assignment in this scope (inheriting the
-/// device default in an app profile); for a function key it clears the global
-/// trigger.
+/// `None` removes the assignment in this scope (inheriting the device default
+/// in an app profile); for a function key it clears the global trigger.
 pub(super) fn commit_key_action(
     state: &mut AppState,
     target: &KeyTarget,
@@ -1285,8 +1073,8 @@ pub(super) fn commit_key_action(
     }
 }
 
-/// The explicit action in the scope edited by the inspector. In an app profile,
-/// an inherited action is not selected; `None` selects the default-profile row.
+/// In an app profile, an inherited action is not selected; `None` selects the
+/// default-profile row.
 fn selected_key_action(state: &AppState, target: &KeyTarget) -> Option<Action> {
     let StoredAs::Device(button) = target.stored_as() else {
         return bound_action(state, target);
@@ -1301,23 +1089,16 @@ fn selected_key_action(state: &AppState, target: &KeyTarget) -> Option<Action> {
     }
 }
 
-/// What the inspector column beside the device shows.
 enum Inspector {
-    /// Every key and what it does, while no key is selected.
     Overview(gpui::Div),
-    /// The selected key's config panel.
     Panel(gpui::Div),
 }
 
-/// The two-pane row: keyboard photo (or keypad keycaps) beside the inspector
-/// column. The column keeps its size whatever it shows, so the device never
-/// moves; a window too narrow for both wraps the column under the device.
 #[derive(IntoElement)]
 struct InspectorRow {
     device: AnyElement,
     inspector: Inspector,
-    /// The column's width and height (see [`inspector_width`] and
-    /// [`inspector_height`]).
+    /// Width and height.
     column: (f32, f32),
 }
 
@@ -1336,10 +1117,8 @@ impl RenderOnce for InspectorRow {
         let content = match self.inspector {
             // The resting state appears at once, the way the panel leaves.
             Inspector::Overview(overview) => overview.into_any_element(),
-            // The panel fades in where it will stay, drifting the last few
-            // pixels out of the gap beside the board. Only opacity and an
-            // offset that leaves layout alone move; selecting another key
-            // while it is open keeps this element, so it does not replay.
+            // Only opacity and an offset that leaves layout alone move; selecting another
+            // key while it is open keeps this element, so it does not replay.
             Inspector::Panel(panel) => div()
                 .relative()
                 .size_full()
@@ -1373,17 +1152,9 @@ impl RenderOnce for InspectorRow {
     }
 }
 
-/// Every key the tab shows with what it does now, by full name — the room
-/// the callouts over the board do not have. A row shares the hover highlight
-/// with its key's callout and leader, and opens the key like a click on
-/// either.
-///
-/// The list takes the height its rows need up to `room`, reporting what it
-/// took back to `view` for the column (see [`inspector_height`]); past
-/// `room` it scrolls, its cut-off edge fading into the card.
 fn key_overview(
     slots: &[KeySlot],
-    hovered: Option<usize>,
+    hovered: Option<&KeyTarget>,
     scroll: &ScrollHandle,
     room: f32,
     view: &Entity<FunctionRowView>,
@@ -1391,7 +1162,7 @@ fn key_overview(
 ) -> gpui::Div {
     let rows = slots
         .iter()
-        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal));
+        .map(|slot| overview_row(slot, hovered == Some(&slot.target), view, pal));
     let overflows = scroll.max_offset().y > px(0.);
     let scroll_for_measure = scroll.clone();
     let view_measure = view.clone();
@@ -1413,24 +1184,11 @@ fn key_overview(
                         .child(
                             v_flex()
                                 .children(rows)
-                                .when(overflows, |list| list.pb(px(OVERVIEW_FADE_H))),
+                                .when(overflows, |list| list.pb(px(LIST_FADE_H))),
                         ),
                 )
                 .when(overflows, |list| {
-                    list.child(
-                        div()
-                            .debug_selector(|| "key-overview-fade".into())
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(OVERVIEW_FADE_H))
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(pal.panel.opacity(0.), 0.),
-                                linear_color_stop(pal.panel, 1.),
-                            )),
-                    )
+                    list.child(list_fade(*pal).debug_selector(|| "key-overview-fade".into()))
                 })
                 .vertical_scrollbar(scroll),
         )
@@ -1439,7 +1197,11 @@ fn key_overview(
         .on_prepaint(move |bounds, _window, cx| {
             let scrolls = scroll_for_measure.max_offset().y > px(0.);
             view_measure.update(cx, |view, cx| {
-                view.remeasure(|view| &mut view.overview_h, f32::from(bounds.size.height), cx);
+                view.remeasure(
+                    |view| &mut view.overview_h,
+                    f32::from(bounds.size.height),
+                    cx,
+                );
                 if scrolls != overflows {
                     cx.notify();
                 }
@@ -1447,7 +1209,6 @@ fn key_overview(
         })
 }
 
-/// One key's overview row: its name, and its binding's icon and name.
 fn overview_row(
     slot: &KeySlot,
     hovered: bool,
@@ -1455,8 +1216,6 @@ fn overview_row(
     pal: &Palette,
 ) -> MenuRow {
     let idx = slot.idx;
-    let view_hover = view.clone();
-    let view_click = view.clone();
     let binding_color = if slot.bound {
         pal.text_primary
     } else {
@@ -1505,30 +1264,23 @@ fn overview_row(
                         .child(slot.binding.clone()),
                 ),
         )
-        .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-        })
-        .on_click(move |_ev, _window, cx| {
-            // The key's panel replaces the overview, so this row never
-            // sees its hover end.
-            view_click.update(cx, |v, vcx| {
-                v.set_hovered_key(None, vcx);
-                v.click_key(idx, vcx);
-            });
-        })
+        .on_hover(FunctionRowView::key_hover(
+            view.clone(),
+            slot.target.clone(),
+        ))
+        .on_click(FunctionRowView::key_click(
+            view.clone(),
+            slot.target.clone(),
+        ))
 }
 
-/// The keyboard photo with callout bubbles above each function key, leader
-/// lines, and invisible click-targets over the real keys.
 #[derive(IntoElement)]
 struct KeyboardPane {
     slots: Vec<KeySlot>,
     image_path: Option<std::path::PathBuf>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
     render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -1538,6 +1290,7 @@ impl KeyboardPane {
         image_path: Option<std::path::PathBuf>,
         glow: Option<(Arc<GlowGeometry>, Hsla)>,
         render_size: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
@@ -1545,22 +1298,9 @@ impl KeyboardPane {
             image_path,
             glow,
             render_size,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
@@ -1569,8 +1309,7 @@ impl RenderOnce for KeyboardPane {
         let (img_w, img_h) = self.render_size;
         let img_path = self.image_path;
         let view_clone = self.view;
-        let selected = self.selected;
-        let hovered = self.hovered;
+        let highlight = self.highlight;
         let pal = theme::palette(cx);
         let markers: Vec<(f32, f32)> = self
             .slots
@@ -1583,29 +1322,28 @@ impl RenderOnce for KeyboardPane {
         div()
             .relative()
             .w(px(layout.pane_w))
-            .h(px(CALLOUT_BAND_H + img_h))
+            .h(px(layout.pane_h))
             .child(
-            div()
-                .absolute()
-                .top(px(CALLOUT_BAND_H))
-                .left(px(image_left))
-                .w(px(img_w))
-                .h(px(img_h))
-                // The keyboard's RGB paints *behind* the render, so the opaque
-                // keys occlude it and the colour only reads through the
-                // inter-key gaps — same treatment as the home gallery and the
-                // mouse model.
+                div()
+                    .absolute()
+                    .top(px(CALLOUT_BAND_H))
+                    .left(px(image_left))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    // *Behind* the render, so the opaque keys occlude it and the colour only reads
+                    // through the inter-key gaps.
                     .when_some(self.glow, |this, (geom, color)| {
-                    this.child(glow_canvas(geom, color))
-                })
+                        this.child(glow_canvas(geom, color))
+                    })
                     .child(image_or_fallback(img_path, img_w, img_h, &pal)),
             )
-            .child(keyboard_leader_canvas(&layout, selected, hovered, img_h))
+            .child(keyboard_leader_canvas(&layout, &self.slots, &highlight))
             .children({
                 let view_for_callouts = view_clone.clone();
                 let cards = layout.cards.clone();
+                let highlight = highlight.clone();
                 self.slots.iter().cloned().map(move |slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                    let highlighted = highlight.contains(&slot.target);
                     KeyCallout {
                         card: cards[slot.idx],
                         slot,
@@ -1614,7 +1352,6 @@ impl RenderOnce for KeyboardPane {
                     }
                 })
             })
-            // Click-targets overlay, centered on each key's marker point.
             .child(
                 div()
                     .absolute()
@@ -1623,17 +1360,13 @@ impl RenderOnce for KeyboardPane {
                     .w(px(img_w))
                     .h(px(img_h))
                     .children(self.slots.into_iter().map(|slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
-                    key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
-                })),
+                        let highlighted = highlight.contains(&slot.target);
+                        key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
+                    })),
             )
     }
 }
 
-/// One callout, above its key or beside it (see [`callout_layout`]): the icon
-/// of the action bound to the key, or a muted dot while the key keeps its own
-/// function. A key pitch has no room for a readable name, so the name and
-/// binding live in the tooltip and the inspector's overview.
 #[derive(IntoElement)]
 struct KeyCallout {
     slot: KeySlot,
@@ -1647,8 +1380,6 @@ impl RenderOnce for KeyCallout {
         let pal = theme::palette(cx);
         let idx = self.slot.idx;
         let CardRect { left, top, width } = self.card;
-        let view_hover = self.view.clone();
-        let view_click = self.view;
         let highlighted = self.highlighted;
         let summary = self.slot.summary();
         let tooltip = summary.clone();
@@ -1701,18 +1432,14 @@ impl RenderOnce for KeyCallout {
                     .bg(icon_color)
                     .into_any_element()
             })
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
-/// One invisible click-target over a function key. Selecting it opens the
-/// panel; hover/selection draws only a subtle keycap ring on the photo.
 fn key_click_target(
     slot: KeySlot,
     highlighted: bool,
@@ -1722,8 +1449,6 @@ fn key_click_target(
     let idx = slot.idx;
     let x_frac = slot.x_frac;
     let y_frac = slot.y_frac;
-    let view_hover = view.clone();
-    let view_click = view.clone();
     let left = key_target_left_px(x_frac, img_w, KEY_TARGET_W);
     let top = key_target_top_px(y_frac, img_h, KEY_TARGET_H);
 
@@ -1762,19 +1487,16 @@ fn key_click_target(
                     .bg(theme::accent_tint()),
             )
         })
-        .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-        })
-        .on_click(move |_ev, _window, cx| {
-            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-        })
+        .on_hover(FunctionRowView::key_hover(
+            view.clone(),
+            slot.target.clone(),
+        ))
+        .on_click(FunctionRowView::key_click(view.clone(), slot.target))
 }
 
-/// What an unbound key does, as its binding line reads: a keyboard key keeps
-/// its own function, the way the panel's Native function row puts it — not
-/// "Off", which reads as if every key were switched off; a keypad grid key
-/// has no function of its own and does nothing until something is bound.
+/// A keyboard key does not read "Off", which reads as if every key were
+/// switched off; a keypad grid key has no function of its own and does nothing
+/// until something is bound.
 fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
     match target {
         // A G-key or M key OpenLogi runs has no onboard action left.
@@ -1787,72 +1509,29 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
     }
 }
 
-/// The panel row that removes a key's assignment: back to its native
-/// function, or — for a G-key or M key OpenLogi runs, which has none left —
-/// off.
-fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
-    match target {
-        KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => unbound_binding(target),
-        KeyTarget::Control(_) | KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
-            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
-        }
-    }
-}
-
 fn keyboard_leader_canvas(
     layout: &CalloutLayout,
-    selected: Option<usize>,
-    hovered: Option<usize>,
-    img_h: f32,
+    slots: &[KeySlot],
+    highlight: &KeyHighlight,
 ) -> impl IntoElement {
     let leaders = layout.leaders.clone();
+    let highlighted: Vec<_> = slots
+        .iter()
+        .map(|slot| highlight.contains(&slot.target))
+        .collect();
     canvas(
-        move |_bounds, _, _| (leaders, selected, hovered),
+        move |_bounds, _, _| (leaders, highlighted),
         move |bounds, payload, window, _app| {
-            let (leaders, selected, hovered) = payload;
-            paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
+            let (leaders, highlighted) = payload;
+            for (corners, highlighted) in leaders.iter().zip(highlighted) {
+                paint_leader(bounds.origin, corners, highlighted, window);
+            }
         },
     )
     .absolute()
     .inset_0()
     .w(px(layout.pane_w))
-    .h(px(CALLOUT_BAND_H + img_h))
-}
-
-fn paint_keyboard_leaders(
-    bounds: Bounds<gpui::Pixels>,
-    leaders: &[Vec<(f32, f32)>],
-    selected: Option<usize>,
-    hovered: Option<usize>,
-    window: &mut Window,
-) {
-    for (idx, corners) in leaders.iter().enumerate() {
-        let highlighted = key_is_highlighted(idx, selected, hovered);
-        let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
-        for (i, &(x, y)) in corners.iter().enumerate() {
-            let corner = bounds.origin + point(px(x), px(y));
-            if i == 0 {
-                path.move_to(corner);
-            } else {
-                path.line_to(corner);
-            }
-        }
-        if let Ok(path) = path.build() {
-            if highlighted {
-                window.paint_path(path, rgb(ACCENT_BLUE));
-            } else {
-                window.paint_path(path, hsla(0., 0., 0.55, 0.35));
-            }
-        }
-    }
-}
-
-fn next_selection_after_click(current: Option<usize>, clicked: usize) -> Option<usize> {
-    (current != Some(clicked)).then_some(clicked)
-}
-
-fn key_is_highlighted(idx: usize, selected: Option<usize>, hovered: Option<usize>) -> bool {
-    selected == Some(idx) || hovered == Some(idx)
+    .h(px(layout.pane_h))
 }
 
 fn key_target_left_px(x_frac: f32, img_w: f32, target_w: f32) -> f32 {
@@ -1867,9 +1546,6 @@ fn binding_after_pick(current: Option<&Action>, picked: Action) -> Option<Action
     (current != Some(&picked)).then_some(picked)
 }
 
-/// The scrollable config panel for the selected key. Lists the same action
-/// catalog the mouse picker uses, plus a Power User section. Renders the rows
-/// directly (no popover) in a tall card.
 impl FunctionRowView {
     fn config_panel(
         &self,
@@ -1883,7 +1559,6 @@ impl FunctionRowView {
         let target = slot.target.clone();
         let key_name = slot.label.clone();
 
-        // If an editor is active, render it instead of the list.
         if !matches!(self.editor, EditorState::Closed) {
             return super::editors::editor_card(target, &self.editor, view, pal);
         }
@@ -1913,56 +1588,34 @@ impl FunctionRowView {
         });
 
         let mut rows = Vec::new();
-        // Unbound is not a catalog action. A control rests on its firmware
-        // function (#1172); a function key rests on the key itself. The row
-        // clears the assignment, inheriting the device default in an app profile.
+        // Unbound is not a catalog action (#1172).
         let view_for_native = view.clone();
         let target_for_native = target.clone();
-        let (resting, resting_icon) = resting_row(&target);
+        let (resting, resting_icon) = unbound_binding(&target);
+        let resting = if app.is_some() {
+            tr!("profiles.use_the_default_profile")
+        } else {
+            resting
+        };
         rows.push(
             v_flex().child(
-                MenuRow::new("panel-native")
-                    .debug_selector(|| "key-panel-native".into())
-                    .selected(uses_default)
-                    .role(Role::MenuItem)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(resting_icon)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(div().child(if app.is_some() {
-                                tr!("profiles.use_the_default_profile")
-                            } else {
-                                resting
-                            })),
-                    )
-                    .when(uses_default, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(|| "key-panel-native-check".into())
-                                .flex_none()
-                                .size_3()
-                                .child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::component::IconName::Check,
-                                    )
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                                ),
-                        )
-                    })
-                    .on_click(move |_ev, _window, cx| {
-                        AppState::apply(cx, |state| {
-                            commit_key_action(state, &target_for_native, None)
-                        });
-                        view_for_native.update(cx, |_, vcx| vcx.notify());
-                    }),
+                MenuRow::choice(
+                    "panel-native",
+                    gpui_kit::component::Icon::empty()
+                        .path(resting_icon)
+                        .text_color(pal.text_muted),
+                    resting.clone(),
+                )
+                .debug_selector(|| "key-panel-native".into())
+                .selected(uses_default)
+                .role(Role::MenuItem)
+                .aria_label(resting.clone())
+                .on_click(move |_ev, _window, cx| {
+                    AppState::apply(cx, |state| {
+                        commit_key_action(state, &target_for_native, None)
+                    });
+                    view_for_native.update(cx, |_, vcx| vcx.notify());
+                }),
             ),
         );
         rows.extend(panel_action_rows(
@@ -1981,9 +1634,7 @@ impl FunctionRowView {
     }
 }
 
-/// The app profile `target` binds in: the open one for a per-device key,
-/// which binds inside it like a mouse button; none for an F-row trigger,
-/// which binds across apps.
+/// None for an F-row trigger, which binds across apps.
 fn binding_app(state: &AppState, target: &KeyTarget) -> Option<String> {
     match target.stored_as() {
         StoredAs::Device(_) => state.editing_app().map(|app| profile_name(state, app)),
@@ -1991,9 +1642,6 @@ fn binding_app(state: &AppState, target: &KeyTarget) -> Option<String> {
     }
 }
 
-/// The panel of M1–M3 in profile mode, or `None` for any other key: they
-/// bind nothing, they switch which profile G1–G5 run, selecting one edits
-/// that profile's G-keys, and the panel names the profile.
 fn profile_key_panel(
     state: &AppState,
     target: &KeyTarget,
@@ -2002,7 +1650,6 @@ fn profile_key_panel(
 ) -> Option<gpui::Div> {
     let profile = profile_key(target, state.current_gaming_keys()?.mode)?;
     let name = state.current_g_key_profile_name(profile).map(str::to_owned);
-    // A named profile reads as its key and its name: "M2 · Work".
     let title = name.as_ref().map_or_else(
         || key_name.clone(),
         |name| format!("{key_name} · {name}").into(),
@@ -2031,8 +1678,6 @@ fn profile_key_panel(
     Some(panel)
 }
 
-/// The panel's title — which key is selected, e.g. "F1" or "Screen Capture
-/// Key", and the app profile it binds in when one is open.
 fn title_header(key_name: &SharedString, app: Option<&str>, pal: &Palette) -> impl IntoElement {
     let title = match app {
         Some(app) => tr!("actions.bind_control_in_app", name => key_name.clone(), app => app),
@@ -2041,7 +1686,6 @@ fn title_header(key_name: &SharedString, app: Option<&str>, pal: &Palette) -> im
     inspector_title(title, pal)
 }
 
-/// A heading in the inspector column, over the overview or a key's panel.
 fn inspector_title(title: SharedString, pal: &Palette) -> impl IntoElement {
     h_flex()
         .items_center()
@@ -2057,8 +1701,6 @@ fn inspector_title(title: SharedString, pal: &Palette) -> impl IntoElement {
         )
 }
 
-/// The action rows + a Power User section, mirroring the picker's list but
-/// adapted for the panel context (no popover dismissal).
 fn panel_action_rows(
     target: &KeyTarget,
     current: Option<&Action>,
@@ -2120,52 +1762,39 @@ fn panel_action_rows(
     children.push(
         v_flex()
             .child(editor_section(tr!("actions.power_user").to_string(), *pal))
-            .children(power_user_actions.iter().enumerate().map(
-                |(idx, (kind, label, icon_path))| {
-                    let kind = *kind;
-                    let view = view.clone();
-                    let row_target = target.clone();
-                    let selected = power_user_selected(current, kind);
-                    MenuRow::new(format!("panel-power-{idx}"))
+            .children(
+                power_user_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (kind, _, _))| kind.is_available())
+                    .map(|(idx, (kind, label, icon_path))| {
+                        let kind = *kind;
+                        let view = view.clone();
+                        let row_target = target.clone();
+                        let selected = power_user_selected(current, kind);
+                        MenuRow::choice(
+                            format!("panel-power-{idx}"),
+                            gpui_kit::component::Icon::empty()
+                                .path(*icon_path)
+                                .text_color(pal.text_muted),
+                            label.clone(),
+                        )
+                        .debug_selector(move || format!("panel-power-{idx}"))
                         .selected(selected)
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(*icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label.clone())),
-                        )
-                        .when(selected, |s| {
-                            s.child(
-                                gpui_kit::component::Icon::new(
-                                    gpui_kit::component::IconName::Check,
-                                )
-                                .size_3()
-                                .text_color(rgb(ACCENT_BLUE)),
-                            )
-                        })
-                        .on_click(move |_ev, _window, cx| {
+                        .on_click(move |_ev, window, cx| {
                             let row_target = row_target.clone();
                             view.update(cx, |v, vcx| {
-                                v.open_editor_for_target(kind, row_target, vcx);
+                                v.open_editor_for_target(kind, row_target, window, vcx);
                             });
                         })
-                },
-            )),
+                    }),
+            ),
     );
     children
 }
 
-/// Whether `current` is the action the `kind` editor makes, so its row reads
-/// as the key's binding.
 fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
     matches!(
         (current, kind),
@@ -2188,9 +1817,6 @@ fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
     )
 }
 
-/// The keyboard image, or a labeled placeholder when no asset resolved. The
-/// element is sized to the PNG's own aspect (see [`keyboard_render_size`]), so
-/// the contain-fit paints edge to edge and the marker overlays stay registered.
 fn image_or_fallback(
     img_path: Option<std::path::PathBuf>,
     img_w: f32,
@@ -2198,10 +1824,10 @@ fn image_or_fallback(
     pal: &Palette,
 ) -> AnyElement {
     match img_path {
-        Some(path) if path.exists() => {
+        Some(path) => {
             crate::services::assets::ScaledImage::exact(path, img_w, img_h).into_any_element()
         }
-        Some(_) | None => div()
+        None => div()
             .w(px(img_w))
             .h(px(160.))
             .rounded_md()

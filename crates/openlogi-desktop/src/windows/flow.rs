@@ -25,7 +25,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeerName};
-use openlogi_ipc::FlowLinkState;
+use openlogi_core::hid::HostSlot;
+use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 
 use crate::state::{
     AppState, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowReadiness, StateEvent,
@@ -33,6 +34,17 @@ use crate::state::{
 use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
+
+const EDGES: [FlowEdge; 4] = [
+    FlowEdge::Left,
+    FlowEdge::Right,
+    FlowEdge::Top,
+    FlowEdge::Bottom,
+];
+
+fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
+    div().text_caption().text_color(pal.text_muted).child(text)
+}
 
 /// Open the Flow window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
@@ -45,24 +57,24 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// The window's native title — one definition for open and the live-language
-/// retitle ([`windows::retitle_open`]), so the two cannot drift.
+/// One definition for open and the live-language retitle
+/// ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("flow.title")
 }
 
-/// What one render of the window shows, read from [`AppState`] once.
 struct FlowModel {
     config: FlowConfig,
     readiness: FlowReadiness,
     devices: Vec<FlowDeviceRow>,
     peers: Vec<PeerModel>,
+    /// See [`FlowView::syncs_clipboard`].
+    syncs_clipboard: bool,
 }
 
 struct PeerModel {
     name: FlowPeerName,
-    /// Every edge that leads to the peer; the window makes one, but a
-    /// hand-edited `[flow.layout]` can name several.
+    /// The window makes one, but a hand-edited `[flow.layout]` can name several.
     edges: Vec<FlowEdge>,
     link: Option<FlowLinkState>,
     /// The agent arms this peer's edge: connected, with a device to hand over.
@@ -70,7 +82,7 @@ struct PeerModel {
 }
 
 impl FlowModel {
-    fn read(state: &AppState) -> Self {
+    fn read(state: &AppState, syncs_clipboard: bool) -> Self {
         let config = state.flow_config().clone();
         let readiness = state.flow_readiness();
         let peers = config
@@ -94,6 +106,7 @@ impl FlowModel {
             config,
             readiness,
             peers,
+            syncs_clipboard,
         }
     }
 
@@ -105,9 +118,9 @@ impl FlowModel {
 /// Standalone Flow window root view.
 pub struct FlowView {
     focus_handle: FocusHandle,
-    /// The computer the inspector shows.
     selected: FlowHost,
-    /// The Add Computer dialog's form, while the dialog is open.
+    /// Whether the agent can sync the clipboard on this operating system.
+    syncs_clipboard: bool,
     pairing: Option<Entity<pairing::PairingForm>>,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint on Flow and agent changes")]
@@ -144,6 +157,7 @@ impl FlowView {
         Self {
             focus_handle,
             selected: FlowHost::This,
+            syncs_clipboard: openlogi_clipboard::available(),
             pairing: None,
             appearance_obs: None,
             state_obs,
@@ -169,7 +183,8 @@ impl Render for FlowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
-        let model = AppState::try_read(cx).map(FlowModel::read);
+        let model =
+            AppState::try_read(cx).map(|state| FlowModel::read(state, self.syncs_clipboard));
         // A forgotten peer cannot stay selected.
         if let (FlowHost::Peer(name), Some(model)) = (&self.selected, &model)
             && model.peer(name).is_none()
@@ -204,8 +219,6 @@ impl Render for FlowView {
     }
 }
 
-/// The switch that turns Flow on, its status in one line, and the way to add
-/// another computer.
 fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
     h_flex()
         .flex_none()
@@ -251,7 +264,6 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
 }
 
-/// The readiness summary and the trigger choice, under the arrangement.
 fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
     v_flex()
@@ -298,8 +310,6 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
         )
 }
 
-/// What Flow does now, and what keeps each peer that does not work from
-/// working.
 fn summary(readiness: &FlowReadiness, pal: Palette) -> impl IntoElement {
     let (icon, color) = match readiness.health {
         FlowHealth::Ready => (IconName::CircleCheck, rgb(theme::STATUS_CONNECTED).into()),
@@ -375,6 +385,16 @@ fn status_text(readiness: &FlowReadiness) -> SharedString {
 
 fn issue_text(issue: &FlowIssue) -> SharedString {
     match issue {
+        FlowIssue::EdgeOff(FlowEdgeOff::NoPointer) => tr!("flow.issue_no_pointer"),
+        FlowIssue::EdgeOff(FlowEdgeOff::MouseCaptureOff) => tr!("flow.issue_mouse_capture_off"),
+        FlowIssue::EdgeOff(FlowEdgeOff::NoMouseHook) => {
+            // Settings has no Permissions page on Windows.
+            if cfg!(target_os = "windows") {
+                tr!("flow.issue_no_mouse_hook_reopen")
+            } else {
+                tr!("flow.issue_no_mouse_hook")
+            }
+        }
         FlowIssue::Unplaced(peer) => tr!("flow.issue_unplaced", name => peer.to_string()),
         FlowIssue::NoDevice(peer) => tr!("flow.issue_no_device", name => peer.to_string()),
         FlowIssue::Unreachable { peer, link } => match link {
@@ -398,8 +418,7 @@ fn issue_text(issue: &FlowIssue) -> SharedString {
     }
 }
 
-/// The colour of a status dot for `health`; none when Flow is off or has no
-/// peer, which needs no attention.
+/// `None` when Flow is off or has no peer, which needs no attention.
 pub(crate) fn health_color(health: FlowHealth) -> Option<Hsla> {
     match health {
         FlowHealth::Ready => Some(rgb(theme::STATUS_CONNECTED).into()),
@@ -408,8 +427,6 @@ pub(crate) fn health_color(health: FlowHealth) -> Option<Hsla> {
     }
 }
 
-/// Flow's status in a few words, for the window's toolbar and the main
-/// window's Flow button.
 pub(crate) fn status_label(readiness: &FlowReadiness) -> SharedString {
     status_text(readiness)
 }
@@ -432,8 +449,8 @@ fn link_label(link: Option<FlowLinkState>) -> SharedString {
     }
 }
 
-/// Connected is a solid green dot, unstable a solid amber one, offline or
-/// unknown a hollow grey ring, so the state never depends on hue alone.
+/// Solid or hollow as well as coloured, so the state never depends on hue
+/// alone.
 fn link_dot(link: Option<FlowLinkState>) -> impl IntoElement {
     match link {
         Some(FlowLinkState::Connected) => dot(rgb(theme::STATUS_CONNECTED).into(), false),
@@ -451,8 +468,6 @@ fn dot(color: Hsla, hollow: bool) -> gpui::Div {
         .when(!hollow, |dot| dot.bg(color))
 }
 
-/// The Easy-Switch channel choice for one device and one computer: "off" and
-/// one button per channel, each taken channel disabled.
 fn channel_segment(
     device: &FlowDeviceRow,
     host: &FlowHost,
@@ -490,10 +505,11 @@ fn channel_segment(
         let chosen = current == Some(slot);
         let key = device.key.clone();
         let host = host.clone();
-        let selector = id(&(index + 1).to_string());
+        let channel = HostSlot::from(slot).display_number();
+        let selector = id(&channel.to_string());
         Some(
             Button::new(selector.clone())
-                .label(SharedString::from((index + 1).to_string()))
+                .label(SharedString::from(channel.to_string()))
                 .selected(chosen)
                 .selected_segment(chosen, cx)
                 .disabled(!chosen && (!device.switchable || device.slot_taken(&host, slot)))

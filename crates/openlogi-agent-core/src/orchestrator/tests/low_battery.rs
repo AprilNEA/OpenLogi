@@ -1,14 +1,13 @@
-//! Low-battery notices: which inventory refreshes post one, and what it says.
-
 use std::sync::Arc;
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
 use openlogi_ipc::{Notice, NoticeKind};
 
 use super::direct_inventory;
 use crate::observable::ObservableState;
 use crate::orchestrator::Orchestrator;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 
 /// The key `direct_inventory(Some("ABC123"), ..)` resolves to.
 const KEY: &str = "serial:abc123";
@@ -22,12 +21,19 @@ fn discharging(percentage: u8) -> BatteryInfo {
 }
 
 fn refresh(orch: &mut Orchestrator, battery: BatteryInfo, online: bool, codename: &str) {
-    let mut inventory = direct_inventory(Some("ABC123"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("ABC123"), [1, 2, 3, 4].into());
     let paired = &mut inventory.paired[0];
     paired.battery = Some(battery);
     paired.online = online;
     paired.codename = Some(codename.to_owned());
-    orch.refresh_inventory(&[inventory], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 }
 
 fn wired(config: Config) -> (Orchestrator, Arc<ObservableState>) {
@@ -76,7 +82,9 @@ async fn a_battery_that_runs_low_posts_one_notice() {
 #[tokio::test]
 async fn the_notice_names_the_device_as_the_user_does() {
     let mut config = Config::default();
-    config.set_device_custom_name(KEY, Some("Work mouse".to_owned()));
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.custom_name = Some("Work mouse".to_owned());
+    });
     let (mut orch, observable) = wired(config);
     refresh(&mut orch, discharging(10), true, "MX Master 3S");
     let posted = notices(&observable).await;
@@ -89,9 +97,8 @@ async fn the_notice_names_the_device_as_the_user_does() {
 #[tokio::test]
 async fn the_notice_prefers_the_persisted_product_name() {
     let mut config = Config::default();
-    config.set_device_identity(
-        KEY,
-        openlogi_core::config::DeviceIdentity {
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.set_identity(openlogi_core::config::DeviceIdentity {
             display_name: "MX Master 3S".to_owned(),
             model_info: None,
             codename: Some("Synthetic Performance Mouse".to_owned()),
@@ -100,8 +107,8 @@ async fn the_notice_prefers_the_persisted_product_name() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let (mut orch, observable) = wired(config);
     refresh(
         &mut orch,

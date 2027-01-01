@@ -51,12 +51,10 @@ const RULES_FILE: &str = "70-openlogi.rules";
 /// Not a `.rules` name, so udev never reads a partly written file.
 const STAGING_FILE: &str = ".70-openlogi.rules.tmp";
 
-/// The only argument of the root half's command line.
 const INSTALL_ARG: &str = "--install-udev-rules";
 
-/// What the root half runs after writing [`RULES`]: reload, then re-run the
-/// rules for every node they cover so a device that is already connected gets
-/// its `uaccess` ACL now rather than at its next reconnect.
+/// Re-runs the rules for every node they cover so a device that is already
+/// connected gets its `uaccess` ACL now rather than at its next reconnect.
 ///
 /// `misc` devices have no `name` attribute, so uinput is matched by sysname.
 const UDEVADM_STEPS: &[&[&str]] = &[
@@ -70,7 +68,6 @@ const UDEVADM_STEPS: &[&[&str]] = &[
     &["trigger", "--subsystem-match=input"],
 ];
 
-/// pkexec's exit status when the user dismissed the authentication dialog.
 const PKEXEC_DISMISSED: i32 = 126;
 
 /// How pkexec and `main` lead the one line that says what went wrong.
@@ -94,8 +91,7 @@ impl fmt::Display for RulesManager {
     }
 }
 
-/// Who owns this host's udev rules when it is not something
-/// [`install_rules`] may write to.
+/// `None` when [`install_rules`] may write them.
 #[must_use]
 pub fn rules_manager() -> Option<RulesManager> {
     if Path::new("/.flatpak-info").exists() {
@@ -130,8 +126,6 @@ pub enum GrantError {
     Failed(String),
 }
 
-/// Ask polkit to install the udev rules as root, and wait for the outcome.
-///
 /// Blocks until the user answers the authentication dialog and the root half
 /// exits, so call it off the UI thread. Success means the rules are in place
 /// and udev has re-applied them; re-probe [`input_device_access`] for the
@@ -157,12 +151,10 @@ pub fn grant_input_device_access() -> Result<(), GrantError> {
     }
 }
 
-/// Read the root half's result from pkexec's exit status and stderr.
-///
 /// pkexec exits 126 when the dialog was dismissed and 127 when it could not
 /// authorize at all, with its reason on stderr. Any other status is the root
 /// half's own: zero, or failure with the [`InstallError`] that `main` printed
-/// as `Error: …`. The reason is that first stderr line without its prefix.
+/// as `Error: …`.
 fn grant_outcome(code: Option<i32>, stderr: &[u8]) -> Result<(), GrantError> {
     match code {
         Some(0) => Ok(()),
@@ -220,12 +212,8 @@ pub enum InstallError {
     },
 }
 
-/// The root half: install the bundled `70-openlogi.rules` into
-/// `/etc/udev/rules.d`, reload udev, and re-run the rules for the nodes they
-/// cover. Needs root.
-///
-/// Writes nothing when the installed file already matches, so a package's
-/// copy is left untouched and the run only re-applies it.
+/// Needs root. Writes nothing when the installed file already matches, so a
+/// package's copy is left untouched and the run only re-applies it.
 pub fn install_rules() -> Result<(), InstallError> {
     if let Some(manager) = rules_manager() {
         return Err(InstallError::Managed(manager));
@@ -240,7 +228,6 @@ pub fn install_rules() -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Write [`RULES`] into `dir` unless an identical file is already there.
 fn write_rules(dir: &Path) -> Result<(), InstallError> {
     let path = dir.join(RULES_FILE);
     if fs::read(&path).is_ok_and(|current| current == RULES.as_bytes()) {
@@ -270,7 +257,6 @@ fn write_rules(dir: &Path) -> Result<(), InstallError> {
     fs::rename(&staging, &path).map_err(write_error)
 }
 
-/// Run one `udevadm` step, reporting its stderr when it fails.
 fn udevadm(args: &[&str]) -> Result<(), InstallError> {
     let failed = |detail: String| InstallError::Udevadm {
         command: args.join(" "),

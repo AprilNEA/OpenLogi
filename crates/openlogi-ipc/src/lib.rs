@@ -19,3 +19,8 @@ pub mod testing;
 pub mod transport;
 
 pub use ipc::*;
+
+/// The Actions Ring singleton supervised by the agent for this profile.
+pub fn overlay_role(directory: impl AsRef<std::path::Path>) -> succession::Role {
+    succession::Role::new(directory, "overlay")
+}

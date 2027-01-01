@@ -13,12 +13,10 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
-/// Maximum number of frequencies a single `getFrequencies` response carries.
 const FREQUENCIES_PER_PAGE: u8 = 7;
 
 bitflags::bitflags! {
-    /// How a device stores its EQ values, from
-    /// [`get_eq_info`](EqualizerFeature::get_eq_info).
+    /// How a device stores its EQ values.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct EqCapabilities: u8 {
@@ -41,8 +39,7 @@ pub enum GainLocation {
     Ram = 1,
 }
 
-/// How [`set_frequency_gains`](EqualizerFeature::set_frequency_gains) persists
-/// the gains.
+/// How `setFrequencyGains` persists the gains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -84,9 +81,7 @@ impl EqInfo {
         }
     }
 
-    /// The effective `(min, max)` gain range in dB.
-    ///
-    /// Resolves the "both zero implies `±db_range`" rule into concrete bounds.
+    /// In dB. Resolves the "both zero implies `±db_range`" rule.
     #[must_use]
     pub fn effective_range(&self) -> (i8, i8) {
         if self.db_min == 0 && self.db_max == 0 {
@@ -102,7 +97,6 @@ impl EqInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8310, version = 2)]
 pub struct EqualizerFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -113,11 +107,8 @@ impl EqualizerFeature {
         Ok(EqInfo::from_payload(&payload))
     }
 
-    /// Retrieves the frequency (Hz) of every band.
-    ///
-    /// `band_count` is the value from [`EqInfo::band_count`]; the device returns
-    /// up to seven frequencies per response, so this pages through them until all
-    /// `band_count` are collected.
+    /// In Hz. `band_count` is the value from [`EqInfo::band_count`]; the device
+    /// returns up to seven frequencies per response.
     pub async fn get_frequencies(&self, band_count: u8) -> Result<Vec<u16>, Hidpp20Error> {
         let mut frequencies = Vec::with_capacity(usize::from(band_count));
         let mut index = 0u8;
@@ -134,10 +125,8 @@ impl EqualizerFeature {
         Ok(frequencies)
     }
 
-    /// Retrieves the active gain (dB) of every band from `location`.
-    ///
-    /// `band_count` is the value from [`EqInfo::band_count`] (at most 15, the
-    /// number of gains a single response carries).
+    /// In dB. `band_count` is the value from [`EqInfo::band_count`] (at most 16,
+    /// the number of gains a single response carries).
     pub async fn get_frequency_gains(
         &self,
         location: GainLocation,
@@ -151,10 +140,8 @@ impl EqualizerFeature {
         parse_gains(&payload, 0, band_count)
     }
 
-    /// Sets the per-band gains (dB) and returns the device's echo of them.
-    ///
-    /// `gains` holds one signed value per band (at most 15). The device rejects
-    /// out-of-range gains.
+    /// `gains` holds one signed value in dB per band (at most 15). The device
+    /// rejects out-of-range gains. Returns the device's echo.
     pub async fn set_frequency_gains(
         &self,
         persistence: GainPersistence,
@@ -163,8 +150,6 @@ impl EqualizerFeature {
         let count = u8::try_from(gains.len()).map_err(|_| Hidpp20Error::UnsupportedResponse)?;
         let mut args = [0; 16];
         args[0] = persistence.into();
-        // Gains follow the persistence byte; each is a signed value sent as a raw
-        // byte.
         for (i, &gain) in gains.iter().enumerate() {
             let slot = 1 + i;
             if slot >= args.len() {
@@ -191,8 +176,7 @@ impl EqualizerFeature {
     }
 }
 
-/// Parses `count` big-endian `u16` frequencies from a `getFrequencies` response,
-/// which carries them starting at byte 1 (after the echoed band index).
+/// The frequencies start at byte 1, after the echoed band index.
 fn parse_frequency_page(payload: &[u8; 16], count: u8) -> Result<Vec<u16>, Hidpp20Error> {
     let count = usize::from(count);
     if 1 + 2 * count > payload.len() {
@@ -203,7 +187,6 @@ fn parse_frequency_page(payload: &[u8; 16], count: u8) -> Result<Vec<u16>, Hidpp
         .collect())
 }
 
-/// Parses `count` signed gains from a payload starting at `offset`.
 fn parse_gains(payload: &[u8; 16], offset: usize, count: u8) -> Result<Vec<i8>, Hidpp20Error> {
     let count = usize::from(count);
     if offset + count > payload.len() {

@@ -15,8 +15,7 @@ use crate::state::Sources;
 fn install_state(cx: &mut App) -> mpsc::UnboundedReceiver<Command> {
     let (sender, receiver) = mpsc::unbounded_channel();
     let resolver = AssetResolver::new();
-    let state =
-        cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, sender)));
+    let state = cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, sender)));
     AppState::set_global(state, cx);
     receiver
 }
@@ -57,7 +56,7 @@ fn receiver(name: &str, product_id: u16, uid: Option<&str>) -> ReceiverInfo {
         name: name.into(),
         vendor_id: 0x046d,
         product_id,
-        unique_id: uid.map(str::to_string),
+        unique_id: uid.map(Into::into),
     }
 }
 
@@ -342,6 +341,10 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_none()
     );
+    assert!(
+        cx.debug_bounds("pairing-bluetooth-help").is_some(),
+        "without a receiver, the picker must say where Bluetooth devices pair"
+    );
     cx.update(|_, cx| {
         AppState::update(cx, |state, cx| {
             let snapshot = snapshot(vec![bolt.clone()]);
@@ -361,6 +364,7 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_some()
     );
+    assert!(cx.debug_bounds("pairing-bluetooth-help").is_none());
     assert!(
         commands.try_recv().is_err(),
         "hotplug must not begin pairing without a choice"
@@ -373,6 +377,7 @@ fn opening_waits_for_a_receiver_choice(cx: &mut TestAppContext) {
     cx.update(theme::register_builtin_themes);
     let mut commands = cx.update(install_state);
     cx.update(open);
+    cx.run_until_parked();
     assert!(
         commands.try_recv().is_err(),
         "opening Add Device must not pair on the first enumerated receiver"
@@ -416,10 +421,8 @@ fn cancel_stays_in_the_bottom_bar_below_a_long_device_list(cx: &mut TestAppConte
     assert!(matches!(commands.try_recv(), Ok(Command::CancelPairing(_))));
 }
 
-/// A step taller than the window scrolls under the app's scrollbar, or
-/// nothing says it continues. The scroll owner spans the window, so the bar
-/// sits on the window's right edge, not 24 px inside it, and the rows keep
-/// the page inset inside the owner.
+/// A step taller than the window scrolls under the app's scrollbar, or nothing
+/// says it continues.
 #[gpui::test]
 fn a_long_device_list_scrolls_under_a_scrollbar_on_the_window_edge(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -517,8 +520,6 @@ fn change_receiver_clears_a_failure_without_an_agent_session(cx: &mut TestAppCon
 }
 
 /// Clicking a receiver focuses its row, and the next step removes that row.
-/// The window takes focus back, so Tab starts from the new step's first
-/// control instead of staying on a control that is gone.
 #[gpui::test]
 fn a_new_step_takes_focus_back_from_the_clicked_receiver(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -640,7 +641,13 @@ fn escape_cancels_a_search_and_closes_the_idle_picker(cx: &mut TestAppContext) {
     let mut commands = cx.update(install_state);
     cx.update(|cx| apply_state(cx, Some(PairingPhase::Searching)));
     cx.update(open);
-    let handle = cx.update(|cx| cx.global::<windows::WindowRegistry>().add_device.unwrap());
+    cx.run_until_parked();
+    let handle = cx.update(|cx| {
+        cx.global::<windows::WindowRegistry>()
+            .add_device
+            .handle()
+            .unwrap()
+    });
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
     visual.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -673,8 +680,8 @@ fn unifying_receiver() -> ReceiverInfo {
     receiver("Unifying Receiver", 0xc52b, Some("11223344"))
 }
 
-/// The window as [`open`] builds it, so Tab and Escape are bound as they are in
-/// the app, at its real size.
+/// As [`open`] builds it, so Tab and Escape are bound as they are in the app,
+/// at its real size.
 fn opened_window(
     cx: &mut TestAppContext,
     phase: Option<PairingPhase>,
@@ -689,7 +696,13 @@ fn opened_window(
         apply_state(cx, phase);
         open(cx);
     });
-    let handle = cx.update(|cx| cx.global::<windows::WindowRegistry>().add_device.unwrap());
+    cx.run_until_parked();
+    let handle = cx.update(|cx| {
+        cx.global::<windows::WindowRegistry>()
+            .add_device
+            .handle()
+            .unwrap()
+    });
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
     visual.simulate_resize(size(px(520.), px(400.)));
     redraw(&mut visual);
@@ -706,8 +719,8 @@ fn show_phase(cx: &mut gpui::VisualTestContext, phase: PairingPhase) {
     redraw(cx);
 }
 
-/// Store the largest interface scale. Setting it on the window alone would not
-/// last: the view applies the stored one in every frame.
+/// Setting the scale on the window alone would not last: the view applies the
+/// stored one in every frame.
 fn enlarge(cx: &mut gpui::VisualTestContext) {
     let normal = cx.update(|window, _| window.rem_size());
     cx.update(|_, cx| {
@@ -725,7 +738,7 @@ fn enlarge(cx: &mut gpui::VisualTestContext) {
     );
 }
 
-/// Press and release each key: a button acts when the key comes up.
+/// A button acts when the key comes up.
 fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
     for key in keys.split(' ') {
         let keystroke = cx.update(|_, cx| {
@@ -741,7 +754,6 @@ fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
     }
 }
 
-/// The last byte of the address the window asked the agent to pair.
 fn paired_row(commands: &mut mpsc::UnboundedReceiver<Command>) -> Option<u8> {
     match commands.try_recv() {
         Ok(Command::PairDevice(request)) => Some(request.address[5]),
@@ -750,7 +762,6 @@ fn paired_row(commands: &mut mpsc::UnboundedReceiver<Command>) -> Option<u8> {
     }
 }
 
-/// The product id of the receiver the window asked the agent to search on.
 fn searched_receiver(commands: &mut mpsc::UnboundedReceiver<Command>) -> Option<u16> {
     match commands.try_recv() {
         Ok(Command::StartPairing(request)) => match request.selector {
@@ -934,8 +945,6 @@ fn keyboard_focus_stays_in_view_in_a_long_receiver_list(cx: &mut TestAppContext)
     );
 }
 
-/// At the window minimum and 125% scale, keyboard focus reaches the last
-/// device row and the bottom Cancel action.
 #[gpui::test]
 fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -970,8 +979,6 @@ fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut Tes
     );
 }
 
-/// At the window minimum and 125% scale, keyboard focus reaches the last
-/// receiver row while Cancel stays on screen.
 #[gpui::test]
 fn keyboard_reaches_the_last_receiver_at_extra_large_scale(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();

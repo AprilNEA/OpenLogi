@@ -24,7 +24,10 @@ pub use write::{
     WriteStep,
 };
 
-use crate::{channel::HidppChannel, protocol::v10::Hidpp10Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
+};
 
 /// The register's address.
 const REGISTER: u8 = 0xa2;
@@ -149,7 +152,7 @@ fn crc16_ccitt_false(data: &[u8]) -> u16 {
 /// caller that must trust the bytes checks the page CRC or reads twice.
 pub async fn read_memory(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     page: u8,
     word_offset: u8,
 ) -> Result<[u8; READ_CHUNK], Hidpp10Error> {
@@ -161,7 +164,7 @@ pub async fn read_memory(
 /// here; see [`Page::has_valid_crc`].
 pub async fn read_page(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     page: u8,
 ) -> Result<Page, Hidpp10Error> {
     let mut bytes = [0; PAGE_SIZE];
@@ -196,7 +199,10 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::{ErrorType, Hidpp10Error, MessageType},
+        protocol::{
+            DeviceIndex,
+            v10::{ErrorType, Hidpp10Error, MessageType},
+        },
     };
 
     #[test]
@@ -259,7 +265,7 @@ mod tests {
                 handle.queue_response(memory_reply(1, [chunk; 16]));
             }
 
-            let page = read_page(&channel, 1, 5).await.unwrap();
+            let page = read_page(&channel, DeviceIndex::new(1), 5).await.unwrap();
             for (chunk, bytes) in page.as_bytes().as_chunks::<16>().0.iter().enumerate() {
                 assert!(
                     bytes.iter().all(|&b| usize::from(b) == chunk),
@@ -294,7 +300,7 @@ mod tests {
             ]));
 
             assert!(matches!(
-                read_page(&channel, 1, 40).await,
+                read_page(&channel, DeviceIndex::new(1), 40).await,
                 Err(Hidpp10Error::RegisterAccess(ErrorType::InvalidValue))
             ));
             assert_eq!(handle.written_reports().len(), 2, "stops at the refusal");

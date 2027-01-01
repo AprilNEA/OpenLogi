@@ -2,7 +2,7 @@
 //! and the link state the agent reports for each peer.
 //!
 //! The agent owns every peer session; this module only reads their states
-//! from the snapshot. Each edit is built on [`FlowConfigParts`] and checked by
+//! from the snapshot. Each edit is built on `FlowConfigParts` and checked by
 //! `FlowConfig::try_from`, so a change that would break one of `[flow]`'s
 //! invariants is refused before anything is written.
 
@@ -13,8 +13,10 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::device_order::PhysicalDeviceKey;
+use openlogi_core::hid::EasySwitchHosts;
 use openlogi_ipc::{
-    FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase, FlowStatus,
+    FlowEdgeOff, FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase,
+    FlowStatus,
 };
 use tracing::warn;
 
@@ -24,26 +26,21 @@ use crate::services::ipc::{
     CancelFlowPairing, Command, ConfirmFlowPairing, PairFlowPeer, StartFlowPairing, StopFlowPairing,
 };
 
-/// A computer one of a device's Easy-Switch channels leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FlowHost {
-    /// This computer.
     This,
-    /// A paired peer.
     Peer(FlowPeerName),
 }
 
-/// A device the Flow window lists: one this computer knows that can switch
-/// computers with Easy-Switch, or one `[flow.devices]` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlowDeviceRow {
     pub(crate) key: PhysicalDeviceKey,
     pub(crate) name: String,
     /// `None` for a configured device this computer has never seen.
     pub(crate) kind: Option<DeviceKind>,
-    /// The channel the device is on now, when a read has said so.
+    /// Known only when a read has said so.
     pub(crate) current: Option<FlowHostSlot>,
-    /// Its `[flow.devices]` entry, when it takes part in Flow.
+    /// `None` when it takes no part in Flow.
     pub(crate) config: Option<FlowDevice>,
     /// Awake on this computer with a route, so a handoff can include it now.
     pub(crate) online: bool,
@@ -54,7 +51,6 @@ pub(crate) struct FlowDeviceRow {
 }
 
 impl FlowDeviceRow {
-    /// The channel this device uses to reach `host`.
     pub(crate) fn slot(&self, host: &FlowHost) -> Option<FlowHostSlot> {
         let config = self.config.as_ref()?;
         match host {
@@ -63,7 +59,6 @@ impl FlowDeviceRow {
         }
     }
 
-    /// Whether another computer than `host` already uses `slot`.
     pub(crate) fn slot_taken(&self, host: &FlowHost, slot: FlowHostSlot) -> bool {
         let Some(config) = &self.config else {
             return false;
@@ -76,57 +71,50 @@ impl FlowDeviceRow {
     }
 }
 
-/// How far Flow is from switching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FlowHealth {
-    /// `[flow] enabled` is off.
     Off,
-    /// No peer is paired.
     NoPeers,
-    /// At least one edge leads to a peer the pointer can cross to now.
     Ready,
-    /// Peers are paired, but none can be reached.
     Blocked,
 }
 
-/// Something that keeps one peer from working.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FlowIssue {
+    /// No peer can be reached from this computer. See [`FlowEdgeOff`].
+    EdgeOff(FlowEdgeOff),
     /// No edge of this computer leads to the peer.
     Unplaced(FlowPeerName),
     /// No device has a channel for the peer.
     NoDevice(FlowPeerName),
-    /// The agent has no working session with the peer; `None` when the agent
-    /// is not connected or has not reported the peer yet.
+    /// `link` is `None` when the agent is not connected or has not reported the
+    /// peer yet.
     Unreachable {
         peer: FlowPeerName,
         link: Option<FlowLinkState>,
     },
-    /// A device with a channel for the peer cannot switch computers. While
-    /// it is online, no transfer to the peer can start.
+    /// While the device is online, no transfer to the peer can start.
     CannotSwitch { device: String, peer: FlowPeerName },
     /// None of the devices with a channel for the peer is online here.
     DevicesAway(FlowPeerName),
-    /// A device that takes part in Flow stays behind when the pointer moves
-    /// to the peer.
+    /// The device stays behind when the pointer moves to the peer.
     NotFollowing { device: String, peer: FlowPeerName },
 }
 
-/// What the Flow window's summary and the main window's Flow button show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlowReadiness {
     pub(crate) health: FlowHealth,
-    /// Edges that lead to a reachable peer, in layout order.
+    /// Only edges that lead to a reachable peer, in layout order.
     pub(crate) routes: Vec<FlowLayout>,
     pub(crate) issues: Vec<FlowIssue>,
 }
 
-/// Decide how ready `config` is, given the window's `devices`. The agent arms
-/// an edge only for a connected peer, and a crossing hands over the online
-/// devices with a channel for it, all or none: one that cannot switch keeps
-/// every device here. That is what counts as reachable.
+/// The agent arms an edge only for a connected peer, and a crossing hands over
+/// the online devices with a channel for it, all or none: one that cannot
+/// switch keeps every device here. That is what counts as reachable.
 pub(crate) fn readiness(
     config: &FlowConfig,
+    edge_off: Option<FlowEdgeOff>,
     link: impl Fn(&str) -> Option<FlowLinkState>,
     devices: &[FlowDeviceRow],
 ) -> FlowReadiness {
@@ -146,7 +134,7 @@ pub(crate) fn readiness(
         row(device).map_or_else(|| device.key().as_str().to_owned(), |row| row.name.clone())
     };
     let mut routes = Vec::new();
-    let mut issues = Vec::new();
+    let mut issues: Vec<FlowIssue> = edge_off.map(FlowIssue::EdgeOff).into_iter().collect();
     for peer in config.peers() {
         let name = &peer.name;
         let edges: Vec<&FlowLayout> = config
@@ -182,7 +170,13 @@ pub(crate) fn readiness(
             (true, _) => {}
             (false, false) => issues.push(FlowIssue::DevicesAway(name.clone())),
             (false, true) => match link(name.as_str()) {
-                Some(FlowLinkState::Connected) => routes.extend(edges.into_iter().cloned()),
+                Some(FlowLinkState::Connected) => {
+                    // A connected peer is no route while no edge can switch;
+                    // `EdgeOff` already says why.
+                    if edge_off.is_none() {
+                        routes.extend(edges.into_iter().cloned());
+                    }
+                }
                 state => issues.push(FlowIssue::Unreachable {
                     peer: name.clone(),
                     link: state,
@@ -205,10 +199,8 @@ pub(crate) fn readiness(
     }
 }
 
-/// `config` with `peer` on `edge` and on no other edge. Unchanged when `peer`
-/// is already on `edge`, so choosing the side it is on keeps every other side
-/// a hand-edited `[flow.layout]` gave it. A peer already on `edge` takes
-/// `peer`'s old edge, or leaves the arrangement when `peer` had none.
+/// Unchanged when `peer` is already on `edge`, so choosing the side it is on
+/// keeps every other side a hand-edited `[flow.layout]` gave it.
 pub(crate) fn placed(
     config: &FlowConfig,
     peer: &FlowPeerName,
@@ -243,11 +235,9 @@ pub(crate) fn placed(
     FlowConfig::try_from(parts)
 }
 
-/// `config` with `device` on `slot` for `host`, or no longer reaching `host`
-/// when `slot` is `None`. A device that stops reaching this computer leaves
-/// Flow. A device joining Flow for a peer reaches this computer on `current`,
-/// the channel it is on now, or else on the lowest channel the peer leaves
-/// free; the window shows that channel so a wrong guess can be corrected.
+/// A device joining Flow for a peer reaches this computer on `current`, the
+/// channel it is on now, or else on the lowest channel the peer leaves free;
+/// the window shows that channel so a wrong guess can be corrected.
 pub(crate) fn with_channel(
     config: &FlowConfig,
     device: &PhysicalDeviceKey,
@@ -306,8 +296,6 @@ fn joining_self_slot(
     FlowHostSlot::new(free)
 }
 
-/// `config` without `peer`: no edge leads to it and no device keeps a
-/// channel for it.
 pub(crate) fn forgotten(
     config: &FlowConfig,
     peer: &FlowPeerName,
@@ -327,24 +315,17 @@ pub(crate) fn forgotten(
     FlowConfig::try_from(parts)
 }
 
-/// Device kinds that move the pointer or type, the ones a Flow handoff is for.
+/// Kinds that move the pointer or type, the ones a Flow handoff is for.
 fn takes_part_in_flow(kind: DeviceKind) -> bool {
-    kind.is_keyboard_family()
-        || matches!(
-            kind,
-            DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-        )
+    kind.is_keyboard_family() || kind.is_pointing()
 }
 
 impl AppState {
-    /// The `[flow]` section as last loaded or saved.
     #[must_use]
     pub(crate) fn flow_config(&self) -> &FlowConfig {
         &self.config.flow
     }
 
-    /// The agent's link state with `peer`, or `None` while no agent is
-    /// connected or it has not reported the peer.
     #[must_use]
     pub(crate) fn flow_link(&self, peer: &str) -> Option<FlowLinkState> {
         self.agent_status()?;
@@ -356,20 +337,18 @@ impl AppState {
             .map(|status| status.state)
     }
 
-    /// How ready Flow is to switch.
     #[must_use]
     pub(crate) fn flow_readiness(&self) -> FlowReadiness {
         readiness(
             &self.config.flow,
+            self.agent_status().and(self.agent.flow.edge_off),
             |peer| self.flow_link(peer),
             &self.flow_devices(),
         )
     }
 
-    /// The devices the Flow window lists, in the device list's order, then
-    /// configured devices this computer has never seen. A device that cannot
-    /// switch is listed only while `[flow.devices]` names it, so it can be set
-    /// to Off.
+    /// A device that cannot switch is listed only while `[flow.devices]` names it,
+    /// so it can be set to Off.
     #[must_use]
     pub(crate) fn flow_devices(&self) -> Vec<FlowDeviceRow> {
         let configured = self.config.flow.devices();
@@ -407,10 +386,14 @@ impl AppState {
                 row.switchable &= switchable;
                 continue;
             }
-            let current = match self.pointer.reads.easy_switch_load(&record.device_key()) {
-                Some(Load::Ready(hosts)) => {
-                    hosts.current.and_then(|slot| FlowHostSlot::new(slot).ok())
-                }
+            let current = match self
+                .pointer
+                .reads
+                .load::<EasySwitchHosts>(&record.device_key())
+            {
+                Some(Load::Ready(hosts)) => hosts
+                    .current
+                    .and_then(|slot| FlowHostSlot::new(slot.get()).ok()),
                 _ => None,
             };
             rows.push(FlowDeviceRow {
@@ -440,7 +423,6 @@ impl AppState {
         rows
     }
 
-    /// Turn Flow on or off.
     pub(crate) fn commit_flow_enabled(&mut self, enabled: bool) -> StateEvents {
         self.commit_flow("Flow switch", |flow| {
             let mut flow = flow.clone();
@@ -449,7 +431,6 @@ impl AppState {
         })
     }
 
-    /// Require Control to be held while the pointer crosses an edge, or not.
     pub(crate) fn commit_flow_require_modifier(&mut self, required: bool) -> StateEvents {
         self.commit_flow("Flow modifier", |flow| {
             let mut flow = flow.clone();
@@ -458,13 +439,18 @@ impl AppState {
         })
     }
 
-    /// Put `peer` beyond `edge` of this computer's screen.
+    pub(crate) fn commit_flow_clipboard(&mut self, synced: bool) -> StateEvents {
+        self.commit_flow("Flow clipboard", |flow| {
+            let mut flow = flow.clone();
+            flow.clipboard = synced;
+            Ok(flow)
+        })
+    }
+
     pub(crate) fn commit_flow_edge(&mut self, peer: &FlowPeerName, edge: FlowEdge) -> StateEvents {
         self.commit_flow("Flow arrangement", |flow| placed(flow, peer, edge))
     }
 
-    /// Set the Easy-Switch channel `device` uses for `host`; see
-    /// [`with_channel`].
     pub(crate) fn commit_flow_channel(
         &mut self,
         device: &PhysicalDeviceKey,
@@ -481,7 +467,6 @@ impl AppState {
         })
     }
 
-    /// Stop trusting `peer` and remove every reference to it.
     pub(crate) fn commit_flow_forget(&mut self, peer: &FlowPeerName) -> StateEvents {
         self.commit_flow("Flow peer removal", |flow| forgotten(flow, peer))
     }
@@ -512,7 +497,6 @@ impl AppState {
         }
     }
 
-    /// Adopt the agent's Flow report.
     pub(super) fn set_flow_status(&mut self, status: &FlowStatus) -> StateEvents {
         if self.agent.flow == *status {
             return StateEvents::none();
@@ -534,26 +518,21 @@ impl AppState {
         }
     }
 
-    /// Where Flow pairing stands, while the agent is connected and pairing
-    /// is open.
     #[must_use]
     pub(crate) fn flow_pairing(&self) -> Option<&FlowPairingPhase> {
         self.agent_status()?;
         self.agent.flow.pairing.as_ref()
     }
 
-    /// Why the agent did not take the last Flow pairing command.
     #[must_use]
     pub(crate) fn flow_pairing_refusal(&self) -> Option<&FlowPairingRefusal> {
         self.agent.flow_pairing_refusal.as_ref()
     }
 
-    /// Open Flow pairing.
     pub(crate) fn start_flow_pairing(&mut self) -> StateEvents {
         self.send_flow_pairing(StartFlowPairing)
     }
 
-    /// Pair with `target`.
     pub(crate) fn pair_flow_peer(&mut self, target: FlowPairTarget) -> StateEvents {
         self.send_flow_pairing(PairFlowPeer { target })
     }
@@ -563,17 +542,15 @@ impl AppState {
         self.send_flow_pairing(ConfirmFlowPairing)
     }
 
-    /// End the current pairing attempt, or dismiss its result.
+    /// Also dismisses the result of a finished attempt.
     pub(crate) fn cancel_flow_pairing(&mut self) -> StateEvents {
         self.send_flow_pairing(CancelFlowPairing)
     }
 
-    /// Close Flow pairing.
     pub(crate) fn stop_flow_pairing(&mut self) -> StateEvents {
         self.send_flow_pairing(StopFlowPairing)
     }
 
-    /// The agent did not take a pairing command.
     pub(crate) fn apply_flow_pairing_refusal(
         &mut self,
         refusal: FlowPairingRefusal,
@@ -581,8 +558,6 @@ impl AppState {
         self.set_flow_pairing_refusal(Some(refusal))
     }
 
-    /// Send a pairing command, clearing the last refusal; a command that
-    /// cannot even be queued is refused as the agent being unreachable.
     fn send_flow_pairing(&mut self, command: impl Into<Command>) -> StateEvents {
         let refusal = (!self.send_ipc(command)).then_some(FlowPairingRefusal::AgentUnreachable);
         self.set_flow_pairing_refusal(refusal)
@@ -597,11 +572,8 @@ impl AppState {
     }
 }
 
-/// Why the agent did not take a Flow pairing command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FlowPairingRefusal {
-    /// No agent could be reached for it.
     AgentUnreachable,
-    /// The agent refused it.
     Refused(FlowPairingCommandError),
 }

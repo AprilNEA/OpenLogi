@@ -11,51 +11,49 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use openlogi_core::app::{AppContext, AppId};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
-use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::config::{
+    Config, ConfigKey, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity,
+};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
-use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
+use openlogi_hid::reprog_controls::{ControlId, DPI_MODE_SHIFT_CIDS};
 use openlogi_hid::session::gesture::{
-    CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS, HostMode, OnboardTarget,
-    SlotRoute,
+    CaptureRole, CaptureSpec, CapturedControl, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS,
+    HostMode, OnboardTarget, SlotRoute,
 };
 use tokio::sync::watch;
 
 use crate::runtime::PointerSelection;
 
-/// Hardware identity of one HID++ capture session.
-///
 /// Equality is the rearm contract: changing any field requires restoring the
 /// old firmware diversion before a replacement session may start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureTarget {
-    /// Physical identity used to serialize firmware ownership even when the
-    /// config entry carrying this device's settings is adopted or renamed.
+    /// Keeps config adoption independent of the hardware slot. Identity can
+    /// improve after probing, so the manager also reserves every writable route.
     pub physical_key: PhysicalDeviceKey,
     /// HID++ route the session opens.
     pub route: DeviceRoute,
     /// Exact controls and reporting modes the session owns in firmware.
     pub spec: CaptureSpec,
-    /// Orchestrator generation bumped after reconnect or system wake, forcing
-    /// a rearm even when route and diversion still compare equal.
+    /// Bumped after reconnect or system wake, forcing a rearm even when route and
+    /// diversion still compare equal.
     pub rearm_generation: u64,
 }
 
-/// Action resolution and stateful dispatch configuration for captured input.
-///
 /// This may be hot-replaced while [`CaptureTarget`] stays armed. The manager
 /// cancels input lifecycles admitted under the previous value before using the
 /// replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPlan {
-    /// Current config namespace for actions from this physical device. Unlike
-    /// [`CaptureTarget::physical_key`], this may change when settings are
+    /// Unlike [`CaptureTarget::physical_key`], this may change when settings are
     /// adopted and therefore hot-refreshes without touching firmware.
-    pub config_key: String,
+    pub config_key: ConfigKey,
     /// Per-button immediate or threshold bindings for this device (per-app effective).
     pub bindings: BTreeMap<ButtonId, Binding>,
     /// Per-direction map for each HID++ gesture source (the dedicated gesture
@@ -63,27 +61,22 @@ pub struct DispatchPlan {
     /// keyed by the button its captured swipes dispatch as; empty when none
     /// gestures.
     pub gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// Back/Forward gesture maps resolved from device-owned HID++ raw XY.
-    /// On Windows the OS hook remains a passive fallback; these maps also
+    /// On Windows and Linux the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// This device's effective thumb-wheel sensitivity (device override or the
     /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
-    /// Whether this device's wheel scrolls inverted, so the scrolling the
-    /// agent posts for it — a wheel-hold button's horizontal scroll, and the
-    /// diverted smooth wheel, whose native invert bit has no effect — follows
-    /// it as Logi Options+ does. Read from the
-    /// inversion source the main wheel uses on the device's current link,
-    /// which [`plan_for_device`] cannot see: the orchestrator fills it in,
-    /// as it does `pointer`.
+    /// Applies to the scrolling the agent posts, because the native invert bit has
+    /// no effect on it. The inversion source depends on the device's current link,
+    /// which [`plan_for_device`] cannot see: the orchestrator fills it in, as it
+    /// does `pointer`.
     pub invert_wheel: bool,
     /// This device's effective momentum-scrolling settings (device override
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
     pub momentum: MomentumScrolling,
-    /// Pointer context used to select these mouse bindings; absent for the
-    /// explicitly focused policy and keyboard input.
+    /// Absent for the explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
@@ -102,19 +95,19 @@ impl DeviceCapturePlan {
     #[must_use]
     pub fn with_onboard(mut self, config: &Config, layout: Option<&GamingLayout>) -> Self {
         let key = &self.dispatch.config_key;
-        let shift = config.uses_gshift(key);
+        let shift = config.device(key).uses_gshift();
         // Spy reports carry no motion, so gesture buttons stay with the OS hook.
-        let gestures = config.stored_bindings(key);
+        let gestures = &config.device(key).bindings;
         let keeps_gestures =
             |button: ButtonId| matches!(gestures.get(&button), Some(Binding::Gesture(_)));
         let may_capture = |button: ButtonId| {
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         };
-        self.target.spec.onboard = match config.effective_onboard_memory(key, layout) {
+        self.target.spec.onboard = match config.device(key).effective_onboard_memory(layout) {
             None => None,
             Some(OnboardMemory::Profile(index)) => Some(OnboardTarget::Profile(index)),
             Some(OnboardMemory::Off) => {
-                let diverted = &self.target.spec.divert_buttons;
+                let diverted = &self.target.spec.controls;
                 // Without a layout, host mode only hands DPI and report rate
                 // to the host.
                 let slots = layout.map_or_else(Vec::new, |layout| {
@@ -126,7 +119,9 @@ impl DeviceCapturePlan {
                                     && may_capture(button)
                                     && !keeps_gestures(button)
                                     && layout.remappable().any(|b| b == button))
-                                || diverted.iter().any(|&(_, b)| b == button);
+                                || diverted.iter().any(|control| {
+                                    control.role == CaptureRole::Press && control.button == button
+                                });
                             let route = if captured {
                                 SlotRoute::Captured
                             } else {
@@ -138,36 +133,21 @@ impl DeviceCapturePlan {
                 });
                 Some(OnboardTarget::Host(HostMode {
                     slots,
-                    report_rate: config.report_rate(key),
+                    report_rate: config.device(key).report_rate,
                 }))
             }
         };
         self
     }
 
-    /// Hand the `0x1b04` controls in `owned` to another session on the same
-    /// device: they leave every divert set of this plan, and the dispatch map
-    /// keeps resolving them so a press the other session forwards still finds
-    /// its action.
-    pub(crate) fn release_controls(&mut self, owned: &BTreeMap<u16, ButtonId>) {
+    /// The dispatch map keeps resolving the released controls, so a press the other
+    /// session forwards still finds its action.
+    pub(crate) fn release_controls(&mut self, owned: &BTreeSet<ControlId>) {
         let spec = &mut self.target.spec;
-        let before = spec.divert_buttons.len()
-            + spec.divert_gesture_buttons.len()
-            + spec.divert_gesture_sources.len()
-            + spec.divert_wheel_buttons.len();
-        spec.divert_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
-        spec.divert_gesture_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
-        spec.divert_gesture_sources
-            .retain(|cid| !owned.contains_key(cid));
-        spec.divert_wheel_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
-        let released = before
-            - spec.divert_buttons.len()
-            - spec.divert_gesture_buttons.len()
-            - spec.divert_gesture_sources.len()
-            - spec.divert_wheel_buttons.len();
+        let before = spec.controls.len();
+        spec.controls
+            .retain(|control| !owned.contains(&control.cid));
+        let released = before - spec.controls.len();
         if released > 0 {
             tracing::debug!(
                 released,
@@ -178,8 +158,6 @@ impl DeviceCapturePlan {
     }
 }
 
-/// Armed capture plans plus the latest route of every online physical device.
-///
 /// Plans omit a disabled device so capture leaves it native. Its route stays
 /// here so a pending restore can follow the mouse onto another receiver.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -189,7 +167,6 @@ pub struct CapturePublication {
 }
 
 impl CapturePublication {
-    /// Plans to arm and the routes restoration may follow.
     #[must_use]
     pub(crate) fn new(
         plans: Vec<DeviceCapturePlan>,
@@ -198,7 +175,6 @@ impl CapturePublication {
         Self { plans, routes }
     }
 
-    /// A publication whose routes are the routes of `plans`.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn from_plans(plans: Vec<DeviceCapturePlan>) -> Self {
@@ -211,20 +187,17 @@ impl CapturePublication {
         Self { plans, routes }
     }
 
-    /// Capture sessions the watcher may arm.
     #[must_use]
     pub(crate) fn plans(&self) -> &[DeviceCapturePlan] {
         &self.plans
     }
 
-    /// Latest route of `key`, including when that device is not being captured.
     #[must_use]
     pub(crate) fn restore_route(&self, key: &PhysicalDeviceKey) -> Option<&DeviceRoute> {
         self.routes.get(key)
     }
 
-    /// Whether a plan here hands the main wheel at `route` to its capture
-    /// session, which then owns that wheel's reporting mode.
+    /// The capture session then owns that wheel's reporting mode.
     #[must_use]
     pub(crate) fn diverts_main_wheel(&self, route: &DeviceRoute) -> bool {
         self.plans
@@ -236,23 +209,26 @@ impl CapturePublication {
 /// Read-only, lossless, coalescing view of the latest capture publication.
 pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 
-/// Middle/Back/Forward gesture maps eligible for device-specific HID++ capture.
-///
 /// macOS gives these controls exclusively to HID++ because Bluetooth-direct
-/// CGEvents may carry no sender identity. Windows requests the same raw-XY
-/// capture opportunistically while retaining its native hook map as fallback.
+/// CGEvents may carry no sender identity. Windows and Linux request the same
+/// raw-XY capture opportunistically while retaining their native hook map as
+/// fallback. Raw XY also keeps the cursor still during the hold, which the hook
+/// cannot: it passes motion through.
 #[must_use]
 pub(crate) fn hidpp_side_gesture_maps_for(
     config: &Config,
-    config_key: &str,
-    app: Option<&str>,
+    config_key: &ConfigKey,
+    app: Option<&AppId>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-    if !cfg!(any(target_os = "macos", target_os = "windows"))
-        || !config.app_settings.capture_mouse_events
+    if !cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )) || !config.app_settings.capture_mouse_events
     {
         return BTreeMap::new();
     }
-    oshook_gestures_for(config, Some(config_key), app)
+    oshook_gestures_for(config, Some(config_key), app.map(AppContext::Foreground))
         .into_iter()
         .filter(|(button, _)| {
             matches!(
@@ -260,12 +236,15 @@ pub(crate) fn hidpp_side_gesture_maps_for(
                 ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
             )
         })
+        .map(|(button, mut directions)| {
+            directions
+                .entry(GestureDirection::Click)
+                .or_insert_with(|| default_binding(button));
+            (button, directions)
+        })
         .collect()
 }
 
-/// Buttons that `config_key` binds unlike the `focused` application while
-/// the pointer selects the bindings of `hovered`.
-///
 /// A per-app override replaces a whole button
 /// ([`Config::effective_bindings`]). Every action that another button
 /// resolves to, whether tap, hold, or swipe, is therefore the one that the
@@ -273,15 +252,15 @@ pub(crate) fn hidpp_side_gesture_maps_for(
 #[must_use]
 pub(crate) fn buttons_unlike_focus(
     config: &Config,
-    config_key: Option<&str>,
-    hovered: Option<&str>,
-    focused: Option<&str>,
+    config_key: Option<&ConfigKey>,
+    hovered: Option<&AppId>,
+    focused: Option<&AppId>,
 ) -> BTreeSet<ButtonId> {
     let Some(key) = config_key.filter(|_| hovered != focused) else {
         return BTreeSet::new();
     };
-    let here = config.effective_bindings(key, hovered);
-    let there = config.effective_bindings(key, focused);
+    let here = config.effective_bindings(key, hovered.map(AppContext::Foreground));
+    let there = config.effective_bindings(key, focused.map(AppContext::Foreground));
     here.keys()
         .chain(there.keys())
         .filter(|button| here.get(button) != there.get(button))
@@ -289,10 +268,13 @@ pub(crate) fn buttons_unlike_focus(
         .collect()
 }
 
-/// `config_key`'s G-Shift layer as bindings.
-pub(crate) fn shift_bindings_for(config: &Config, config_key: &str) -> BTreeMap<ButtonId, Binding> {
+pub(crate) fn shift_bindings_for(
+    config: &Config,
+    config_key: &ConfigKey,
+) -> BTreeMap<ButtonId, Binding> {
     config
-        .gshift_overrides(config_key)
+        .device(config_key)
+        .gshift_overrides()
         .into_iter()
         .flatten()
         .map(|(button, action)| (*button, Binding::Single(action.clone())))
@@ -304,7 +286,7 @@ pub struct PlanDevice<'a> {
     /// The physical device the plan's capture session belongs to.
     pub physical_key: PhysicalDeviceKey,
     /// The key of the device's settings in the config.
-    pub config_key: &'a str,
+    pub config_key: &'a ConfigKey,
     /// The route the plan captures on.
     pub route: DeviceRoute,
     /// The device's G-series layout, which names the stock functions of its
@@ -312,8 +294,35 @@ pub struct PlanDevice<'a> {
     pub layout: Option<&'a GamingLayout>,
 }
 
+/// The Back/Forward controls bound to a drag hold, to divert with raw XY. A
+/// drag hold streams its motion as a trackpad gesture, which only macOS
+/// plays, and only while the agent can post events. Elsewhere the binding is
+/// click-only: the control is plain-diverted, so its click still runs on
+/// release and no drag can swallow it.
+fn drag_hold_buttons(
+    config: &Config,
+    bindings: &BTreeMap<ButtonId, Binding>,
+    os_mouse_hook_available: bool,
+) -> Vec<(u16, ButtonId)> {
+    if !cfg!(target_os = "macos")
+        || !os_mouse_hook_available
+        || !config.app_settings.capture_mouse_events
+    {
+        return Vec::new();
+    }
+    DIVERTABLE_STANDARD_BUTTONS
+        .into_iter()
+        .filter(|(_, button)| button.supports_drag_hold())
+        .filter(|(_, button)| bindings.get(button).is_some_and(Binding::is_drag_hold))
+        .collect()
+}
+
 /// Build one device's plan from the config (per-app effective for `app`).
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Capture and dispatch must resolve the same effective button bindings in one plan"
+)]
 pub fn plan_for_device(
     config: &Config,
     PlanDevice {
@@ -322,21 +331,21 @@ pub fn plan_for_device(
         route,
         layout,
     }: PlanDevice<'_>,
-    app: Option<&str>,
+    app: Option<&AppId>,
     rearm_generation: u64,
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
-    let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let context = app.map(AppContext::Foreground);
+    let bindings = button_bindings_for(config, Some(config_key), context, layout);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
-    // macOS uses it exclusively, while Windows keeps the hook as fallback.
-    let oshook = oshook_gestures_for(config, Some(config_key), app);
+    // macOS uses it exclusively, while Windows and Linux keep the hook as
+    // fallback.
+    let oshook = oshook_gestures_for(config, Some(config_key), context);
     let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
-    // One direction map per HID++ source in gesture mode — several may
-    // gesture at once, each armed with its own raw-XY divert (the capture
-    // target below derives the CIDs to divert from this map's keys).
-    let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
-    let mut divert_gesture_buttons = Vec::new();
+    let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), context);
+    let drag_hold_buttons = drag_hold_buttons(config, &bindings, os_mouse_hook_available);
+    let mut divert_gesture_buttons = drag_hold_buttons.clone();
     if os_mouse_hook_available {
         divert_gesture_buttons.extend(
             DIVERTABLE_STANDARD_BUTTONS
@@ -383,18 +392,18 @@ pub fn plan_for_device(
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         })
         .filter(|(_, button)| !oshook.contains_key(button))
-        .filter(|entry| !divert_wheel_buttons.contains(entry))
+        .filter(|entry| !divert_wheel_buttons.contains(entry) && !drag_hold_buttons.contains(entry))
         .filter(|(_, button)| {
             bindings.get(button).is_some_and(|binding| {
-                // Both decide on release whether the click runs, which only
+                // These decide on release whether the click runs, which only
                 // the shared button runtime can do.
-                if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
+                if binding.decides_on_release() {
                     return true;
                 }
                 let action = binding.click_action();
                 // Gesture sources have no host-visible firmware action, so any
                 // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.iter().any(|(_, source)| source == button) {
+                if GESTURE_SOURCE_BUTTONS.map(|(_, b)| b).contains(button) {
                     action != Action::None
                 } else {
                     action != default_binding(*button)
@@ -421,18 +430,36 @@ pub fn plan_for_device(
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
                     || thumbwheel_bindings_nondefault,
-                divert_gesture_sources: GESTURE_SOURCE_BUTTONS
-                    .into_iter()
-                    .filter(|(_, button)| gesture_bindings.contains_key(button))
-                    .map(|(cid, _)| cid)
-                    .collect(),
-                divert_gesture_buttons,
-                divert_buttons,
-                divert_wheel_buttons,
+                controls: [
+                    (
+                        CaptureRole::Source,
+                        GESTURE_SOURCE_BUTTONS
+                            .into_iter()
+                            .filter(|(_, button)| gesture_bindings.contains_key(button))
+                            .collect(),
+                    ),
+                    (CaptureRole::Gesture, divert_gesture_buttons),
+                    (CaptureRole::Press, divert_buttons),
+                    (CaptureRole::WheelHold, divert_wheel_buttons),
+                ]
+                .into_iter()
+                .flat_map(|(role, controls)| {
+                    controls
+                        .into_iter()
+                        .map(move |(cid, button)| CapturedControl {
+                            cid: ControlId(cid),
+                            button,
+                            role,
+                        })
+                })
+                .collect(),
                 // Needs the device's wheel capabilities and the settings of
                 // its current link, so the orchestrator fills it in.
                 divert_main_wheel: None,
                 onboard: None,
+                // Needs to know which sessions the device gets, so the
+                // orchestrator fills it in.
+                release_leaks: false,
             },
             rearm_generation,
         },
@@ -452,7 +479,9 @@ pub fn plan_for_device(
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::binding::{Binding, LongPressBinding, WheelHoldBinding};
+    use openlogi_core::binding::{
+        Binding, DragHoldBinding, HeldDrag, LongPressBinding, WheelHoldBinding,
+    };
     use openlogi_core::hid::{ProfileIndex, ReportRate};
     use openlogi_hid::reprog_controls::{
         GESTURE_BUTTON_CID, HAPTIC_PANEL_CID, MULTIPLATFORM_GESTURE_BUTTON_CID,
@@ -467,15 +496,20 @@ mod tests {
         }
     }
 
-    /// Only a plan that hands its main wheel to capture marks that wheel as
-    /// owned, and only for its own route.
     #[test]
     fn a_publication_diverts_only_the_wheel_its_plan_hands_to_capture() {
         let other = DeviceRoute::Bolt {
             receiver_uid: "cafe".into(),
             slot: 3,
         };
-        let mut plan = plan_for_device(&Config::default(), "mouse", route(), None, 0, true);
+        let mut plan = plan_for_device(
+            &Config::default(),
+            &ConfigKey::legacy_model("mouse"),
+            route(),
+            None,
+            0,
+            true,
+        );
         plan.target.spec.divert_main_wheel =
             Some(openlogi_hid::session::gesture::MainWheelDivert::default());
         let diverting = CapturePublication::from_plans(vec![plan.clone()]);
@@ -489,8 +523,6 @@ mod tests {
         assert!(!CapturePublication::default().diverts_main_wheel(&route()));
     }
 
-    /// A device's dispatch carries its own momentum-scrolling settings, and
-    /// a device without them the app-wide default.
     #[test]
     fn the_dispatch_carries_the_devices_momentum_settings() {
         let mut config = Config::default();
@@ -499,24 +531,28 @@ mod tests {
             glide_ms: 800,
             ..MomentumScrolling::default()
         };
-        config.set_device_momentum_scrolling("mouse", Some(own));
-        let momentum = |key| {
+        config.set_device_momentum_scrolling(&ConfigKey::legacy_model("mouse"), own);
+        let momentum = |key: &ConfigKey| {
             plan_for_device(&config, key, route(), None, 0, true)
                 .dispatch
                 .momentum
         };
-        assert_eq!(momentum("mouse"), own);
-        assert_eq!(momentum("other"), config.app_settings.momentum_scrolling);
+        assert_eq!(momentum(&ConfigKey::legacy_model("mouse")), own);
+        assert_eq!(
+            momentum(&ConfigKey::legacy_model("other")),
+            config.app_settings.momentum_scrolling
+        );
     }
 
     fn plan_for_device(
         config: &Config,
-        config_key: &str,
+        config_key: &ConfigKey,
         route: DeviceRoute,
         app: Option<&str>,
         rearm_generation: u64,
         os_mouse_hook_available: bool,
     ) -> DeviceCapturePlan {
+        let app = app.map(AppId::from);
         super::plan_for_device(
             config,
             super::PlanDevice {
@@ -526,14 +562,12 @@ mod tests {
                 route,
                 layout: None,
             },
-            app,
+            app.as_ref(),
             rearm_generation,
             os_mouse_hook_available,
         )
     }
 
-    /// The plan the orchestrator builds for a G502 LIGHTSPEED: its bindings
-    /// and its onboard target see the same layout.
     fn g502_plan(config: &Config) -> DeviceCapturePlan {
         let layout = &openlogi_core::binding::G502_LIGHTSPEED;
         super::plan_for_device(
@@ -541,7 +575,7 @@ mod tests {
             super::PlanDevice {
                 physical_key: PhysicalDeviceKey::parse("receiver:cafe:slot:2")
                     .expect("fixture should be a physical key"),
-                config_key: "g502",
+                config_key: &ConfigKey::legacy_model("g502"),
                 route: route(),
                 layout: Some(layout),
             },
@@ -552,14 +586,22 @@ mod tests {
         .with_onboard(config, Some(layout))
     }
 
+    fn requested(plan: &DeviceCapturePlan, role: CaptureRole) -> Vec<(u16, ButtonId)> {
+        plan.target
+            .spec
+            .controls
+            .iter()
+            .filter(|control| control.role == role)
+            .map(|control| (control.cid.0, control.button))
+            .collect()
+    }
+
     /// Whether `plan` diverts `button` at all. The plan filters the divert
     /// list per button, so every CID a button maps to is in or out together;
     /// which CIDs those are is the device layer's table, not this crate's
     /// concern.
     fn diverts(plan: &DeviceCapturePlan, button: ButtonId) -> bool {
-        plan.target
-            .spec
-            .divert_buttons
+        requested(plan, CaptureRole::Press)
             .iter()
             .any(|&(_, diverted)| diverted == button)
     }
@@ -577,7 +619,11 @@ mod tests {
         let plan = g502_plan(&cfg);
         assert_eq!(plan.target.spec.onboard, None);
 
-        cfg.set_binding("g502", ButtonId::G9, Binding::Single(Action::Copy));
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::G9, Binding::Single(Action::Copy));
+        });
         let plan = g502_plan(&cfg);
         let slots = host_slots(&plan).expect("host mode");
         let captured: Vec<_> = slots
@@ -598,7 +644,11 @@ mod tests {
             "unbound standard buttons keep their native report"
         );
 
-        cfg.set_binding("g502", ButtonId::Back, Binding::Single(Action::Copy));
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::Back, Binding::Single(Action::Copy));
+        });
         let plan = g502_plan(&cfg);
         assert!(
             host_slots(&plan)
@@ -610,7 +660,11 @@ mod tests {
     #[test]
     fn an_untouched_g_button_keeps_its_stock_action_in_host_mode() {
         let mut cfg = Config::default();
-        cfg.set_binding("g502", ButtonId::G9, Binding::Single(Action::Copy));
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::G9, Binding::Single(Action::Copy));
+        });
         let plan = g502_plan(&cfg);
         let slots = host_slots(&plan).expect("rebinding G9 enters host mode");
         assert!(slots.contains(&(ButtonId::G7, SlotRoute::Captured)));
@@ -629,14 +683,20 @@ mod tests {
     #[test]
     fn gshift_captures_every_remappable_button() {
         let mut cfg = Config::default();
-        cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::Forward, Binding::Single(Action::GShift));
+        });
         let plan = g502_plan(&cfg);
         let slots = host_slots(&plan).expect("host mode");
         assert!(slots.contains(&(ButtonId::MiddleClick, SlotRoute::Captured)));
         assert!(slots.contains(&(ButtonId::Back, SlotRoute::Captured)));
         assert!(slots.contains(&(ButtonId::LeftClick, SlotRoute::Native)));
 
-        cfg.set_gesture_mode("g502", ButtonId::Back, true);
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device.set_gesture_mode(ButtonId::Back, true);
+        });
         let plan = g502_plan(&cfg);
         assert!(
             host_slots(&plan)
@@ -650,7 +710,11 @@ mod tests {
     fn mouse_capture_opt_out_keeps_standard_buttons_native_under_gshift() {
         let mut cfg = Config::default();
         cfg.app_settings.capture_mouse_events = false;
-        cfg.set_binding("g502", ButtonId::G7, Binding::Single(Action::GShift));
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::G7, Binding::Single(Action::GShift));
+        });
         let plan = g502_plan(&cfg);
         let slots = host_slots(&plan).expect("host mode");
         for button in [ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward] {
@@ -665,11 +729,14 @@ mod tests {
     #[test]
     fn a_chosen_profile_wins_over_host_bindings() {
         let mut cfg = Config::default();
-        cfg.set_binding("g502", ButtonId::G9, Binding::Single(Action::Copy));
-        cfg.set_onboard_memory(
-            "g502",
-            Some(OnboardMemory::Profile(ProfileIndex::new(5).unwrap())),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::G9, Binding::Single(Action::Copy));
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+            device.onboard_memory = Some(OnboardMemory::Profile(ProfileIndex::new(5).unwrap()));
+        });
         let plan = g502_plan(&cfg);
         assert_eq!(
             plan.target.spec.onboard,
@@ -682,10 +749,26 @@ mod tests {
     #[test]
     fn openlogi_control_without_a_layout_captures_no_buttons() {
         let mut cfg = Config::default();
-        cfg.set_binding("g403", ButtonId::Back, Binding::Single(Action::Copy));
-        cfg.set_onboard_memory("g403", Some(OnboardMemory::Off));
-        cfg.set_report_rate("g403", ReportRate::new(500));
-        let plan = plan_for_device(&cfg, "g403", route(), None, 0, true).with_onboard(&cfg, None);
+        cfg.edit_device(&ConfigKey::legacy_model("g403"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::Back, Binding::Single(Action::Copy));
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("g403"), |device| {
+            device.onboard_memory = Some(OnboardMemory::Off);
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("g403"), |device| {
+            device.report_rate = Some(ReportRate::new(500));
+        });
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("g403"),
+            route(),
+            None,
+            0,
+            true,
+        )
+        .with_onboard(&cfg, None);
         assert_eq!(
             plan.target.spec.onboard,
             Some(OnboardTarget::Host(HostMode {
@@ -701,10 +784,21 @@ mod tests {
         // at the same time: the plan arms a raw-XY divert for each and keeps
         // both out of the plain-divert list.
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::GestureButton, true);
-        cfg.set_gesture_mode("2b042", ButtonId::HapticPanel, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::GestureButton, true);
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::HapticPanel, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
             plan.dispatch
                 .gesture_bindings
@@ -717,10 +811,7 @@ mod tests {
             plan.dispatch.gesture_bindings.keys().collect::<Vec<_>>()
         );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(cid, _)| cid == GESTURE_BUTTON_CID || cid == HAPTIC_PANEL_CID),
             "a raw-XY-diverted source must never also be plain-diverted"
@@ -734,26 +825,27 @@ mod tests {
         // would silently kill horizontal scrolling. Binding one side to a real
         // action is what arms its `0x1b04` divert.
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b01a",
-            ButtonId::WheelTiltLeft,
-            Binding::Single(Action::PrevTab),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::WheelTiltLeft, Binding::Single(Action::PrevTab));
+        });
 
-        let plan = plan_for_device(&cfg, "2b01a", route(), None, 0, true);
-        assert!(
-            plan.target
-                .spec
-                .divert_buttons
-                .contains(&(0x005b, ButtonId::WheelTiltLeft)),
-            "a bound tilt must be diverted, or the binding can never fire: {:?}",
-            plan.target.spec.divert_buttons
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
         );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press).contains(&(0x005b, ButtonId::WheelTiltLeft)),
+            "a bound tilt must be diverted, or the binding can never fire: {:?}",
+            plan.target.spec.controls
+        );
+        assert!(
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(_, button)| button == ButtonId::WheelTiltRight),
             "the untouched right tilt must keep its native horizontal scroll"
@@ -763,20 +855,26 @@ mod tests {
     #[test]
     fn long_press_is_diverted_even_when_its_short_action_matches_the_native_default() {
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b01a",
-            ButtonId::Back,
-            Binding::LongPress(LongPressBinding::new(
-                default_binding(ButtonId::Back),
-                Action::MissionControl,
-            )),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
+                ButtonId::Back,
+                Binding::LongPress(LongPressBinding::new(
+                    default_binding(ButtonId::Back),
+                    Action::MissionControl,
+                )),
+            );
+        });
 
-        let plan = plan_for_device(&cfg, "2b01a", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(_, button)| button == ButtonId::Back),
             "the runtime needs both edges even when the short action is native"
@@ -784,9 +882,7 @@ mod tests {
     }
 
     fn wheel_diverts(plan: &DeviceCapturePlan, button: ButtonId) -> bool {
-        plan.target
-            .spec
-            .divert_wheel_buttons
+        requested(plan, CaptureRole::WheelHold)
             .iter()
             .any(|&(_, diverted)| diverted == button)
     }
@@ -794,24 +890,33 @@ mod tests {
     fn wheel_hold_config(capture_mouse_events: bool) -> Config {
         let mut cfg = Config::default();
         cfg.app_settings.capture_mouse_events = capture_mouse_events;
-        cfg.set_binding(
-            "2b01a",
-            ButtonId::Back,
-            Binding::WheelHold(WheelHoldBinding::horizontal_scroll(default_binding(
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
                 ButtonId::Back,
-            ))),
-        );
-        cfg.set_binding(
-            "2b01a",
-            ButtonId::Forward,
-            Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy)),
-        );
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(default_binding(
+                    ButtonId::Back,
+                ))),
+            );
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
+                ButtonId::Forward,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy)),
+            );
+        });
         cfg
     }
 
     #[test]
     fn wheel_hold_thumb_buttons_divert_raw_wheel_while_scrolls_can_be_posted() {
-        let plan = plan_for_device(&wheel_hold_config(true), "2b01a", route(), None, 0, true);
+        let plan = plan_for_device(
+            &wheel_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
         for button in [ButtonId::Back, ButtonId::Forward] {
             assert!(wheel_diverts(&plan, button), "{button}");
             assert!(!diverts(&plan, button), "{button} has one owner");
@@ -820,13 +925,20 @@ mod tests {
             .into_iter()
             .filter(|(_, button)| matches!(button, ButtonId::Back | ButtonId::Forward))
             .collect();
-        assert_eq!(plan.target.spec.divert_wheel_buttons, expected);
+        assert_eq!(requested(&plan, CaptureRole::WheelHold), expected);
     }
 
     #[test]
     fn wheel_hold_without_the_mouse_hook_is_plain_diverted_for_its_click() {
-        let plan = plan_for_device(&wheel_hold_config(true), "2b01a", route(), None, 0, false);
-        assert!(plan.target.spec.divert_wheel_buttons.is_empty());
+        let plan = plan_for_device(
+            &wheel_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            false,
+        );
+        assert!(requested(&plan, CaptureRole::WheelHold).is_empty());
         for button in [ButtonId::Back, ButtonId::Forward] {
             assert!(diverts(&plan, button), "{button} still clicks on release");
         }
@@ -834,7 +946,14 @@ mod tests {
 
     #[test]
     fn mouse_capture_opt_out_keeps_wheel_hold_thumb_buttons_native() {
-        let plan = plan_for_device(&wheel_hold_config(false), "2b01a", route(), None, 0, true);
+        let plan = plan_for_device(
+            &wheel_hold_config(false),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
         for button in [ButtonId::Back, ButtonId::Forward] {
             assert!(
                 !wheel_diverts(&plan, button) && !diverts(&plan, button),
@@ -846,26 +965,137 @@ mod tests {
     #[test]
     fn wheel_hold_on_another_button_never_diverts_raw_wheel() {
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b01a",
-            ButtonId::MiddleClick,
-            Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy)),
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
+                ButtonId::MiddleClick,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy)),
+            );
+        });
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
         );
-        let plan = plan_for_device(&cfg, "2b01a", route(), None, 0, true);
-        assert!(plan.target.spec.divert_wheel_buttons.is_empty());
+        assert!(requested(&plan, CaptureRole::WheelHold).is_empty());
         assert!(diverts(&plan, ButtonId::MiddleClick));
+    }
+
+    fn drag_hold_config(capture_mouse_events: bool) -> Config {
+        let mut cfg = Config::default();
+        cfg.app_settings.capture_mouse_events = capture_mouse_events;
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
+                ButtonId::Back,
+                Binding::DragHold(DragHoldBinding::new(
+                    Action::Paste,
+                    HeldDrag::ThreeFingerSwipe,
+                )),
+            );
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b01a"), |device| {
+            device.bindings.insert(
+                ButtonId::Forward,
+                Binding::DragHold(DragHoldBinding::new(Action::Copy, HeldDrag::TwoFingerSwipe)),
+            );
+        });
+        cfg
+    }
+
+    fn raw_xy_diverts(plan: &DeviceCapturePlan, button: ButtonId) -> bool {
+        requested(plan, CaptureRole::Gesture)
+            .iter()
+            .any(|&(_, diverted)| diverted == button)
+    }
+
+    #[test]
+    fn drag_hold_platform_fallback() {
+        // macOS plays the swipe from raw XY; every other platform keeps the
+        // binding click-only through a plain divert, hook or not.
+        let plan = plan_for_device(
+            &drag_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
+        let plays_swipes = cfg!(target_os = "macos");
+        for button in [ButtonId::Back, ButtonId::Forward] {
+            assert_eq!(raw_xy_diverts(&plan, button), plays_swipes, "{button}");
+            assert_eq!(diverts(&plan, button), !plays_swipes, "{button}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drag_hold_thumb_buttons_divert_raw_xy_while_gestures_can_be_posted() {
+        let plan = plan_for_device(
+            &drag_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
+        for button in [ButtonId::Back, ButtonId::Forward] {
+            assert!(raw_xy_diverts(&plan, button), "{button}");
+            assert!(!diverts(&plan, button), "{button} has one owner");
+            assert!(!wheel_diverts(&plan, button), "{button}");
+        }
+    }
+
+    #[test]
+    fn drag_hold_without_the_mouse_hook_is_plain_diverted_for_its_click() {
+        let plan = plan_for_device(
+            &drag_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            false,
+        );
+        for button in [ButtonId::Back, ButtonId::Forward] {
+            assert!(!raw_xy_diverts(&plan, button), "{button}");
+            assert!(diverts(&plan, button), "{button} still clicks on release");
+        }
+    }
+
+    #[test]
+    fn mouse_capture_opt_out_keeps_drag_hold_thumb_buttons_native() {
+        let plan = plan_for_device(
+            &drag_hold_config(false),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
+        for button in [ButtonId::Back, ButtonId::Forward] {
+            assert!(
+                !raw_xy_diverts(&plan, button) && !diverts(&plan, button),
+                "{button}"
+            );
+        }
     }
 
     #[test]
     fn releasing_a_control_releases_its_wheel_hold_diversion() {
-        let mut plan = plan_for_device(&wheel_hold_config(true), "2b01a", route(), None, 0, true);
-        let owned: BTreeMap<u16, ButtonId> = plan
-            .target
-            .spec
-            .divert_wheel_buttons
+        let mut plan = plan_for_device(
+            &wheel_hold_config(true),
+            &ConfigKey::legacy_model("2b01a"),
+            route(),
+            None,
+            0,
+            true,
+        );
+        let owned: BTreeSet<ControlId> = requested(&plan, CaptureRole::WheelHold)
             .iter()
             .copied()
             .filter(|&(_, button)| button == ButtonId::Back)
+            .map(|(cid, _)| ControlId(cid))
             .collect();
         plan.release_controls(&owned);
         assert!(!wheel_diverts(&plan, ButtonId::Back));
@@ -889,10 +1119,19 @@ mod tests {
             ] {
                 let mut cfg = Config::default();
                 if let Some(action) = stored {
-                    cfg.set_binding("2b023", button, Binding::Single(action));
+                    cfg.edit_device(&ConfigKey::legacy_model("2b023"), |device| {
+                        device.bindings.insert(button, Binding::Single(action));
+                    });
                 }
 
-                let plan = plan_for_device(&cfg, "2b023", route(), None, 0, true);
+                let plan = plan_for_device(
+                    &cfg,
+                    &ConfigKey::legacy_model("2b023"),
+                    route(),
+                    None,
+                    0,
+                    true,
+                );
                 assert_eq!(
                     plan.dispatch.bindings.get(&button),
                     Some(&Binding::Single(expected_action)),
@@ -924,20 +1163,32 @@ mod tests {
                 (browser, native, true),
             ] {
                 let mut cfg = Config::default();
-                cfg.set_binding("2b023", button, Binding::Single(global.clone()));
-                cfg.set_per_app_binding(
-                    "2b023",
-                    "com.apple.Safari",
-                    button,
-                    Some(overridden.clone()),
-                );
+                cfg.edit_device(&ConfigKey::legacy_model("2b023"), |device| {
+                    device
+                        .bindings
+                        .insert(button, Binding::Single(global.clone()));
+                });
+                cfg.edit_device(&ConfigKey::legacy_model("2b023"), |device| {
+                    device.set_per_app_binding(
+                        &"com.apple.Safari".into(),
+                        button,
+                        Some(overridden.clone()),
+                    );
+                });
 
                 for (app, expected_action, diverted) in [
                     (None, &global, global_diverted),
                     (Some("com.apple.Safari"), &overridden, !global_diverted),
                     (Some("com.example.Other"), &global, global_diverted),
                 ] {
-                    let plan = plan_for_device(&cfg, "2b023", route(), app, 0, true);
+                    let plan = plan_for_device(
+                        &cfg,
+                        &ConfigKey::legacy_model("2b023"),
+                        route(),
+                        app,
+                        0,
+                        true,
+                    );
                     assert_eq!(
                         plan.dispatch.bindings.get(&button),
                         Some(&Binding::Single(expected_action.clone())),
@@ -950,9 +1201,17 @@ mod tests {
                     );
                 }
 
-                cfg.set_per_app_binding("2b023", "com.apple.Safari", button, None);
-                let inherited =
-                    plan_for_device(&cfg, "2b023", route(), Some("com.apple.Safari"), 0, true);
+                cfg.edit_device(&ConfigKey::legacy_model("2b023"), |device| {
+                    device.set_per_app_binding(&"com.apple.Safari".into(), button, None);
+                });
+                let inherited = plan_for_device(
+                    &cfg,
+                    &ConfigKey::legacy_model("2b023"),
+                    route(),
+                    Some("com.apple.Safari"),
+                    0,
+                    true,
+                );
                 assert_eq!(
                     inherited.dispatch.bindings.get(&button),
                     Some(&Binding::Single(global))
@@ -972,9 +1231,18 @@ mod tests {
         // into gesture mode must arm the raw-XY gesture divert, exactly like
         // the dedicated gesture button.
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::HapticPanel, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::HapticPanel, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
             plan.dispatch
                 .gesture_bindings
@@ -982,10 +1250,7 @@ mod tests {
             "a gesture-mode panel must arm the HID++ gesture divert"
         );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(cid, _)| cid == HAPTIC_PANEL_CID),
             "a gesture-mode source is delivered via raw-XY divert, never a plain one"
@@ -998,17 +1263,22 @@ mod tests {
         // action bound to the panel is deliverable only via a plain HID++
         // divert dispatching ButtonId::HapticPanel.
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b042",
-            ButtonId::HapticPanel,
-            Binding::Single(Action::Copy),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::HapticPanel, Binding::Single(Action::Copy));
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .contains(&(HAPTIC_PANEL_CID, ButtonId::HapticPanel)),
             "a single-bound panel must be plain-diverted, or the binding can never fire"
         );
@@ -1018,12 +1288,17 @@ mod tests {
     fn haptic_panel_default_is_diverted_for_actions_ring() {
         // Default binding is ShowActionsRing — the panel has no native OS path
         // and must be HID++-diverted so the ring can open.
-        let plan = plan_for_device(&Config::default(), "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &Config::default(),
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
 
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .contains(&(HAPTIC_PANEL_CID, ButtonId::HapticPanel)),
             "the panel's default Actions Ring binding must be HID++-diverted"
         );
@@ -1033,18 +1308,22 @@ mod tests {
     fn explicit_none_haptic_panel_stays_native() {
         // Action::None means leave firmware haptics alone — do not divert.
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b042",
-            ButtonId::HapticPanel,
-            Binding::Single(Action::None),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::HapticPanel, Binding::Single(Action::None));
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(cid, _)| cid == HAPTIC_PANEL_CID),
             "an explicitly unbound panel must keep its native behavior"
@@ -1057,21 +1336,27 @@ mod tests {
         // so with gestures off a non-default single binding on it is only
         // deliverable via a plain HID++ divert.
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b042",
-            ButtonId::GestureButton,
-            Binding::Single(Action::CycleDpiPresets),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.bindings.insert(
+                ButtonId::GestureButton,
+                Binding::Single(Action::CycleDpiPresets),
+            );
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
             plan.dispatch.gesture_bindings.is_empty(),
             "gestures are off — no raw-XY gesture divert"
         );
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .contains(&(GESTURE_BUTTON_CID, ButtonId::GestureButton)),
             "a single-bound gesture button must be plain-diverted, or the binding can never fire"
         );
@@ -1084,28 +1369,32 @@ mod tests {
         // (Its default Click projects to a non-default single action, so only
         // the gesture-mode rule keeps it out of the plain list.)
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::GestureButton, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::GestureButton, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
             !plan.dispatch.gesture_bindings.is_empty(),
             "the gesture button owns the gesture role"
         );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(cid, _)| cid == GESTURE_BUTTON_CID
                     || cid == MULTIPLATFORM_GESTURE_BUTTON_CID),
             "the gesture owner is delivered via raw-XY divert, never a plain one"
         );
         assert!(
-            plan.target
-                .spec
-                .divert_gesture_sources
-                .contains(&MULTIPLATFORM_GESTURE_BUTTON_CID),
+            requested(&plan, CaptureRole::Source)
+                .contains(&(MULTIPLATFORM_GESTURE_BUTTON_CID, ButtonId::GestureButton)),
             "the M720's gesture CID must be armed for gestures"
         );
     }
@@ -1115,22 +1404,27 @@ mod tests {
         // Turning gestures off leaves `Single(MissionControl)`. The firmware
         // gives the gesture button no host action, so that must be diverted.
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::GestureButton, false);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::GestureButton, false);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .contains(&(GESTURE_BUTTON_CID, ButtonId::GestureButton)),
             "a gestures-off Mission Control binding must reach the agent"
         );
         // The M720 Triathlon's thumb button reports the multiplatform CID;
         // without it in the plan the binding never reached the agent there.
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .contains(&(MULTIPLATFORM_GESTURE_BUTTON_CID, ButtonId::GestureButton)),
             "the multiplatform gesture CID must be diverted too"
         );
@@ -1139,18 +1433,22 @@ mod tests {
     #[test]
     fn gesture_button_bound_to_none_stays_native() {
         let mut cfg = Config::default();
-        cfg.set_binding(
-            "2b042",
-            ButtonId::GestureButton,
-            Binding::Single(Action::None),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::GestureButton, Binding::Single(Action::None));
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(cid, _)| cid == GESTURE_BUTTON_CID),
             "an explicitly unbound gesture button must not be captured"
@@ -1158,14 +1456,52 @@ mod tests {
     }
 
     #[test]
+    fn sparse_side_gestures_keep_the_native_click() {
+        let mut cfg = Config::default();
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.bindings.insert(
+                ButtonId::Back,
+                Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::NextTab)])),
+            );
+        });
+        let maps = hidpp_side_gesture_maps_for(&cfg, &ConfigKey::legacy_model("2b042"), None);
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Click],
+            Action::MouseBack
+        );
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Up],
+            Action::NextTab
+        );
+        assert!(!maps[&ButtonId::Back].contains_key(&GestureDirection::Down));
+    }
+
+    #[test]
     fn supported_desktops_request_side_gesture_hidpp_raw_xy_capture() {
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::Back, true);
-        cfg.set_gesture_mode("2b042", ButtonId::Forward, true);
-        cfg.set_gesture_mode("2b042", ButtonId::MiddleClick, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::Back, true);
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::Forward, true);
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::MiddleClick, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert_eq!(
                 plan.dispatch
                     .side_gesture_bindings
@@ -1185,14 +1521,12 @@ mod tests {
                 })
                 .collect();
             assert_eq!(
-                plan.target.spec.divert_gesture_buttons, expected,
+                requested(&plan, CaptureRole::Gesture),
+                expected,
                 "every known Middle/Back/Forward CID must be requested as a HID++ raw-XY gesture source"
             );
             assert!(
-                !plan
-                    .target
-                    .spec
-                    .divert_buttons
+                !requested(&plan, CaptureRole::Press)
                     .iter()
                     .any(|&(_, button)| matches!(
                         button,
@@ -1202,23 +1536,32 @@ mod tests {
             );
         } else {
             assert!(plan.dispatch.side_gesture_bindings.is_empty());
-            assert!(plan.target.spec.divert_gesture_buttons.is_empty());
+            assert!(requested(&plan, CaptureRole::Gesture).is_empty());
         }
     }
 
     #[test]
     fn dpi_gesture_requests_every_modeshift_cid_without_the_os_hook() {
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::DpiToggle, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::DpiToggle, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, false);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            false,
+        );
         assert!(
             plan.dispatch
                 .gesture_bindings
                 .contains_key(&ButtonId::DpiToggle)
         );
         assert_eq!(
-            plan.target.spec.divert_gesture_buttons,
+            requested(&plan, CaptureRole::Gesture),
             DPI_MODE_SHIFT_CIDS
                 .into_iter()
                 .map(|cid| (cid, ButtonId::DpiToggle))
@@ -1229,17 +1572,27 @@ mod tests {
     #[test]
     fn dpi_gesture_capture_follows_the_app_override() {
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::DpiToggle, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::DpiToggle, true);
+        });
         for action in [Action::Paste, Action::None] {
-            cfg.set_per_app_binding(
-                "2b042",
-                "com.example.Editor",
-                ButtonId::DpiToggle,
-                Some(action.clone()),
-            );
+            cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+                device.set_per_app_binding(
+                    &"com.example.Editor".into(),
+                    ButtonId::DpiToggle,
+                    Some(action.clone()),
+                );
+            });
             for app in [None, Some("com.example.Editor"), Some("com.example.Other")] {
                 let overridden = app == Some("com.example.Editor");
-                let plan = plan_for_device(&cfg, "2b042", route(), app, 0, false);
+                let plan = plan_for_device(
+                    &cfg,
+                    &ConfigKey::legacy_model("2b042"),
+                    route(),
+                    app,
+                    0,
+                    false,
+                );
                 assert_eq!(
                     plan.dispatch
                         .gesture_bindings
@@ -1247,9 +1600,7 @@ mod tests {
                     !overridden
                 );
                 assert_eq!(
-                    plan.target
-                        .spec
-                        .divert_gesture_buttons
+                    requested(&plan, CaptureRole::Gesture)
                         .iter()
                         .any(|&(_, button)| button == ButtonId::DpiToggle),
                     !overridden
@@ -1262,9 +1613,17 @@ mod tests {
                 }
             }
         }
-        cfg.set_per_app_binding("2b042", "com.example.Editor", ButtonId::DpiToggle, None);
-        let restored =
-            plan_for_device(&cfg, "2b042", route(), Some("com.example.Editor"), 0, false);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_per_app_binding(&"com.example.Editor".into(), ButtonId::DpiToggle, None);
+        });
+        let restored = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            Some("com.example.Editor"),
+            0,
+            false,
+        );
         assert!(
             restored
                 .dispatch
@@ -1272,7 +1631,7 @@ mod tests {
                 .contains_key(&ButtonId::DpiToggle)
         );
         assert_eq!(
-            restored.target.spec.divert_gesture_buttons.len(),
+            requested(&restored, CaptureRole::Gesture).len(),
             DPI_MODE_SHIFT_CIDS.len()
         );
     }
@@ -1281,16 +1640,22 @@ mod tests {
     fn mouse_capture_opt_out_keeps_side_gesture_buttons_native() {
         let mut cfg = Config::default();
         cfg.app_settings.capture_mouse_events = false;
-        cfg.set_gesture_mode("2b042", ButtonId::Forward, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::Forward, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(plan.dispatch.side_gesture_bindings.is_empty());
-        assert!(plan.target.spec.divert_gesture_buttons.is_empty());
+        assert!(requested(&plan, CaptureRole::Gesture).is_empty());
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(_, button)| button == ButtonId::Forward),
             "capture opt-out must leave Forward entirely native"
@@ -1301,33 +1666,41 @@ mod tests {
     fn mouse_capture_opt_out_keeps_single_os_hook_buttons_native() {
         let mut cfg = Config::default();
         cfg.app_settings.capture_mouse_events = false;
-        cfg.set_binding("2b042", ButtonId::Forward, Binding::Single(Action::Copy));
-        cfg.set_binding(
-            "2b042",
-            ButtonId::MiddleClick,
-            Binding::Single(Action::Paste),
-        );
-        cfg.set_gesture_mode("2b042", ButtonId::GestureButton, false);
-        cfg.set_binding(
-            "2b042",
-            ButtonId::GestureButton,
-            Binding::Single(Action::Undo),
-        );
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::Forward, Binding::Single(Action::Copy));
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::MiddleClick, Binding::Single(Action::Paste));
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::GestureButton, false);
+        });
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::GestureButton, Binding::Single(Action::Undo));
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            true,
+        );
         assert!(
-            !plan
-                .target
-                .spec
-                .divert_buttons
+            !requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(_, button)| button.is_os_hook_button()),
             "capture opt-out must leave all OS-hook buttons native"
         );
         assert!(
-            plan.target
-                .spec
-                .divert_buttons
+            requested(&plan, CaptureRole::Press)
                 .iter()
                 .any(|&(_, button)| button == ButtonId::GestureButton),
             "HID++-only controls must remain remappable without the OS hook"
@@ -1337,11 +1710,24 @@ mod tests {
     #[test]
     fn unavailable_mouse_hook_keeps_side_gesture_buttons_native() {
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("2b042", ButtonId::Forward, true);
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+            device.set_gesture_mode(ButtonId::Forward, true);
+        });
 
-        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, false);
-        assert!(plan.target.spec.divert_gesture_buttons.is_empty());
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        let plan = plan_for_device(
+            &cfg,
+            &ConfigKey::legacy_model("2b042"),
+            route(),
+            None,
+            0,
+            false,
+        );
+        assert!(requested(&plan, CaptureRole::Gesture).is_empty());
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert!(
                 plan.dispatch
                     .side_gesture_bindings

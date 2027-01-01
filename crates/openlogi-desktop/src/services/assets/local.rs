@@ -13,11 +13,11 @@
 //! per-user asset cache ([`materialize`]) for the image loader, which reads
 //! renders by path.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
-use atomic_write_file::AtomicWriteFile;
 use openlogi_assets::{DeviceEntry, FileEntry};
+use openlogi_core::fs::write_atomic;
 
 /// One locally shipped depot.
 pub(super) struct LocalDepot {
@@ -115,9 +115,7 @@ pub(super) fn materialize(root: &Path, depot: &LocalDepot) -> io::Result<()> {
         if current == Some(bytes.len() as u64) {
             continue;
         }
-        let mut file = AtomicWriteFile::open(&path)?;
-        file.write_all(bytes)?;
-        file.commit()?;
+        write_atomic(&path, bytes, None)?;
     }
     Ok(())
 }

@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+use hidpp::protocol::DeviceIndex;
 use hidpp::register::{
     current_profile::CurrentProfile,
     onboard_memory::{PAGE_SIZE, Page, PageImage, UnrestorablePage},
@@ -184,9 +185,13 @@ async fn a_restore_of_matching_pages_reads_and_writes_nothing() {
     let pages = vec![valid_page(0), directory(&[2]), valid_page(2)];
     let (chan, handle) = channel(Mouse::new(pages.clone())).await;
 
-    let restored = restore_on(&chan, 1, vec![(1, pages[1].clone()), (2, pages[2].clone())])
-        .await
-        .unwrap();
+    let restored = restore_on(
+        &chan,
+        DeviceIndex::new(1),
+        vec![(1, pages[1].clone()), (2, pages[2].clone())],
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         restored,
@@ -211,7 +216,7 @@ async fn a_restore_of_a_missing_page_fails_before_any_write() {
 
     let result = restore_on(
         &chan,
-        1,
+        DeviceIndex::new(1),
         vec![(2, valid_page(0x22)), (27, valid_page(0x27))],
     )
     .await;
@@ -280,7 +285,7 @@ async fn a_dpi_change_for_a_disabled_profile_writes_nothing() {
 
     let result = set_profile_dpi_on(
         &chan,
-        1,
+        DeviceIndex::new(1),
         ProfileDpiChange {
             profile: 2,
             mode: 0,
@@ -309,16 +314,20 @@ async fn register_writes_are_read_back() {
 
     let interval = ReportInterval::try_from(2).unwrap();
     assert_eq!(
-        set_report_interval_on(&chan, 1, interval).await.unwrap(),
+        set_report_interval_on(&chan, DeviceIndex::new(1), interval)
+            .await
+            .unwrap(),
         interval
     );
     let resolution = Resolution { x: 0x44, y: 0x45 };
     assert_eq!(
-        set_resolution_on(&chan, 1, resolution).await.unwrap(),
+        set_resolution_on(&chan, DeviceIndex::new(1), resolution)
+            .await
+            .unwrap(),
         resolution
     );
     assert_eq!(
-        set_current_profile_on(&chan, 1, CurrentProfile::Index(1))
+        set_current_profile_on(&chan, DeviceIndex::new(1), CurrentProfile::Index(1))
             .await
             .unwrap(),
         CurrentProfile::Index(1)
@@ -342,17 +351,22 @@ async fn a_write_the_mouse_ignores_is_not_applied() {
     mouse.ignore_writes = true;
     let (chan, _handle) = channel(mouse).await;
 
-    let interval = set_report_interval_on(&chan, 1, ReportInterval::try_from(1).unwrap()).await;
+    let interval = set_report_interval_on(
+        &chan,
+        DeviceIndex::new(1),
+        ReportInterval::try_from(1).unwrap(),
+    )
+    .await;
     assert!(
         matches!(interval, Err(G700Error::ReportIntervalNotApplied { actual, .. }) if actual.millis() == 4),
         "{interval:?}"
     );
-    let resolution = set_resolution_on(&chan, 1, Resolution { x: 1, y: 1 }).await;
+    let resolution = set_resolution_on(&chan, DeviceIndex::new(1), Resolution { x: 1, y: 1 }).await;
     assert!(
         matches!(resolution, Err(G700Error::ResolutionNotApplied { actual, .. }) if actual.x == 0x24),
         "{resolution:?}"
     );
-    let profile = set_current_profile_on(&chan, 1, CurrentProfile::Factory).await;
+    let profile = set_current_profile_on(&chan, DeviceIndex::new(1), CurrentProfile::Factory).await;
     assert!(
         matches!(
             profile,
@@ -369,7 +383,7 @@ async fn a_write_the_mouse_ignores_is_not_applied() {
 async fn a_profile_the_directory_does_not_list_is_not_selected() {
     let (chan, handle) = channel(Mouse::new(vec![valid_page(0), directory(&[2, 3])])).await;
 
-    let result = set_current_profile_on(&chan, 1, CurrentProfile::Index(2)).await;
+    let result = set_current_profile_on(&chan, DeviceIndex::new(1), CurrentProfile::Index(2)).await;
 
     assert!(
         matches!(
@@ -402,7 +416,7 @@ async fn a_dpi_change_needs_a_base_page_it_can_trust() {
         y: 0x22,
     };
 
-    let result = set_profile_dpi_on(&chan, 1, change(0)).await;
+    let result = set_profile_dpi_on(&chan, DeviceIndex::new(1), change(0)).await;
 
     assert!(
         matches!(result, Err(G700Error::UnstablePage { page: 2 })),

@@ -5,10 +5,10 @@ use openlogi_core::binding::{
 use crate::features::mouse::thumbwheel::ThumbwheelPreset;
 use crate::ui::action::localized_action_label;
 
-/// Typed dynamic keys are the part catalog parity cannot inspect: a typo in
-/// one of these methods compiles and renders the key at runtime. Resolve every
-/// typed key against the English catalog, which also proves this binary loaded
-/// the shared catalog at the expected relative path.
+/// Typed dynamic keys are the part catalog parity cannot inspect: a typo in one
+/// of these methods compiles and renders the key at runtime. Resolving them
+/// also proves this binary loaded the shared catalog at the expected relative
+/// path.
 #[test]
 fn typed_translation_keys_resolve() {
     let _locale = super::LOCALE_LOCK.lock();
@@ -18,7 +18,11 @@ fn typed_translation_keys_resolve() {
 
     for b in ButtonId::ALL
         .into_iter()
-        .chain(KNOWN_CONTROLS.iter().map(|control| ButtonId::Control(control.id)))
+        .chain(
+            KNOWN_CONTROLS
+                .iter()
+                .map(|control| ButtonId::Control(control.id)),
+        )
         // A control with no catalog row resolves to the one generic key.
         .chain([ButtonId::control(0xffff)])
     {
@@ -67,8 +71,8 @@ fn typed_translation_keys_resolve() {
 }
 
 /// Recorded chord actions carry a payload, so the typed-key sweep above cannot
-/// reach their keys. Render the real labels in a translated locale instead: a
-/// mistyped key or placeholder name would leave the key or a raw `%{…}` behind.
+/// reach their keys. A mistyped key or placeholder name would leave the key or
+/// a raw `%{…}` behind.
 #[test]
 fn chord_action_labels_resolve() {
     let _locale = super::LOCALE_LOCK.lock();
@@ -92,8 +96,6 @@ fn chord_action_labels_resolve() {
     assert_eq!(modifier, "按住 Ctrl+Shift");
 }
 
-/// Czech must resolve in the actual desktop backend, including the pairing
-/// entry point and the authentication instructions.
 #[test]
 fn czech_pairing_translations_resolve() {
     assert_eq!(

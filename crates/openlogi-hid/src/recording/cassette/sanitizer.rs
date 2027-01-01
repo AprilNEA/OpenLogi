@@ -59,12 +59,9 @@ impl ProtocolSanitizer {
     }
 }
 
-/// The rejection an unassociated observation earns, or `None` when it is
-/// evidence about no HID++ exchange at all and the cassette may ignore it.
-///
-/// `requests` are every request the channel recorded. An unmatched incoming
-/// report is rejected only when one of them could have taken it as its
-/// answer.
+/// `None` when the observation is evidence about no HID++ exchange at all and
+/// the cassette may ignore it. An unmatched incoming report is rejected only
+/// when one of `requests` could have taken it as its answer.
 pub(super) fn unassociated_rejection(
     observation: &ChannelObservation,
     requests: &[RecordedRequestReports<'_>],
@@ -140,10 +137,7 @@ fn map_protocol_error(error: &ProtocolIdentityError) -> CassetteRejectionReason 
         ProtocolIdentityError::AmbiguousFeatureMapping => {
             CassetteRejectionReason::AmbiguousFeatureMapping
         }
-        ProtocolIdentityError::MalformedIdentity
-        | ProtocolIdentityError::NonSyntheticIdentity { .. } => {
-            CassetteRejectionReason::MalformedIdentity
-        }
+        ProtocolIdentityError::MalformedIdentity => CassetteRejectionReason::MalformedIdentity,
         ProtocolIdentityError::PairingTraffic => CassetteRejectionReason::PairingTraffic,
     }
 }

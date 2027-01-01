@@ -29,14 +29,14 @@ use openlogi_core::hid::{
     ProfileIndex,
 };
 
-use crate::state::{AppState, DeviceKey, FlashProfilesLoad};
+use crate::state::{AppState, ConfigKey, FlashProfilesLoad};
 use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
 /// What the card needs about the selected mouse.
 pub(super) struct FlashProfilesFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: FlashProfilesLoad,
     /// Whether an edit can be sent now: the mouse is online and no other
     /// edit is in flight.

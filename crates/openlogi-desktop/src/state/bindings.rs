@@ -1,10 +1,9 @@
-//! Mouse, gesture, and keyboard binding commits.
-
 use std::collections::{BTreeMap, BTreeSet};
 
+use openlogi_core::app::{AppContext, AppId, AppProfileKey};
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
-    WheelHoldBinding,
+    Action, Binding, ButtonId, DragHoldBinding, GamingLayout, GestureDirection, HeldDrag,
+    KeypadPage, LongPressBinding, WheelHoldBinding,
 };
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
@@ -16,42 +15,39 @@ use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
 use crate::state::devices::DeviceRecord;
 
 use super::events::StateEvents;
-use super::{AppState, DeviceKey, StateEvent};
+use super::{AppState, ConfigKey, StateEvent};
 
-/// The per-app profile or G-Shift layer being edited, tied to the device it
-/// was opened for so it never carries over to another mouse.
+/// Tied to the device it was opened for so it never carries over to another
+/// mouse.
 struct EditingScope {
-    persistent_key: String,
+    persistent_key: ConfigKey,
     layer: Layer,
 }
 
 #[derive(PartialEq, Eq)]
 enum Layer {
-    App(String),
+    App(AppProfileKey),
     GShift,
 }
 
-/// Binding-editor state projected from the persisted configuration.
 pub(super) struct BindingState {
     editing_scope: Option<EditingScope>,
-    /// The hotspot the user most recently armed by clicking.
     active_button: Option<ButtonId>,
-    /// Effective bindings for the selected device and open profile.
     button_bindings: BTreeMap<ButtonId, Action>,
-    /// Device-global per-direction gesture bindings.
     gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// Buttons whose hold turns the main wheel into a virtual thumb wheel.
-    /// Device-global like the gesture maps: a per-app entry holds one
-    /// `Action`, so wheel-hold lives only in the global profile.
+    /// Device-global like the gesture maps: a per-app entry holds one `Action`, so
+    /// wheel-hold lives only in the global profile.
     wheel_hold_buttons: BTreeSet<ButtonId>,
-    /// Global keyboard F-key bindings (Esc + F1-F19).
+    /// Device-global for the same reason as `wheel_hold_buttons`.
+    drag_hold_buttons: BTreeMap<ButtonId, HeldDrag>,
+    /// Esc + F1-F19.
     keyboard_bindings: BTreeMap<KeyTrigger, Action>,
 }
 
 impl BindingState {
     pub(super) fn new(
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) -> Self {
         let mut state = Self {
@@ -60,74 +56,83 @@ impl BindingState {
             button_bindings: BTreeMap::new(),
             gesture_bindings: BTreeMap::new(),
             wheel_hold_buttons: BTreeSet::new(),
+            drag_hold_buttons: BTreeMap::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
         };
         state.refresh_device(config, persistent_key, layout);
         state
     }
 
-    fn layer(&self, persistent_key: Option<&str>) -> Option<&Layer> {
+    fn layer(&self, persistent_key: Option<&ConfigKey>) -> Option<&Layer> {
         let key = persistent_key?;
         self.editing_scope
             .as_ref()
-            .filter(|scope| scope.persistent_key == key)
+            .filter(|scope| &scope.persistent_key == key)
             .map(|scope| &scope.layer)
     }
 
-    fn editing_app<'a>(&'a self, persistent_key: Option<&str>) -> Option<&'a str> {
+    fn editing_app<'a>(&'a self, persistent_key: Option<&ConfigKey>) -> Option<&'a AppProfileKey> {
         match self.layer(persistent_key)? {
             Layer::App(app) => Some(app),
             Layer::GShift => None,
         }
     }
 
-    fn editing_gshift(&self, persistent_key: Option<&str>) -> bool {
+    fn editing_gshift(&self, persistent_key: Option<&ConfigKey>) -> bool {
         self.layer(persistent_key) == Some(&Layer::GShift)
     }
 
     fn set_layer(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
         layer: Option<Layer>,
     ) {
-        self.editing_scope =
-            layer
-                .zip(persistent_key.map(str::to_string))
-                .map(|(layer, persistent_key)| EditingScope {
-                    persistent_key,
-                    layer,
-                });
+        self.editing_scope = layer
+            .zip(persistent_key.cloned())
+            .map(|(layer, persistent_key)| EditingScope {
+                persistent_key,
+                layer,
+            });
         self.refresh_device(config, persistent_key, layout);
     }
 
-    /// Rebuild the projections for the device `persistent_key`, whose
-    /// G-series `layout` names the stock functions of its unset G buttons.
+    /// `layout` names the stock functions of the unset G buttons.
     fn refresh_device(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) {
         let mut button_bindings = bindings_for(
             config,
             persistent_key,
-            self.editing_app(persistent_key),
+            self.editing_app(persistent_key).map(AppContext::Profile),
             layout,
         );
         if self.editing_gshift(persistent_key)
-            && let Some(layer) = persistent_key.and_then(|key| config.gshift_overrides(key))
+            && let Some(layer) =
+                persistent_key.and_then(|key| config.device(key).gshift_overrides())
         {
             button_bindings.extend(layer.clone());
         }
-        let gesture_bindings = gesture_maps_for(config, persistent_key);
         self.button_bindings = button_bindings;
-        self.gesture_bindings = gesture_bindings;
+        self.gesture_bindings = persistent_key.map_or_else(BTreeMap::new, |key| {
+            let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
+            maps.extend(oshook_gestures_for(config, Some(key), None));
+            maps
+        });
         self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
             ButtonId::ALL
                 .into_iter()
-                .filter(|button| config.is_wheel_hold(key, *button))
+                .filter(|button| config.device(key).is_wheel_hold(*button))
+                .collect()
+        });
+        self.drag_hold_buttons = persistent_key.map_or_else(BTreeMap::new, |key| {
+            ButtonId::ALL
+                .into_iter()
+                .filter_map(|button| Some((button, config.device(key).drag_hold(button)?)))
                 .collect()
         });
     }
@@ -135,7 +140,7 @@ impl BindingState {
     fn restore(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) {
         self.refresh_device(config, persistent_key, layout);
@@ -143,25 +148,11 @@ impl BindingState {
     }
 }
 
-fn gesture_maps_for(
-    config: &Config,
-    persistent_key: Option<&str>,
-) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-    let Some(key) = persistent_key else {
-        return BTreeMap::new();
-    };
-    let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
-    maps.extend(oshook_gestures_for(config, Some(key), None));
-    maps
-}
-
-/// Write both halves of a thumb-wheel preset into `app`'s profile, or the
-/// device's global bindings when `app` is `None`.
 pub(super) fn apply_thumbwheel_pair(
     button_bindings: &mut BTreeMap<ButtonId, Action>,
     config: &mut openlogi_core::config::Config,
-    persistent_key: Option<&str>,
-    app: Option<&str>,
+    persistent_key: Option<&ConfigKey>,
+    app: Option<&AppProfileKey>,
     pair: ThumbwheelPair,
 ) -> bool {
     button_bindings.insert(ButtonId::ThumbwheelScrollDown, pair.backward.clone());
@@ -175,8 +166,12 @@ pub(super) fn apply_thumbwheel_pair(
         (ButtonId::ThumbwheelScrollUp, pair.forward),
     ] {
         match app {
-            Some(app) => config.set_per_app_binding(key, app, button, Some(action)),
-            None => config.set_binding(key, button, Binding::Single(action)),
+            Some(app) => config.edit_device(key, |device| {
+                device.set_per_app_binding(app, button, Some(action));
+            }),
+            None => config.edit_device(key, |device| {
+                device.bindings.insert(button, Binding::Single(action));
+            }),
         }
     }
     true
@@ -195,25 +190,21 @@ impl AppState {
     /// The application whose profile the binding panels are editing, or `None`
     /// for the device's global profile.
     #[must_use]
-    pub fn editing_app(&self) -> Option<&str> {
+    pub fn editing_app(&self) -> Option<&AppProfileKey> {
         self.bindings.editing_app(
             self.current_record()
                 .and_then(DeviceRecord::persistent_config_key),
         )
     }
 
-    /// Edit `app`'s profile for the active device, or its global profile with
-    /// `None`. Re-derives the editor projections without persisting this
-    /// window-local choice.
-    pub fn set_editing_app(&mut self, app: Option<String>) -> StateEvents {
+    /// This window-local choice is not persisted.
+    pub fn set_editing_app(&mut self, app: Option<AppProfileKey>) -> StateEvents {
         self.set_editing_layer(app.map(Layer::App))
     }
 
-    /// Open, in the button and the Actions Ring editors, the profile the
-    /// active device runs the foreground application `app` under — matched as
-    /// the agent matches it, so an `exe:` or alias profile that already covers
-    /// `app` opens rather than a new draft keyed by `app` itself.
-    pub fn open_app_profile(&mut self, app: &str) -> StateEvents {
+    /// Matched as the agent matches it, so an `exe:` or alias profile that already
+    /// covers `app` opens rather than a new draft keyed by `app` itself.
+    pub fn open_app_profile(&mut self, app: &AppId) -> StateEvents {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -223,14 +214,15 @@ impl AppState {
         let buttons = self
             .config
             .app_profile_for(key, app)
-            .unwrap_or(app)
-            .to_owned();
+            .cloned()
+            .unwrap_or_else(|| app.into());
         let ring = self
             .config
-            .action_ring(key)
+            .device(key)
+            .action_ring
             .profile_for(&self.config.apps, app)
-            .unwrap_or(app)
-            .to_owned();
+            .cloned()
+            .unwrap_or_else(|| app.into());
         self.set_editing_app(Some(buttons))
             .and(self.set_editing_action_ring_app(Some(ring)))
     }
@@ -256,10 +248,10 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
         self.bindings
-            .set_layer(&self.config, key.as_deref(), layout, layer);
+            .set_layer(&self.config, key.as_ref(), layout, layer);
         self.for_current_device(StateEvent::BindingsChanged)
     }
 
@@ -281,12 +273,18 @@ impl AppState {
         &self.bindings.gesture_bindings
     }
 
-    /// The selected device's buttons that hold the wheel to scroll sideways.
-    /// Device-level like [`Self::gesture_bindings`], so it does not vary with
-    /// the profile this window has open.
+    /// Device-level like [`Self::gesture_bindings`], so it does not vary with the
+    /// profile this window has open.
     #[must_use]
     pub fn wheel_hold_buttons(&self) -> &BTreeSet<ButtonId> {
         &self.bindings.wheel_hold_buttons
+    }
+
+    /// The selected device's buttons whose hold and drag plays a trackpad
+    /// swipe, and which swipe. Device-level like [`Self::wheel_hold_buttons`].
+    #[must_use]
+    pub fn drag_hold_buttons(&self) -> &BTreeMap<ButtonId, HeldDrag> {
+        &self.bindings.drag_hold_buttons
     }
 
     /// Global keyboard F-key bindings.
@@ -301,52 +299,55 @@ impl AppState {
     pub fn current_keypad_pages(&self) -> KeypadPage {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or(KeypadPage::FIRST, |key| self.config.keypad_pages(key))
+            .map_or(KeypadPage::FIRST, |key| {
+                self.config.device(key).keypad_pages
+            })
     }
 
-    /// What each of the selected keypad's grid keys shows in the open
-    /// profile ([`Binding::key_action`]) — the face the agent paints on its
-    /// LCD. A key that does nothing is absent.
+    /// The face the agent paints on the keypad's LCD.
     ///
-    /// Unlike [`Self::button_bindings`], a long press with only its long arm
-    /// set shows that arm.
+    /// Unlike [`Self::button_bindings`], a long press with only its long arm set
+    /// shows that arm.
     #[must_use]
     pub fn keypad_key_actions(&self) -> BTreeMap<ButtonId, Action> {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key);
-        button_bindings_for(&self.config, key, self.editing_app(), None)
-            .into_iter()
-            .filter(|(button, _)| button.grid_slot().is_some())
-            .filter_map(|(button, binding)| Some((button, binding.key_action()?)))
-            .collect()
+        button_bindings_for(
+            &self.config,
+            key,
+            self.editing_app().map(AppContext::Profile),
+            None,
+        )
+        .into_iter()
+        .filter(|(button, _)| button.grid_slot().is_some())
+        .filter_map(|(button, binding)| Some((button, binding.key_action()?)))
+        .collect()
     }
 
-    /// Whether the selected keypad binds any key on `page` in any profile —
-    /// what removing that page would drop.
+    /// In any profile: what removing that page would drop.
     #[must_use]
     pub fn current_keypad_page_binds(&self, page: KeypadPage) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| self.config.keypad_page_binds(key, page))
+            .is_some_and(|key| self.config.device(key).keypad_page_binds(page))
     }
 
-    /// Give the selected keypad pages `1..=last`, persist it, and have the
-    /// agent reload. Shrinking drops the removed pages' grid bindings (see
-    /// [`Config::set_keypad_pages`]); the binding projection is refreshed so
-    /// the editor and the paging buttons' seeded actions follow at once.
+    /// Shrinking drops the removed pages' grid bindings (see
+    /// [`Config::set_keypad_pages`]); the binding projection is refreshed so the
+    /// editor and the paging buttons' seeded actions follow at once.
     pub fn commit_keypad_pages(&mut self, last: KeypadPage) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — keypad pages not stored");
             return StateEvents::default();
         };
         self.config
-            .edit(|config| config.set_keypad_pages(&key, last));
+            .edit(|config| config.edit_device(&key, |device| device.set_keypad_pages(last)));
         self.refresh_binding_projections();
         self.persist_and_reload("keypad pages");
         events
@@ -356,23 +357,23 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
         self.bindings
-            .refresh_device(&self.config, key.as_deref(), layout);
+            .refresh_device(&self.config, key.as_ref(), layout);
     }
 
     pub(super) fn restore_binding_projections(&mut self) {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
-        self.bindings.restore(&self.config, key.as_deref(), layout);
+        self.bindings.restore(&self.config, key.as_ref(), layout);
     }
 
-    /// Update a single binding in memory, on disk, and in the shared hook
-    /// map for the currently selected device — in whichever profile
+    /// Update a single binding in memory, on disk, and (via reload) in the
+    /// agent for the currently selected device — in whichever profile
     /// [`AppState::editing_app`] has open.
     ///
     /// In the global profile a long-press button keeps its long action and a
@@ -388,7 +389,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!(
                 ?button,
@@ -396,27 +397,36 @@ impl AppState {
             );
             return events;
         };
-        let app = self.editing_app().map(str::to_string);
+        let app = self.editing_app().cloned();
         let gshift = self.binding_layer() == BindingLayer::GShift;
         self.config.edit(|config| {
             // A per-app entry is `Action`-valued, so an override always
             // replaces the whole button — which is exactly what picking one
             // action means, and why gesture mode is not offered in this scope.
             if let Some(app) = app {
-                config.set_per_app_binding(&key, &app, button, Some(action));
+                config.edit_device(&key, |device| {
+                    device.set_per_app_binding(&app, button, Some(action));
+                });
             } else if gshift {
-                config.set_gshift_binding(&key, button, Some(action));
+                config.edit_device(&key, |device| {
+                    device.set_gshift_binding(button, Some(action));
+                });
             } else {
-                let binding = match config.stored_bindings(&key).get(&button) {
+                let binding = match config.device(&key).bindings.get(&button) {
                     Some(Binding::LongPress(binding)) => {
                         Binding::LongPress(LongPressBinding::new(action, binding.long().clone()))
                     }
                     Some(Binding::WheelHold(_)) => {
                         Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action))
                     }
+                    Some(Binding::DragHold(binding)) => {
+                        Binding::DragHold(DragHoldBinding::new(action, binding.drag()))
+                    }
                     _ => Binding::Single(action),
                 };
-                config.set_binding(&key, button, binding);
+                config.edit_device(&key, |device| {
+                    device.bindings.insert(button, binding);
+                });
             }
         });
         // The agent owns the hook; have it rebuild its live map from config.
@@ -424,10 +434,9 @@ impl AppState {
         events
     }
 
-    /// Remove the whole assignment in the open scope. The default scope
-    /// returns to the device's native/default behavior; an app scope inherits
-    /// the device default again. Unlike `Action::None`, this does not suppress
-    /// a keyboard control.
+    /// The default scope returns to the device's native/default behavior; an app
+    /// scope inherits the device default again. Unlike `Action::None`, this does
+    /// not suppress a keyboard control.
     pub fn clear_binding(&mut self, button: ButtonId) -> StateEvents {
         if self.editing_app().is_some() {
             return self.clear_app_binding(button);
@@ -437,7 +446,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -451,9 +460,7 @@ impl AppState {
         events
     }
 
-    /// Drop `button`'s override in the open per-app profile, so it inherits the
-    /// device's global binding again. A no-op in the global profile, which has
-    /// nothing to inherit from.
+    /// A no-op in the global profile, which has nothing to inherit from.
     pub fn clear_app_binding(&mut self, button: ButtonId) -> StateEvents {
         self.clear_app_bindings([button])
     }
@@ -468,19 +475,22 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
-        let app = self.editing_app().map(str::to_string);
+        let app = self.editing_app().cloned();
         if app.is_none() && self.binding_layer() == BindingLayer::Normal {
             return events;
         }
         self.config.edit(|config| {
             for button in buttons {
                 match &app {
-                    Some(app) => config.set_per_app_binding(&key, app, button, None),
-                    None => config.set_gshift_binding(&key, button, None),
+                    Some(app) => config
+                        .edit_device(&key, |device| device.set_per_app_binding(app, button, None)),
+                    None => {
+                        config.edit_device(&key, |device| device.set_gshift_binding(button, None));
+                    }
                 }
             }
         });
@@ -489,15 +499,15 @@ impl AppState {
         events
     }
 
-    /// Restore live default inheritance without leaving the application's editor.
-    pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
-        self.clear_app_profile(key.as_str(), app);
+    /// Restores live default inheritance without leaving the application's editor.
+    pub fn reset_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
+        self.clear_app_profile(key, app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    /// Delete both per-app configuration sections in one save/reload. A failed
-    /// save restores both sections and leaves both editor selections intact.
-    pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    /// Both sections go in one save/reload: a failed save restores both and leaves
+    /// both editor selections intact.
+    pub fn remove_all_app_profiles(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
         let changed = self.config.edit(|config| {
             let Some(device) = config.devices.get_mut(key.as_str()) else {
                 return false;
@@ -517,12 +527,12 @@ impl AppState {
         events
     }
 
-    /// Remove the named profile, not whichever profile is selected when a
-    /// confirmation completes. Only leave its editor after a successful save.
-    pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
-        if self.clear_app_profile(key.as_str(), app)
+    /// Takes the named profile, not whichever profile is selected when a
+    /// confirmation completes.
+    pub fn remove_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
+        if self.clear_app_profile(key, app)
             && self.bindings.editing_scope.as_ref().is_some_and(|scope| {
-                scope.persistent_key == key.as_str() && scope.layer == Layer::App(app.into())
+                &scope.persistent_key == key && scope.layer == Layer::App(app.clone())
             })
         {
             self.bindings.editing_scope = None;
@@ -531,35 +541,34 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_app_profile(&mut self, key: &str, app: &str) -> bool {
-        if !self
-            .config
-            .app_profiles(key)
-            .any(|candidate| candidate == app)
-        {
+    fn clear_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
+        if !self.config.device(key).per_app_bindings.contains_key(app) {
             // An application selected but never edited is window-local only.
             return true;
         }
-        self.config
-            .edit(|config| config.remove_app_profile(key, app));
+        self.config.edit(|config| {
+            config.edit_device(key, |device| {
+                device.per_app_bindings.remove(app);
+            });
+        });
         let saved = self.persist_and_reload("per-app profile");
         self.refresh_binding_projections();
         saved
     }
 
-    /// The open per-app profile's overrides, so the panel can tell an override
-    /// apart from a binding inherited from the global profile. `None` in the
-    /// global profile, where there is nothing to distinguish.
+    /// Lets the panel tell an override apart from a binding inherited from the
+    /// global profile. `None` in the global profile, where there is nothing to
+    /// distinguish.
     #[must_use]
     pub fn editing_app_overrides(&self) -> Option<&BTreeMap<ButtonId, Action>> {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         if self.binding_layer() == BindingLayer::GShift {
-            return self.config.gshift_overrides(key);
+            return self.config.device(key).gshift_overrides();
         }
         self.editing_app()
-            .and_then(|app| self.config.per_app_overrides(key, app))
+            .and_then(|app| self.config.device(key).per_app_overrides(app))
     }
 
     /// Apply one paired thumb-wheel preset atomically. Both directional
@@ -570,14 +579,14 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
-        let app = self.editing_app().map(str::to_string);
+            .cloned();
+        let app = self.editing_app().cloned();
         let changed = self.config.edit(|config| {
             apply_thumbwheel_pair(
                 &mut self.bindings.button_bindings,
                 config,
-                key.as_deref(),
-                app.as_deref(),
+                key.as_ref(),
+                app.as_ref(),
                 pair,
             )
         });
@@ -588,13 +597,10 @@ impl AppState {
         self.persist_and_reload("thumb-wheel binding");
         events
     }
-    /// Records (or, with `action = None`, clears) the F-key `trigger` binding
-    /// in the global `[keyboard]` map. Mirrors [`Self::commit_binding`] minus
-    /// the device key — keyboard bindings are device-agnostic, so the write
-    /// happens with or without a selected device; only the event it reports is
-    /// addressed to the selected device, as every binding change's is. The
-    /// agent's `rebuild()` republishes its shared keyboard map on
-    /// `reload_config`, so this lands live.
+    /// Keyboard bindings are device-agnostic, so the write happens with or without
+    /// a selected device; only the event it reports is addressed to the selected
+    /// device, as every binding change's is. The agent republishes its shared
+    /// keyboard map on `reload_config`, so this lands live.
     pub fn commit_keyboard_binding(
         &mut self,
         trigger: KeyTrigger,
@@ -614,50 +620,6 @@ impl AppState {
             .edit(|config| config.set_keyboard_binding(trigger, action));
         self.persist_and_reload("keyboard binding");
         self.for_current_device(StateEvent::BindingsChanged)
-    }
-    /// Per-direction maps for every gesture-mode button of the current device,
-    /// keyed by button — what the runtime dispatches for it. HID++ sources come
-    /// fully seeded (matching the gesture watcher's projection); OS-hook
-    /// buttons show their raw stored map (matching the OS hook's dispatch).
-    /// Empty when no device is selected.
-    ///
-    /// Device-level: direction maps live only in the global profile, so this
-    /// does not vary with the profile this window has open.
-    #[must_use]
-    pub(crate) fn device_gesture_maps(
-        &self,
-    ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-        else {
-            return BTreeMap::new();
-        };
-        gesture_maps_for(&self.config, Some(key))
-    }
-
-    /// How many gesture directions the active device has bound, across every
-    /// gesture-mode button. Device-level like [`Self::device_gesture_maps`].
-    #[must_use]
-    pub fn device_gesture_binding_count(&self) -> usize {
-        self.device_gesture_maps().values().map(BTreeMap::len).sum()
-    }
-
-    /// The gesture menus the panel offers: [`Self::device_gesture_maps`], or
-    /// nothing while a per-app profile is open.
-    ///
-    /// A per-app entry holds one `Action` and has no per-direction shape, so
-    /// there is nothing to edit in that scope: every button falls through to
-    /// the single-action picker, and overriding one is what stops it gesturing
-    /// in that app. Offering the gesture menu instead would edit the global
-    /// profile from a screen labelled with an application.
-    #[must_use]
-    #[cfg(test)]
-    pub fn current_gesture_maps(&self) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-        if self.editing_app().is_some() {
-            return BTreeMap::new();
-        }
-        self.device_gesture_maps()
     }
 
     /// Turn gesture mode on or off for one button of the current device —
@@ -682,7 +644,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -695,11 +657,12 @@ impl AppState {
             debug!(?button, "gesture mode is not editable in a per-app profile");
             return events;
         }
-        if self.config.is_gesture_mode(&key, button) == enabled {
+        if self.config.device(&key).is_gesture_mode(button) == enabled {
             return events;
         }
-        self.config
-            .edit(|config| config.set_gesture_mode(&key, button, enabled));
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| device.set_gesture_mode(button, enabled));
+        });
         // The mode change shuffles bindings between the single + gesture maps.
         self.refresh_binding_projections();
         self.persist_and_reload("gesture-mode change");
@@ -730,25 +693,70 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
-        // Same backstop as `commit_gesture_mode`: a per-app entry holds one
-        // `Action`, so writing here would change every app instead of the one
-        // on screen.
+        // Same backstop as `commit_gesture_mode`.
         if self.editing_app().is_some() {
             debug!(?button, "wheel-hold is not editable in a per-app profile");
             return events;
         }
-        if self.config.is_wheel_hold(&key, button) == enabled {
+        if self.config.device(&key).is_wheel_hold(button) == enabled {
             return events;
         }
-        self.config
-            .edit(|config| config.set_wheel_hold(&key, button, enabled));
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| device.set_wheel_hold(button, enabled));
+        });
         // Leaving gesture mode moves the button between the projected maps.
         self.refresh_binding_projections();
         self.persist_and_reload("wheel-hold change");
+        events
+    }
+
+    /// Set the trackpad swipe one button of the current device plays when held
+    /// and dragged, or turn it off with `None`. A press without dragging still
+    /// runs its action. Persists, tells the agent to rebuild, and refreshes
+    /// the projections the UI reads.
+    pub fn commit_drag_hold(&mut self, button: ButtonId, drag: Option<HeldDrag>) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        if !button.supports_drag_hold() {
+            debug!(?button, "drag-hold is not supported for this control");
+            return events;
+        }
+        // Turning it off stays possible without the capability, so a binding
+        // carried over from another device can always be removed. Unknown
+        // capabilities count as unsupported.
+        if drag.is_some()
+            && !self
+                .current_record()
+                .and_then(|record| record.capabilities)
+                .is_some_and(|caps| caps.drag_hold)
+        {
+            debug!("drag-hold requires measured raw-XY support");
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .cloned()
+        else {
+            return events;
+        };
+        // Same backstop as `commit_wheel_hold`: a per-app entry holds one
+        // `Action`, so writing here would change every app.
+        if self.editing_app().is_some() {
+            debug!(?button, "drag-hold is not editable in a per-app profile");
+            return events;
+        }
+        if self.config.device(&key).drag_hold(button) == drag {
+            return events;
+        }
+        self.config
+            .edit(|config| config.edit_device(&key, |device| device.set_drag_hold(button, drag)));
+        // Leaving gesture mode moves the button between the projected maps.
+        self.refresh_binding_projections();
+        self.persist_and_reload("drag-hold change");
         events
     }
 
@@ -764,7 +772,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!(
                 ?button,
@@ -773,15 +781,13 @@ impl AppState {
             );
             return events;
         };
-        let is_gesture_mode = self.config.is_gesture_mode(&key, button);
-        let is_stored_os_hook_gesture = button.is_os_hook_button() && is_gesture_mode;
-        if !button.supports_gesture_mode() && !is_stored_os_hook_gesture {
+        let is_gesture_mode = self.config.device(&key).is_gesture_mode(button);
+        if !button.supports_gesture_mode() {
             debug!(?button, "gestures are not supported for this control");
             return events;
         }
-        // Same backstop as `commit_gesture_mode`: direction maps live only in
-        // the global profile, so an edit arriving while a per-app one is open
-        // would change every app instead of the one on screen.
+        // Same backstop as `commit_gesture_mode`: direction maps live only in the
+        // global profile.
         if self.editing_app().is_some() {
             debug!(
                 ?button,
@@ -806,8 +812,11 @@ impl AppState {
             .entry(button)
             .or_default()
             .insert(direction, action.clone());
-        self.config
-            .edit(|config| config.set_gesture_direction(&key, button, direction, action));
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| {
+                device.set_gesture_direction(button, direction, action);
+            });
+        });
         // The agent owns the gesture watcher; have it rebuild from config.
         self.persist_and_reload("gesture binding");
         events

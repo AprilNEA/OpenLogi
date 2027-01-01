@@ -1,0 +1,21 @@
+# Owner: openlogi_agent_core::hardware::SensorDpis::write — the one DPI write of
+# the agent. It records the DPI the mouse took for the connection it was
+# written on.
+id: agent-sensor-dpi-owner
+language: rust
+severity: error
+message: Write a DPI through SensorDpis::write so the DPI the sensor counts at stays known.
+note: |
+  Precision mode and a held DPI shift wrote the mouse without recording the new
+  DPI, so a drag hold scaled its start distance by the DPI from before.
+files:
+  - crates/openlogi-agent-core/**/*.rs
+  - crates/openlogi-agent/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/hardware/sensor_dpi.rs
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: '(^|::)set_dpi(_target)?_on$'

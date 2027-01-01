@@ -1,20 +1,20 @@
-//! Implements the `Root` feature (ID `0x0000`) that every device supports by
-//! default.
+//! Implements the `Root` feature (ID `0x0000`) that every device supports.
 
 use std::sync::Arc;
 
 use super::{CreatableFeature, Feature, FeatureEndpoint, FeatureType};
-use crate::{channel::HidppChannel, protocol::v20::Hidpp20Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
+};
 
-/// Implements the `Root` / `0x0000` feature that every HID++2.0 device
-/// supports by default.
-///
-/// This implementation is added automatically to any [`crate::device::Device`]
-/// created using [`crate::device::Device::new`].
+/// Implements the `Root` / `0x0000` feature.
 #[derive(Clone)]
 pub struct RootFeature {
-    /// The endpoint this feature talks to. The root feature always lives at
-    /// feature index 0.
+    /// The root feature always lives at feature index 0.
     endpoint: FeatureEndpoint,
 }
 
@@ -22,9 +22,9 @@ impl CreatableFeature for RootFeature {
     const ID: u16 = 0x0000;
     const STARTING_VERSION: u8 = 0;
 
-    fn new(chan: Arc<HidppChannel>, device_index: u8, _: u8) -> Self {
+    fn new(chan: Arc<HidppChannel>, device_index: DeviceIndex, _: FeatureIndex) -> Self {
         Self {
-            endpoint: FeatureEndpoint::new(chan, device_index, 0),
+            endpoint: FeatureEndpoint::new(chan, device_index, FeatureIndex::ROOT),
         }
     }
 }
@@ -32,20 +32,14 @@ impl CreatableFeature for RootFeature {
 impl Feature for RootFeature {}
 
 impl RootFeature {
-    /// Retrieves information about a specific feature ID, including its index
-    /// in the feature table, its type and its version.
-    ///
-    /// If the feature is not supported by the device, [`None`] is returned.
-    ///
-    /// If the device only supports the root feature version 1, the
-    /// [`FeatureInformation::version`] field will be `0` for all features.
+    /// `None` when the device does not have the feature.
     pub async fn get_feature(&self, id: u16) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         self.get_feature_with(id, crate::protocol::WriteCompletion::Bounded)
             .await
     }
 
-    /// Feature lookup that drains the native request before its response
-    /// deadline. The caller must keep this owned transaction alive.
+    /// Drains the native request before its response deadline. The caller must
+    /// keep this owned transaction alive.
     pub async fn get_feature_write_through(
         &self,
         id: u16,
@@ -61,26 +55,24 @@ impl RootFeature {
     ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         let [id_hi, id_lo] = id.to_be_bytes();
         let args = [id_hi, id_lo, 0];
-        let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(0, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(0, args).await
-            }
-        }?;
+        let response = self
+            .endpoint
+            .call_with_completion(0, args, completion)
+            .await?;
         let payload = response.extend_payload();
-        if payload[0] == 0 {
+        let index = FeatureIndex::new(payload[0]);
+        if index == FeatureIndex::ROOT {
             return Ok(None);
         }
 
         Ok(Some(FeatureInformation {
-            index: payload[0],
+            index,
             typ: FeatureType::from_bits_retain(payload[1]),
             version: payload[2],
         }))
     }
 
-    /// Pings the device with an arbitrary data byte. The device will respond
-    /// with the same data if communication succeeds.
+    /// The device responds with `data` if communication succeeds.
     ///
     /// The underlying function, as described in the protocol specification,
     /// will also look up the protocol version supported by the device.\
@@ -97,27 +89,23 @@ impl RootFeature {
     }
 }
 
-/// Represents information about a specific feature as returned by the
-/// [`RootFeature::get_feature`] function.
+/// Represents information about a specific feature.
 #[derive(Clone, Copy, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct FeatureInformation {
-    /// The index of the feature in the version table.
-    /// This is used for invocations of functions of that feature.
-    pub index: u8,
+    /// The index used for invocations of functions of the feature.
+    pub index: FeatureIndex,
 
     /// The type of the feature.
     pub typ: FeatureType,
 
-    /// The latest supported version of the feature.
-    ///
     /// Multi-version features are always backwards compatible as long as the
     /// feature ID does not change, meaning functions implemented for an older
     /// version of the same feature will behave as expected for every later
     /// version.
     ///
-    /// This field was added in feature version 1 and will be `0` for all older
-    /// versions.
+    /// Version 1 of the root feature added this field. A device with version 0
+    /// answers `0` for every feature.
     pub version: u8,
 }

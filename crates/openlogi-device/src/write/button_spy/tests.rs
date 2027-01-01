@@ -19,24 +19,18 @@ const HOST_MODE: u8 = 2;
 /// six silent slots.
 const MAPPING: [u8; 11] = [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0];
 
-/// A scripted G-series mouse with `0x8110` at [`SPY`].
 #[derive(Default)]
 struct Mouse {
-    /// The `0x8100` mode it is in; `None` without `0x8100`.
+    /// `None` without `0x8100`.
     mode: Option<Arc<AtomicU8>>,
-    /// The error code it answers a `getMode` with.
     mode_error: Option<u8>,
-    /// The error code it answers a switch to host mode with, after it
-    /// switched: a reply lost on the way back.
+    /// Sent after the mouse switched: a reply lost on the way back.
     host_error: Option<u8>,
-    /// The error code it answers a spy start with.
     start_error: Option<u8>,
-    /// The error code it answers a spy stop with.
     stop_error: Option<u8>,
 }
 
 impl Mouse {
-    /// A mouse with `0x8100` in `mode`, and the handle that reads it.
     fn in_mode(mode: u8) -> (Self, Arc<AtomicU8>) {
         let mode = Arc::new(AtomicU8::new(mode));
         let mouse = Self {
@@ -94,7 +88,6 @@ impl Mouse {
     }
 }
 
-/// A spy report holding the slots in `mask`.
 fn spy_report(mask: u16) -> Vec<u8> {
     let mut report = vec![0; 20];
     report[..4].copy_from_slice(&[0x11, 0xff, SPY, 0x00]);
@@ -102,7 +95,6 @@ fn spy_report(mask: u16) -> Vec<u8> {
     report
 }
 
-/// The functions called on the feature at `index`, in order.
 fn calls_on(index: u8, reports: &[Vec<u8>]) -> Vec<u8> {
     reports
         .iter()
@@ -124,7 +116,15 @@ async fn a_watch_holds_host_mode_reports_each_mask_and_gives_onboard_mode_back()
     let incoming = raw.incoming_sender();
     let channel = scripted_channel(raw).await;
 
-    let mut watch = watch_button_spy_on_channel(&channel, 0xff).await.unwrap();
+    let mut watch = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    .unwrap();
     assert_eq!(watch.mapping(), MAPPING);
     assert!(watch.holds_host_mode());
     assert_eq!(mode.load(Ordering::SeqCst), HOST_MODE);
@@ -151,7 +151,15 @@ async fn a_mouse_without_onboard_profiles_is_watched_as_it_is() {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(Mouse::default().responder());
     let channel = scripted_channel(raw).await;
 
-    let watch = watch_button_spy_on_channel(&channel, 0xff).await.unwrap();
+    let watch = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    .unwrap();
     assert!(!watch.holds_host_mode());
     watch.stop().await.unwrap();
     assert_eq!(
@@ -166,7 +174,15 @@ async fn a_mouse_in_host_mode_is_refused_and_left_alone() {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(mouse.responder());
     let channel = scripted_channel(raw).await;
 
-    let Err(error) = watch_button_spy_on_channel(&channel, 0xff).await else {
+    let Err(error) = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    else {
         panic!("host mode belongs to another program");
     };
     assert!(matches!(error, ButtonSpyError::HostMode), "{error:?}");
@@ -183,7 +199,15 @@ async fn a_mode_that_cannot_be_read_refuses_the_watch() {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(mouse.responder());
     let channel = scripted_channel(raw).await;
 
-    let Err(error) = watch_button_spy_on_channel(&channel, 0xff).await else {
+    let Err(error) = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    else {
         panic!("an unread mode may be host mode");
     };
     assert!(
@@ -206,7 +230,15 @@ async fn a_refused_start_names_the_spy_and_gives_onboard_mode_back() {
     let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(mouse.responder());
     let channel = scripted_channel(raw).await;
 
-    let Err(error) = watch_button_spy_on_channel(&channel, 0xff).await else {
+    let Err(error) = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    else {
         panic!("the mouse refused the spy start");
     };
     assert!(
@@ -229,7 +261,15 @@ async fn a_failed_switch_to_host_mode_still_gives_onboard_mode_back() {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(mouse.responder());
     let channel = scripted_channel(raw).await;
 
-    let Err(error) = watch_button_spy_on_channel(&channel, 0xff).await else {
+    let Err(error) = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    else {
         panic!("the mouse refused host mode");
     };
     assert!(
@@ -256,7 +296,15 @@ async fn a_refused_stop_still_gives_onboard_mode_back() {
     let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(mouse.responder());
     let channel = scripted_channel(raw).await;
 
-    let watch = watch_button_spy_on_channel(&channel, 0xff).await.unwrap();
+    let watch = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    .unwrap();
     let error = watch.stop().await.unwrap_err();
     assert!(
         matches!(
@@ -285,7 +333,15 @@ async fn a_mouse_without_the_spy_is_unsupported_and_nothing_starts() {
     });
     let channel = scripted_channel(raw).await;
 
-    let Err(error) = watch_button_spy_on_channel(&channel, 0xff).await else {
+    let Err(error) = watch_button_spy_on(&SharedChannel::new(
+        Arc::clone(&channel),
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        },
+    ))
+    .await
+    else {
         panic!("a mouse without 0x8110 has no spy to watch");
     };
     assert!(

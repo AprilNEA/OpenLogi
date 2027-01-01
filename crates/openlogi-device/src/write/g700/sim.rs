@@ -282,7 +282,7 @@ pub(super) async fn g700(flash: Flash) -> (SharedChannel, ScriptedRawHidHandle, 
     let shared = SharedChannel::new(
         scripted_channel(raw.presenting_as(0xc531)).await,
         DeviceRoute::Unifying {
-            receiver_uid: format!("g700-sim-{}", std::process::id()),
+            receiver_uid: format!("g700-sim-{}", std::process::id()).into(),
             slot: 1,
         },
     );

@@ -1,6 +1,7 @@
 use openlogi_core::binding::{ActionRingIcon, GridKey};
 use openlogi_device_registry::keypad::{MX_CREATIVE_KEYPAD_GRID, PanelPoint};
 
+use super::super::retry::{MAX_RETRY_DELAY, RETRY_DELAY};
 use super::*;
 
 const DISPLAY: KeyDisplay = KeyDisplay {
@@ -40,7 +41,7 @@ fn keys(paints: &[Paint]) -> Vec<GridKey> {
     paints.iter().map(|paint| paint.key).collect()
 }
 
-/// A write of `spec`'s first key — the one a failing keypad fails on.
+/// The write a failing keypad fails on.
 fn first_key(spec: &KeyDisplaySpec) -> Paint<'_> {
     let (key, face) = spec.faces.first_key_value().unwrap();
     Paint {
@@ -90,7 +91,6 @@ fn an_unacknowledged_key_stays_pending() {
     let mut painted = Painted::default();
     let specs = [spec(keypad(0xc354), 0, &[])];
     let first = painted.plan(&specs, Instant::now());
-    // Only the first key's write was acknowledged.
     painted.record(&first[0]);
 
     assert_eq!(
@@ -183,7 +183,6 @@ fn a_keypad_that_keeps_failing_is_reported_once_until_it_recovers() {
 
     assert!(painted.failed(&first_key(&pad), now));
     assert!(!painted.failed(&first_key(&pad), now));
-    // Another keypad's first failure is its own.
     assert!(painted.failed(&first_key(&spec(keypad(0xc355), 0, &[])), now));
 
     let specs = [pad.clone()];
@@ -235,7 +234,6 @@ fn a_failing_keypad_is_not_painted_before_its_deadline() {
     painted.failed(&first_key(&specs[0]), now);
 
     assert!(painted.plan(&specs, now).is_empty());
-    // A respec (an app switch, a rebind) does not bring the retry forward.
     let rebound = [spec(keypad(0xc354), 0, &[GridKey::Middle])];
     assert!(painted.plan(&rebound, now).is_empty());
 
@@ -255,8 +253,7 @@ fn each_failing_keypad_waits_out_its_own_deadline() {
     }
     painted.failed(&first_key(&specs[1]), now);
 
-    // The fresh failure is due first, and is retried alone: the long-failing
-    // keypad keeps its own, later deadline.
+    // The long-failing keypad keeps its own, later deadline.
     let due = now + RETRY_DELAY;
     assert_eq!(painted.next_retry(), Some(due));
     let plan = painted.plan(&specs, due);
@@ -298,8 +295,8 @@ fn a_key_whose_write_failed_is_repainted_even_when_its_old_face_returns() {
     let plan = painted.plan(&copy, now);
     record_all(&mut painted, &plan);
 
-    // A rebind whose write fails — perhaps only its acknowledgement was
-    // lost, so the key may show the new face — then a return to the old one.
+    // Perhaps only the rebind's acknowledgement was lost, so the key may show
+    // the new face.
     let blank = [spec(keypad(0xc354), 0, &[])];
     let plan = painted.plan(&blank, now);
     assert_eq!(keys(&plan), [GridKey::Middle]);

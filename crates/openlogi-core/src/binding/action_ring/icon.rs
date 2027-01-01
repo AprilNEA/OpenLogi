@@ -2,11 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use super::super::Action;
 
-/// Presentation icon for an Actions Ring slot.
-///
 /// Variant names are persisted in TOML and declaration order is part of the
 /// agent IPC wire format, so variants are append-only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, strum::VariantArray)]
 pub enum ActionRingIcon {
     /// Pointer click glyph.
     Pointer,
@@ -125,10 +123,9 @@ pub enum ActionRingIcon {
 }
 
 impl ActionRingIcon {
-    /// Path of this glyph's embedded SVG, as the GPUI frontends' asset source
-    /// serves it. The catalogue of shipped glyphs is a property of the icon
-    /// set, so it lives with the variants rather than in either frontend —
-    /// `openlogi-ui` owns the bytes and tests that every variant resolves.
+    /// Path of this glyph's embedded SVG. The catalogue of shipped glyphs is a
+    /// property of the icon set, so it lives with the variants rather than in
+    /// either frontend.
     #[must_use]
     pub const fn asset_path(self) -> &'static str {
         match self {
@@ -193,65 +190,7 @@ impl ActionRingIcon {
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
-        Self::Pointer,
-        Self::Mouse,
-        Self::Copy,
-        Self::Paste,
-        Self::Cut,
-        Self::Search,
-        Self::Save,
-        Self::Keyboard,
-        Self::Applications,
-        Self::Grid,
-        Self::Layers,
-        Self::Monitor,
-        Self::Lock,
-        Self::Camera,
-        Self::Play,
-        Self::Volume,
-        Self::Gauge,
-        Self::Refresh,
-        Self::ArrowUp,
-        Self::ArrowDown,
-        Self::ArrowLeft,
-        Self::ArrowRight,
-        Self::Undo,
-        Self::Redo,
-        Self::SelectAll,
-        Self::MouseBack,
-        Self::MouseForward,
-        Self::NewTab,
-        Self::CloseTab,
-        Self::ReopenTab,
-        Self::NextTab,
-        Self::PreviousTab,
-        Self::Reload,
-        Self::PreviousDesktop,
-        Self::NextDesktop,
-        Self::PreviousTrack,
-        Self::NextTrack,
-        Self::VolumeDown,
-        Self::Mute,
-        Self::ScrollLeft,
-        Self::ScrollRight,
-        Self::Folder,
-        Self::File,
-        Self::Globe,
-        Self::Terminal,
-        Self::Settings,
-        Self::Star,
-        Self::Heart,
-        Self::Calendar,
-        Self::Bell,
-        Self::User,
-        Self::Palette,
-        Self::Book,
-        Self::Ban,
-        Self::Channel1,
-        Self::Channel2,
-        Self::Channel3,
-    ];
+    pub const ALL: &'static [Self] = <Self as strum::VariantArray>::VARIANTS;
 
     /// Stable catalog key used as this icon's accessible label.
     #[must_use]
@@ -316,10 +255,8 @@ impl ActionRingIcon {
     }
 }
 
-/// Builds [`ActionRingIcon::for_action`] from
-/// [`for_each_unit_action!`](super::super::action::for_each_unit_action)'s
-/// rows, splicing in the hand-written arms for payload-carrying variants so
-/// the generated `match` still covers every [`Action`] variant exhaustively.
+/// The arms for payload-carrying variants are hand-written so the generated
+/// `match` still covers every [`Action`] variant exhaustively.
 macro_rules! derive_action_icon {
     ( $( $variant:ident $label:literal $translation_key:literal $category:ident $icon:ident $( $tag:ident )? ),* $(,)? ) => {
         impl ActionRingIcon {

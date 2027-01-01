@@ -3,6 +3,19 @@
 use anyhow::Result;
 use clap::Subcommand;
 
+pub(super) struct ProfileMetadata {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
+fn nonblank(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        Err("must contain a non-whitespace character".into())
+    } else {
+        Ok(value.to_string())
+    }
+}
+
 pub(crate) mod contribute;
 mod output;
 pub(crate) mod record_case;

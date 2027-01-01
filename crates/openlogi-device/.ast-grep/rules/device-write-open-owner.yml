@@ -1,0 +1,16 @@
+id: device-write-open-owner
+language: rust
+severity: error
+message: Open an addressed write-layer device through SharedChannel::open or SharedChannel::open_feature in write.rs.
+note: |
+  SharedChannel owns the transport and route together and classifies failed
+  pings as DeviceUnreachable. Litra discovery precedes route resolution and
+  distinguishes ping failure from lookup and read failure.
+files:
+  - crates/openlogi-device/src/write/**/*.rs
+ignores:
+  - crates/openlogi-device/src/write/**/tests.rs
+  - crates/openlogi-device/src/write/tests.rs
+  - crates/openlogi-device/src/write/litra/illumination.rs
+rule:
+  pattern: Device::new($$$ARGS)

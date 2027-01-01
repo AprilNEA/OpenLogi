@@ -8,7 +8,10 @@
 //! the other two carry the address. Reads and writes use the same three
 //! bytes.
 
-use crate::{channel::HidppChannel, protocol::v10::Hidpp10Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
+};
 
 /// The register's address.
 const REGISTER: u8 = 0x0f;
@@ -76,7 +79,7 @@ impl TryFrom<[u8; 3]> for CurrentProfile {
 /// Reads the profile the device at `device_index` plays.
 pub async fn read_current_profile(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<CurrentProfile, Hidpp10Error> {
     chan.read_register(device_index, REGISTER, [0; 3])
         .await?
@@ -89,7 +92,7 @@ pub async fn read_current_profile(
 /// should a caller.
 pub async fn write_current_profile(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     profile: CurrentProfile,
 ) -> Result<(), Hidpp10Error> {
     chan.write_register(device_index, REGISTER, profile.to_register())
@@ -106,7 +109,10 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::{ErrorType, Hidpp10Error, MessageType},
+        protocol::{
+            DeviceIndex,
+            v10::{ErrorType, Hidpp10Error, MessageType},
+        },
     };
 
     #[test]
@@ -156,7 +162,9 @@ mod tests {
                 0x00,
             ]));
             assert_eq!(
-                read_current_profile(&channel, 1).await.unwrap(),
+                read_current_profile(&channel, DeviceIndex::new(1))
+                    .await
+                    .unwrap(),
                 CurrentProfile::Index(2)
             );
             assert_eq!(
@@ -174,7 +182,7 @@ mod tests {
                 0x00,
             ]));
             assert!(matches!(
-                read_current_profile(&channel, 1).await,
+                read_current_profile(&channel, DeviceIndex::new(1)).await,
                 Err(Hidpp10Error::RegisterAccess(ErrorType::InvalidAddress))
             ));
         });
@@ -196,10 +204,10 @@ mod tests {
                 ]));
             }
 
-            write_current_profile(&channel, 1, CurrentProfile::Factory)
+            write_current_profile(&channel, DeviceIndex::new(1), CurrentProfile::Factory)
                 .await
                 .unwrap();
-            write_current_profile(&channel, 1, CurrentProfile::Index(2))
+            write_current_profile(&channel, DeviceIndex::new(1), CurrentProfile::Index(2))
                 .await
                 .unwrap();
 
@@ -228,7 +236,8 @@ mod tests {
             ]));
 
             assert!(matches!(
-                write_current_profile(&channel, 1, CurrentProfile::Index(7)).await,
+                write_current_profile(&channel, DeviceIndex::new(1), CurrentProfile::Index(7))
+                    .await,
                 Err(Hidpp10Error::RegisterAccess(ErrorType::InvalidValue))
             ));
         });

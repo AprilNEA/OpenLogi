@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{FlowEdge, FlowPeerName};
 
-use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
+use super::{EDGES, FlowModel, FlowView, PeerModel, link_dot, link_label};
 use crate::state::{AppState, FlowHost};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
@@ -30,14 +30,7 @@ const GAP_X: f32 = 24.;
 const GAP_Y: f32 = 12.;
 const CANVAS_W: f32 = 3. * TILE_W + 2. * GAP_X;
 const CANVAS_H: f32 = 3. * TILE_H + 2. * GAP_Y;
-const EDGES: [FlowEdge; 4] = [
-    FlowEdge::Left,
-    FlowEdge::Right,
-    FlowEdge::Top,
-    FlowEdge::Bottom,
-];
 
-/// Where the tile beyond `edge` sits, or the centre tile for `None`.
 fn origin(edge: Option<FlowEdge>) -> (f32, f32) {
     let centre = (TILE_W + GAP_X, TILE_H + GAP_Y);
     match edge {
@@ -49,7 +42,6 @@ fn origin(edge: Option<FlowEdge>) -> (f32, f32) {
     }
 }
 
-/// A peer tile being dragged to another edge.
 #[derive(Clone)]
 pub(super) struct DraggedPeer {
     name: FlowPeerName,
@@ -163,7 +155,6 @@ pub(super) fn canvas(
         })
 }
 
-/// With no peer, the row under this computer says how one gets here.
 fn empty_state(pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
     let (_, y) = origin(Some(FlowEdge::Bottom));
     v_flex()
@@ -193,8 +184,6 @@ fn empty_state(pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
         )
 }
 
-/// A bar on this computer's screen marking an edge that leads to a peer, in
-/// the accent colour once the agent arms it.
 fn edge_bar(edge: FlowEdge, armed: bool, pal: Palette) -> gpui::Div {
     let (self_x, self_y) = origin(None);
     let screen_x = self_x + (TILE_W - SCREEN_W) / 2.;
@@ -214,7 +203,6 @@ fn edge_bar(edge: FlowEdge, armed: bool, pal: Palette) -> gpui::Div {
         .bg(if armed { theme::accent() } else { pal.border })
 }
 
-/// A monitor outline: the visual of one computer.
 fn screen(pal: Palette, this: bool, selected: bool, quiet: bool) -> gpui::Div {
     div()
         .w(px(SCREEN_W))
@@ -281,21 +269,26 @@ fn tile_frame(
 }
 
 fn this_tile(selected: bool, pal: Palette, cx: &Context<FlowView>) -> BaseButton {
-    tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
-        .selected(selected)
-        .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-                // The name sits inside the screen: below it is where the bar of a
-        // bottom edge goes.
-        .child(
-            screen(pal, true, selected, false).child(
-                div()
-                    .px_2()
-                    .truncate()
-                    .text_caption()
-                    .text_color(theme::accent())
-                    .child(tr!("flow.this_computer")),
-            ),
-        )
+    tile_frame(
+        "flow-tile-self".into(),
+        tr!("flow.this_computer"),
+        None,
+        pal,
+    )
+    .selected(selected)
+    .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
+    // The name sits inside the screen: below it is where the bar of a
+    // bottom edge goes.
+    .child(
+        screen(pal, true, selected, false).child(
+            div()
+                .px_2()
+                .truncate()
+                .text_caption()
+                .text_color(theme::accent())
+                .child(tr!("flow.this_computer")),
+        ),
+    )
 }
 
 fn peer_tile(
@@ -342,9 +335,8 @@ fn peer_tile(
         )
 }
 
-/// `flow-tile-<peer>` for the peer's first edge, which keeps the id and so
-/// the focus when the arrow keys move the peer; an extra edge of a
-/// hand-edited layout adds the edge.
+/// The peer's first edge keeps the id, and so the focus, when the arrow keys
+/// move the peer; an extra edge of a hand-edited layout adds the edge.
 fn tile_id(peer: &PeerModel, edge: FlowEdge) -> SharedString {
     let name = peer.name.as_str();
     if peer.edges.first() == Some(&edge) {
@@ -354,7 +346,6 @@ fn tile_id(peer: &PeerModel, edge: FlowEdge) -> SharedString {
     }
 }
 
-/// A peer with no edge yet, waiting under the arrangement.
 fn tray_chip(
     peer: &PeerModel,
     selected: &FlowHost,
@@ -408,7 +399,6 @@ fn tray_chip(
         )
 }
 
-/// Where a dragged peer can land: shown on every edge while a drag runs.
 fn drop_slot(edge: FlowEdge, pal: Palette, cx: &Context<FlowView>) -> gpui::Stateful<gpui::Div> {
     let (x, y) = origin(Some(edge));
     let selector = format!("flow-slot-{edge:?}");

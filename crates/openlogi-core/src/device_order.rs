@@ -7,31 +7,70 @@
 //! excludes standalone raw-HID devices when choosing its input-capture target;
 //! they remain ordered here for inventory, display, and settings re-apply.
 
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
+use crate::config::ConfigKey;
+use crate::device::{ReceiverUid, UnitId};
 use crate::hid::DeviceRoute;
 
-/// A configuration key backed by enough information to identify one physical
-/// device across inventory snapshots and process restarts.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PhysicalDeviceKey(String);
+/// Identifies one physical device across inventory snapshots and restarts.
+#[derive(Debug, Clone)]
+pub struct PhysicalDeviceKey {
+    serialized: ConfigKey,
+    parts: DeviceKeyParts,
+}
 
-/// A route-derived identity used to order devices deterministically.
-///
+/// Parsed facts retained by a [`PhysicalDeviceKey`], without normalizing its spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceKeyParts {
+    /// The device's own serial or unit identity, independent of its transport.
+    Identity(DeviceIdentity),
+    /// A receiver slot, direct transport, raw HID interface, or routeless identity.
+    Route(DeviceStableId),
+}
+
+impl PartialEq for PhysicalDeviceKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.serialized == other.serialized
+    }
+}
+
+impl Eq for PhysicalDeviceKey {}
+
+impl PartialOrd for PhysicalDeviceKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PhysicalDeviceKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.serialized.cmp(&other.serialized)
+    }
+}
+
+impl Hash for PhysicalDeviceKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.serialized.hash(state);
+    }
+}
+
 /// Receiver UID + slot and serial/non-zero unit identities are stable and
 /// unique. OS-node identities on raw HID routes are deliberately retained here
 /// only so a transient inventory record can still be ordered; they cannot
 /// become a [`PhysicalDeviceKey`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeviceStableId {
-    /// Paired to a receiver — Bolt and Unifying share this variant so order
-    /// agrees regardless of receiver family.
+    /// Bolt and Unifying share this variant so order agrees regardless of receiver
+    /// family.
     Bolt {
         /// Case-folded receiver unique id.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot on the receiver.
         slot: u8,
     },
-    /// Attached straight to the host (USB or Bluetooth), disambiguated by its
-    /// own [`DeviceIdentity`].
+    /// Attached straight to the host (USB or Bluetooth).
     Direct {
         /// USB vendor id.
         vendor_id: u16,
@@ -40,8 +79,7 @@ pub enum DeviceStableId {
         /// Disambiguates two same-model direct devices.
         identity: DeviceIdentity,
     },
-    /// A standalone raw-HID device, addressed by its USB/usage identifiers
-    /// plus an OS-node- or serial-derived identity string.
+    /// A standalone raw-HID device.
     RawHid {
         /// USB vendor id.
         vendor_id: u16,
@@ -54,8 +92,7 @@ pub enum DeviceStableId {
         /// Case-folded OS-node- or serial-derived identity.
         identity: String,
     },
-    /// No route was reported; ordered by pairing slot plus its own
-    /// [`DeviceIdentity`].
+    /// No route was reported.
     Unknown {
         /// Pairing slot, when known.
         slot: u8,
@@ -70,13 +107,13 @@ pub enum DeviceIdentity {
     /// Case-folded serial number.
     Serial(String),
     /// Raw HID++ unit id, used when no serial is reported.
-    Unit([u8; 4]),
+    Unit(UnitId),
 }
 
 impl DeviceIdentity {
     /// Prefer the serial number (case-folded) when present, else the unit id.
     #[must_use]
-    pub fn from_parts(serial: Option<&str>, unit_id: [u8; 4]) -> Self {
+    pub fn from_parts(serial: Option<&str>, unit_id: UnitId) -> Self {
         serial
             .filter(|serial| !serial.is_empty())
             .map_or(Self::Unit(unit_id), |serial| {
@@ -86,22 +123,21 @@ impl DeviceIdentity {
 }
 
 impl DeviceStableId {
-    /// Build the stable id from a device's route plus its identity fields.
-    /// `slot` is only consulted for a routeless device (the Bolt/Direct cases
-    /// carry their own slot / addressing inside the route).
+    /// `slot` is only consulted for a routeless device (the Bolt/Direct cases carry
+    /// their own slot / addressing inside the route).
     #[must_use]
     pub fn from_parts(
         route: Option<&DeviceRoute>,
         slot: u8,
         serial: Option<&str>,
-        unit_id: [u8; 4],
+        unit_id: UnitId,
     ) -> Self {
         match route {
             Some(
                 DeviceRoute::Bolt { receiver_uid, slot }
                 | DeviceRoute::Unifying { receiver_uid, slot },
             ) => Self::Bolt {
-                receiver_uid: receiver_uid.to_ascii_lowercase(),
+                receiver_uid: receiver_uid.case_folded(),
                 slot: *slot,
             },
             Some(DeviceRoute::Direct {
@@ -132,8 +168,6 @@ impl DeviceStableId {
         }
     }
 
-    /// Route-derived key used while a device is present in a runtime snapshot.
-    ///
     /// Unlike [`Self::physical_key`], this also represents a direct or
     /// routeless device whose only reported identity is an all-zero unit id.
     /// Such a key is suitable for short-lived UI bookkeeping only and must not
@@ -164,15 +198,11 @@ impl DeviceStableId {
         }
     }
 
-    /// Key naming the *path* a device was reached by, with the device's own
-    /// identity removed.
-    ///
-    /// Used as the key of a config entry's `links` table, so one device
-    /// reached two ways indexes one entry. Only [`Self::Direct`] carries a
-    /// device identity that moves to the entry key; the others keep
-    /// [`Self::runtime_key`] unchanged — a receiver key already names the
-    /// receiver rather than the paired device, and raw/routeless identities
-    /// are OS node ids that cannot become an entry key.
+    /// Names only the *path*, so one device reached two ways indexes one entry of a
+    /// config's `links` table. Only [`Self::Direct`] carries a device identity that
+    /// moves to the entry key; the others keep [`Self::runtime_key`] unchanged — a
+    /// receiver key already names the receiver rather than the paired device, and a
+    /// raw/routeless key must still find the legacy entry written under it.
     #[must_use]
     pub fn route_key(&self) -> String {
         match self {
@@ -185,13 +215,9 @@ impl DeviceStableId {
         }
     }
 
-    /// The direct route a saved [`Self::route_key`] names — a config entry's
-    /// `links` key, `direct:<vid>:<pid>` — or `None` for any other key,
-    /// including a key that carries more after the product ID.
-    ///
-    /// The inverse of [`Self::route_key`]'s direct arm, so an offline entry
-    /// still says how it was reached: a route-keyed fact such as
-    /// [`DeviceRoute::keypad`] holds while the device is unplugged.
+    /// The inverse of [`Self::route_key`]'s direct arm, so an offline entry still
+    /// says how it was reached: a route-keyed fact such as [`DeviceRoute::keypad`]
+    /// holds while the device is unplugged.
     #[must_use]
     pub fn direct_route_of_key(key: &str) -> Option<DeviceRoute> {
         let (vendor_id, product_id) = key.strip_prefix("direct:")?.split_once(':')?;
@@ -203,157 +229,208 @@ impl DeviceStableId {
         })
     }
 
-    /// Stable key for persisted per-physical-device configuration.
-    ///
-    /// Receiver-connected devices are identified by receiver UID + pairing
-    /// slot. Direct and routeless devices require either a non-empty serial
-    /// number or a non-zero unit id. Raw HID devices require a serial-backed
-    /// route identity; OS node identities and all-zero unit ids are transient
+    /// `None` for OS node identities and all-zero unit ids, which are transient
     /// probe results, not physical identities.
     #[must_use]
     pub fn physical_key(&self) -> Option<PhysicalDeviceKey> {
+        self.is_physical().then(|| PhysicalDeviceKey {
+            serialized: ConfigKey(self.runtime_key()),
+            parts: DeviceKeyParts::Route(self.clone()),
+        })
+    }
+
+    fn is_physical(&self) -> bool {
         match self {
-            Self::Bolt { .. } => Some(PhysicalDeviceKey(self.runtime_key())),
-            Self::Direct { identity, .. } | Self::Unknown { identity, .. } => identity
-                .is_physical()
-                .then(|| PhysicalDeviceKey(self.runtime_key())),
-            Self::RawHid { identity, .. } => {
-                raw_identity_is_physical(identity).then(|| PhysicalDeviceKey(self.runtime_key()))
+            Self::Bolt { .. } => true,
+            Self::Direct { identity, .. } | Self::Unknown { identity, .. } => {
+                identity.is_physical()
             }
+            Self::RawHid { identity, .. } => raw_identity_is_physical(identity),
         }
     }
 }
 
 impl DeviceIdentity {
-    /// Whether this identity is non-trivial: a non-empty serial, or a unit id
-    /// that is not all-zero.
-    ///
-    /// A device that reports neither has no identity worth keying on, either
-    /// for [`DeviceStableId::physical_key`] or for a route-independent
-    /// [`Self::key`].
+    /// `None` when the device reported no identity worth keying on.
+    #[must_use]
+    pub fn physical_key(&self) -> Option<PhysicalDeviceKey> {
+        self.is_physical().then(|| PhysicalDeviceKey {
+            serialized: ConfigKey(self.key()),
+            parts: DeviceKeyParts::Identity(self.clone()),
+        })
+    }
+
+    /// A device that reports neither a serial nor a non-zero unit id has no
+    /// identity worth keying on.
     pub(crate) fn is_physical(&self) -> bool {
         match self {
             Self::Serial(serial) => !serial.is_empty(),
-            Self::Unit(unit) => *unit != [0; 4],
+            Self::Unit(unit) => unit.is_known(),
         }
     }
 
-    /// This identity formatted as a bare `serial:`/`unit:` fragment, with no
-    /// route information. Callers that only want a key for a physical
-    /// identity should gate this behind [`Self::is_physical`] first.
+    /// Callers that only want a key for a physical identity should gate this behind
+    /// [`Self::is_physical`] first.
     pub(crate) fn key(&self) -> String {
         match self {
             Self::Serial(serial) => format!("serial:{serial}"),
-            Self::Unit(unit) => format!("unit:{}", hex_unit(*unit)),
+            Self::Unit(unit) => format!("unit:{unit}"),
         }
     }
 }
 
 impl PhysicalDeviceKey {
-    /// Parse a key emitted by [`DeviceStableId::physical_key`].
-    ///
-    /// Legacy model-scoped configuration keys intentionally return `None`;
-    /// callers can use that distinction when applying compatibility behavior
-    /// without treating a model identifier as a physical identity.
+    /// Legacy model-scoped configuration keys intentionally return `None`; callers
+    /// can use that distinction when applying compatibility behavior without
+    /// treating a model identifier as a physical identity.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        if receiver_key_is_valid(value)
-            || direct_identity_fragment(value).is_some_and(identity_fragment_is_physical)
-            || raw_identity_fragment(value).is_some_and(raw_identity_is_physical)
-            || unknown_identity_fragment(value).is_some_and(identity_fragment_is_physical)
-            || identity_fragment_is_physical(value)
-        {
-            Some(Self(value.to_string()))
-        } else {
-            None
+        let parts = DeviceKeyParts::parse(value)?;
+        if !parts.is_physical() {
+            return None;
+        }
+        Some(Self {
+            parts,
+            serialized: ConfigKey(value.to_owned()),
+        })
+    }
+
+    /// Borrow the facts parsed when this key was created.
+    #[must_use]
+    pub const fn parts(&self) -> &DeviceKeyParts {
+        &self.parts
+    }
+
+    /// In lowercase like [`DeviceIdentity::from_parts`]. `None` for a key that
+    /// names a route that reaches the device.
+    #[must_use]
+    pub fn to_identity(&self) -> Option<Self> {
+        match &self.parts {
+            DeviceKeyParts::Identity(identity) => match identity {
+                DeviceIdentity::Serial(serial) => {
+                    DeviceIdentity::from_parts(Some(serial), UnitId::UNKNOWN).physical_key()
+                }
+                DeviceIdentity::Unit(unit) => DeviceIdentity::Unit(*unit).physical_key(),
+            },
+            DeviceKeyParts::Route(_) => None,
         }
     }
 
-    /// This key as the inventory writes it when it names the device by its
-    /// own identity: `serial:` or `unit:`, in lowercase like
-    /// [`DeviceIdentity::config_key`]. `None` for a key that names a route
-    /// that reaches the device.
-    #[must_use]
-    pub fn to_identity(&self) -> Option<Self> {
-        identity_fragment_is_physical(&self.0).then(|| Self(self.0.to_ascii_lowercase()))
-    }
-
-    /// Whether this key names a receiver's pairing slot rather than the device
-    /// paired there. Such a key passes to whichever device is paired into the
-    /// slot next.
+    /// A pairing-slot key passes to whichever device is paired into the slot next.
     #[must_use]
     pub fn names_pairing_slot(&self) -> bool {
-        receiver_key_is_valid(&self.0)
+        matches!(
+            &self.parts,
+            DeviceKeyParts::Route(DeviceStableId::Bolt { receiver_uid, .. })
+                if !receiver_uid.is_empty()
+        )
     }
 
-    /// Whether `value` is a structurally valid runtime key whose only device
-    /// identity is the all-zero unit id.
+    /// Whether `value`'s only device identity is an all-zero unit id or OS node id.
     #[must_use]
     pub fn is_transient(value: &str) -> bool {
-        direct_identity_fragment(value)
-            .or_else(|| unknown_identity_fragment(value))
-            .is_some_and(|identity| identity == "unit:00000000")
-            || raw_identity_fragment(value)
-                .is_some_and(|identity| identity.starts_with("id:") || identity.is_empty())
+        match DeviceKeyParts::parse(value) {
+            Some(DeviceKeyParts::Route(
+                DeviceStableId::Direct { identity, .. } | DeviceStableId::Unknown { identity, .. },
+            )) => matches!(identity, DeviceIdentity::Unit(unit) if !unit.is_known()),
+            Some(DeviceKeyParts::Route(DeviceStableId::RawHid { identity, .. })) => {
+                identity.starts_with("id:")
+            }
+            _ => false,
+        }
     }
 
     /// Borrow the serialized configuration key.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.serialized
     }
 
     /// Consume the wrapper and return its serialized configuration key.
     #[must_use]
     pub fn into_string(self) -> String {
-        self.0
+        self.serialized.into_string()
+    }
+
+    /// Consume the parsed identity as an exact configuration entry key.
+    #[must_use]
+    pub fn into_config_key(self) -> ConfigKey {
+        self.serialized
     }
 }
 
-fn receiver_key_is_valid(value: &str) -> bool {
-    value
-        .strip_prefix("receiver:")
-        .and_then(|rest| rest.rsplit_once(":slot:"))
-        .is_some_and(|(receiver_uid, slot)| !receiver_uid.is_empty() && slot.parse::<u8>().is_ok())
+impl AsRef<ConfigKey> for PhysicalDeviceKey {
+    fn as_ref(&self) -> &ConfigKey {
+        &self.serialized
+    }
 }
 
-fn direct_identity_fragment(value: &str) -> Option<&str> {
-    let mut parts = value.strip_prefix("direct:")?.splitn(3, ':');
-    let vendor_id = parts.next()?;
-    let product_id = parts.next()?;
-    let identity = parts.next()?;
-    (is_hex_word(vendor_id) && is_hex_word(product_id)).then_some(identity)
+impl DeviceKeyParts {
+    fn is_physical(&self) -> bool {
+        match self {
+            Self::Identity(identity) => identity.is_physical(),
+            Self::Route(route) => route.is_physical(),
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        if let Some(identity) = parse_identity(value) {
+            return Some(Self::Identity(identity));
+        }
+        let route = if let Some(receiver) = value.strip_prefix("receiver:") {
+            let (uid, slot) = receiver.rsplit_once(":slot:")?;
+            if uid.is_empty() {
+                return None;
+            }
+            DeviceStableId::Bolt {
+                receiver_uid: uid.into(),
+                slot: slot.parse().ok()?,
+            }
+        } else if let Some(direct) = value.strip_prefix("direct:") {
+            let mut parts = direct.splitn(3, ':');
+            DeviceStableId::Direct {
+                vendor_id: parse_hex_word(parts.next()?)?,
+                product_id: parse_hex_word(parts.next()?)?,
+                identity: parse_identity(parts.next()?)?,
+            }
+        } else if let Some(raw) = value.strip_prefix("raw:") {
+            let mut parts = raw.splitn(5, ':');
+            let vendor_id = parse_hex_word(parts.next()?)?;
+            let product_id = parse_hex_word(parts.next()?)?;
+            let usage_page = parse_hex_word(parts.next()?)?;
+            let usage_id = parse_hex_word(parts.next()?)?;
+            let identity = parts.next()?;
+            if identity.is_empty() {
+                return None;
+            }
+            DeviceStableId::RawHid {
+                vendor_id,
+                product_id,
+                usage_page,
+                usage_id,
+                identity: identity.to_owned(),
+            }
+        } else {
+            let (slot, identity) = value.strip_prefix("unknown:slot:")?.split_once(':')?;
+            DeviceStableId::Unknown {
+                slot: slot.parse().ok()?,
+                identity: parse_identity(identity)?,
+            }
+        };
+        Some(Self::Route(route))
+    }
 }
 
-fn raw_identity_fragment(value: &str) -> Option<&str> {
-    let mut parts = value.strip_prefix("raw:")?.splitn(5, ':');
-    let vendor_id = parts.next()?;
-    let product_id = parts.next()?;
-    let usage_page = parts.next()?;
-    let usage_id = parts.next()?;
-    let identity = parts.next()?;
-    (is_hex_word(vendor_id)
-        && is_hex_word(product_id)
-        && is_hex_word(usage_page)
-        && is_hex_word(usage_id)
-        && !identity.is_empty())
-    .then_some(identity)
-}
-
-fn unknown_identity_fragment(value: &str) -> Option<&str> {
-    let (slot, identity) = value.strip_prefix("unknown:slot:")?.split_once(':')?;
-    slot.parse::<u8>().ok().map(|_| identity)
-}
-
-fn identity_fragment_is_physical(value: &str) -> bool {
-    value
-        .strip_prefix("serial:")
-        .is_some_and(|serial| !serial.is_empty())
-        || value.strip_prefix("unit:").is_some_and(|unit| {
-            unit.len() == 8
-                && unit.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && unit != "00000000"
-        })
+fn parse_identity(value: &str) -> Option<DeviceIdentity> {
+    if let Some(serial) = value.strip_prefix("serial:") {
+        return (!serial.is_empty()).then(|| DeviceIdentity::Serial(serial.to_owned()));
+    }
+    let unit = value.strip_prefix("unit:")?;
+    if unit.len() != 8 || !unit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let unit = UnitId::new(u32::from_str_radix(unit, 16).ok()?.to_be_bytes());
+    Some(DeviceIdentity::Unit(unit))
 }
 
 fn raw_identity_is_physical(value: &str) -> bool {
@@ -365,22 +442,124 @@ fn raw_identity_is_physical(value: &str) -> bool {
             .is_some_and(|identity| !identity.is_empty())
 }
 
-fn is_hex_word(value: &str) -> bool {
-    value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn hex_unit(unit: [u8; 4]) -> String {
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}",
-        unit[0], unit[1], unit[2], unit[3]
-    )
+fn parse_hex_word(value: &str) -> Option<u16> {
+    if value.len() != 4 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(value, 16).ok()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use crate::device::UnitId;
     use crate::hid::DeviceRoute;
 
-    use super::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+    use super::{DeviceIdentity, DeviceKeyParts, DeviceStableId, PhysicalDeviceKey};
+
+    #[test]
+    fn parsed_parts_preserve_exact_keys_and_typed_route_facts() {
+        let cases = [
+            (
+                "unit:00aF0123",
+                DeviceKeyParts::Identity(DeviceIdentity::Unit([0, 0xaf, 1, 0x23].into())),
+            ),
+            (
+                "serial:Desk:ABC",
+                DeviceKeyParts::Identity(DeviceIdentity::Serial("Desk:ABC".into())),
+            ),
+            (
+                "receiver:UID:slot:note:slot:+01",
+                DeviceKeyParts::Route(DeviceStableId::Bolt {
+                    receiver_uid: "UID:slot:note".into(),
+                    slot: 1,
+                }),
+            ),
+            (
+                "direct:046D:C08D:serial:Desk:ABC",
+                DeviceKeyParts::Route(DeviceStableId::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xc08d,
+                    identity: DeviceIdentity::Serial("Desk:ABC".into()),
+                }),
+            ),
+            (
+                "raw:046D:C900:ff43:0202:stable:Desk:ABC",
+                DeviceKeyParts::Route(DeviceStableId::RawHid {
+                    vendor_id: 0x046d,
+                    product_id: 0xc900,
+                    usage_page: 0xff43,
+                    usage_id: 0x0202,
+                    identity: "stable:Desk:ABC".into(),
+                }),
+            ),
+            (
+                "unknown:slot:255:unit:00000001",
+                DeviceKeyParts::Route(DeviceStableId::Unknown {
+                    slot: 255,
+                    identity: DeviceIdentity::Unit([0, 0, 0, 1].into()),
+                }),
+            ),
+        ];
+        for (text, expected) in cases {
+            let key = PhysicalDeviceKey::parse(text).expect("physical key");
+            assert_eq!(key.parts(), &expected);
+            assert_eq!(key.as_str(), text);
+            assert_eq!(key.into_string(), text);
+        }
+    }
+
+    #[test]
+    fn key_equality_order_and_hash_use_the_original_spelling() {
+        let upper = PhysicalDeviceKey::parse("unit:00AF0123").expect("physical key");
+        let mixed = PhysicalDeviceKey::parse("unit:00aF0123").expect("physical key");
+        let lower = PhysicalDeviceKey::parse("unit:00af0123").expect("physical key");
+        assert_eq!(upper.parts(), lower.parts());
+        assert_ne!(upper, lower);
+        assert_eq!(upper.to_identity(), Some(lower.clone()));
+        assert_eq!(mixed.to_identity(), Some(lower.clone()));
+        let keys = BTreeSet::from([lower.clone(), upper.clone(), mixed.clone()]);
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            [upper, mixed, lower.clone()]
+        );
+
+        let mut key_hash = DefaultHasher::new();
+        let mut text_hash = DefaultHasher::new();
+        lower.hash(&mut key_hash);
+        lower.as_str().hash(&mut text_hash);
+        assert_eq!(key_hash.finish(), text_hash.finish());
+    }
+
+    #[test]
+    fn transient_and_malformed_keys_do_not_become_physical_keys() {
+        for text in [
+            "unit:00000000",
+            "unit:+0000001",
+            "serial:",
+            "receiver:UID:slot:256",
+            "receiver::slot:1",
+            "direct:046d:c08d:unit:00000000",
+            "direct:46d:c08d:unit:00000001",
+            "raw:046d:c900:ff43:0202:id:node",
+            "raw:046d:c900:ff43:0202:stable:",
+            "unknown:slot:255:unit:00000000",
+            "unknown:slot:256:unit:00000001",
+        ] {
+            assert!(PhysicalDeviceKey::parse(text).is_none(), "{text}");
+        }
+        assert!(PhysicalDeviceKey::is_transient(
+            "direct:046d:c08d:unit:00000000"
+        ));
+        assert!(PhysicalDeviceKey::is_transient(
+            "raw:046d:c900:ff43:0202:id:node"
+        ));
+        assert!(!PhysicalDeviceKey::is_transient(
+            "direct:46d:c08d:unit:00000000"
+        ));
+    }
 
     #[test]
     fn unifying_route_maps_to_bolt_stable_id() {
@@ -388,12 +567,10 @@ mod tests {
             receiver_uid: "DA2699E1".into(),
             slot: 2,
         };
-        let id = DeviceStableId::from_parts(Some(&route), 2, None, [0; 4]);
-        // Unifying and Bolt share the same stable-id variant so the GUI and
-        // agent agree on carousel order regardless of receiver family.
+        let id = DeviceStableId::from_parts(Some(&route), 2, None, UnitId::UNKNOWN);
         assert!(
             matches!(id, DeviceStableId::Bolt { ref receiver_uid, slot: 2 }
-                if receiver_uid == "da2699e1"),
+                if receiver_uid.as_str() == "da2699e1"),
             "Unifying route should map to DeviceStableId::Bolt with case-folded uid"
         );
     }
@@ -409,8 +586,8 @@ mod tests {
             slot: 1,
         };
         assert_eq!(
-            DeviceStableId::from_parts(Some(&bolt), 1, None, [0; 4]),
-            DeviceStableId::from_parts(Some(&unifying), 1, None, [0; 4]),
+            DeviceStableId::from_parts(Some(&bolt), 1, None, UnitId::UNKNOWN),
+            DeviceStableId::from_parts(Some(&unifying), 1, None, UnitId::UNKNOWN),
         );
     }
 
@@ -422,7 +599,7 @@ mod tests {
         };
 
         assert_eq!(
-            DeviceStableId::from_parts(Some(&route), 2, Some("SERIAL"), [1, 2, 3, 4])
+            DeviceStableId::from_parts(Some(&route), 2, Some("SERIAL"), [1, 2, 3, 4].into())
                 .physical_key()
                 .map(PhysicalDeviceKey::into_string),
             Some("receiver:aabb:slot:2".to_string())
@@ -435,7 +612,7 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let id = DeviceStableId::from_parts(Some(&route), 0xff, None, [0; 4]);
+        let id = DeviceStableId::from_parts(Some(&route), 0xff, None, UnitId::UNKNOWN);
 
         assert!(id.physical_key().is_none());
         assert_eq!(id.runtime_key(), "direct:046d:b023:unit:00000000");
@@ -449,7 +626,7 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("ABCDEF"), [0; 4])
+        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("ABCDEF"), UnitId::UNKNOWN)
             .physical_key()
             .map(PhysicalDeviceKey::into_string);
 
@@ -462,9 +639,10 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, None, [0xa3, 0x93, 0xca, 0xe0])
-            .physical_key()
-            .map(PhysicalDeviceKey::into_string);
+        let key =
+            DeviceStableId::from_parts(Some(&route), 0xff, None, [0xa3, 0x93, 0xca, 0xe0].into())
+                .physical_key()
+                .map(PhysicalDeviceKey::into_string);
 
         assert_eq!(key, Some("direct:046d:b023:unit:a393cae0".to_string()));
     }
@@ -492,8 +670,8 @@ mod tests {
             usage_id: 0x0202,
             identity: "id:new-node".into(),
         };
-        let old_id = DeviceStableId::from_parts(Some(&old), 0xff, None, [0; 4]);
-        let new_id = DeviceStableId::from_parts(Some(&new), 0xff, None, [0; 4]);
+        let old_id = DeviceStableId::from_parts(Some(&old), 0xff, None, UnitId::UNKNOWN);
+        let new_id = DeviceStableId::from_parts(Some(&new), 0xff, None, UnitId::UNKNOWN);
         assert_ne!(old_id.runtime_key(), new_id.runtime_key());
         assert!(old_id.physical_key().is_none());
         assert!(new_id.physical_key().is_none());
@@ -508,7 +686,7 @@ mod tests {
             usage_id: 0x0202,
             identity: "serial:glow-1".into(),
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("glow-1"), [0; 4])
+        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("glow-1"), UnitId::UNKNOWN)
             .physical_key()
             .map(PhysicalDeviceKey::into_string);
         assert_eq!(key, Some("raw:046d:c900:ff43:0202:serial:glow-1".into()));
@@ -516,12 +694,10 @@ mod tests {
 
     #[test]
     fn a_direct_route_key_drops_the_device_identity() {
-        // The identity moves to the entry key; the route names only the path, so
-        // the same mouse cabled and on its receiver can index the same entry.
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         };
         assert_eq!(id.runtime_key(), "direct:046d:c08d:unit:6be9d300");
         assert_eq!(id.route_key(), "direct:046d:c08d");
@@ -529,19 +705,15 @@ mod tests {
 
     #[test]
     fn other_routes_keep_their_runtime_key() {
-        // A receiver key names the receiver and slot, never the paired device, so
-        // there is no identity to strip. Raw and routeless keys keep their
-        // identity because it is an OS node id, not a device identity that can
-        // move to the entry key.
         let bolt = DeviceStableId::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         };
         assert_eq!(bolt.route_key(), bolt.runtime_key());
 
         let unknown = DeviceStableId::Unknown {
             slot: 255,
-            identity: DeviceIdentity::Unit([1, 2, 3, 4]),
+            identity: DeviceIdentity::Unit([1, 2, 3, 4].into()),
         };
         assert_eq!(unknown.route_key(), unknown.runtime_key());
     }
@@ -555,14 +727,13 @@ mod tests {
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc354,
-            identity: DeviceIdentity::from_parts(Some("2603WD7076V8"), [0; 4]),
+            identity: DeviceIdentity::from_parts(Some("2603WD7076V8"), UnitId::UNKNOWN),
         };
         assert_eq!(
             DeviceStableId::direct_route_of_key(&id.route_key()),
             Some(wired)
         );
-        // A runtime key carries the device identity after the route: it is not
-        // a `links` key, and neither is any other shape.
+        // A runtime key carries the device identity after the route.
         for key in [
             id.runtime_key().as_str(),
             "direct:046d:c355:extra",

@@ -11,13 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use openlogi_core::app::AppContext;
 use openlogi_core::binding::flash::{flash_hook_binding, flash_intents};
 use openlogi_core::binding::{
     Binding, ButtonId, FlashBindingsState, FlashHost, GamingButtons, GamingLayout, RefusedSlot,
     SlotIntent,
 };
 use openlogi_core::bindings::button_bindings_for;
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     Dpi, FlashProfileEdit, FlashProfiles, ProfileIndex, ReportRate, ReportRateInfo,
@@ -25,7 +26,7 @@ use openlogi_core::hid::{
 use openlogi_hid::{DeviceRoute, G700DpiSave, HidppOperation, WriteError};
 
 use super::devices::paired_config_key;
-use super::{InventoryState, Orchestrator, SharedHandles};
+use super::{Orchestrator, SharedHandles};
 use crate::capture_plan::buttons_unlike_focus;
 use crate::flash_writes::{FlashBindingsRequest, FlashJob};
 use crate::runtime::hook::FlashRoute;
@@ -37,7 +38,7 @@ pub(super) struct FlashDevice {
     /// nothing identifies it beyond its route — a G700 on its cable — so
     /// no bindings can be kept for it. Its profiles, DPI and report rate
     /// live on the mouse and need none.
-    pub(super) config_key: Option<String>,
+    pub(super) config_key: Option<ConfigKey>,
     pub(super) route: DeviceRoute,
     pub(super) online: bool,
     pub(super) layout: &'static GamingLayout,
@@ -55,8 +56,7 @@ pub(super) fn flash_devices(config: &Config, inventories: &[DeviceInventory]) ->
             let Some(route) = DeviceRoute::for_slot(inv, paired.slot) else {
                 continue;
             };
-            let config_key = paired_config_key(config, Some(&route), paired)
-                .map(openlogi_core::device_order::PhysicalDeviceKey::into_string);
+            let config_key = paired_config_key(config, Some(&route), paired).map(ConfigKey::from);
             devices.push(FlashDevice {
                 config_key,
                 route,
@@ -90,10 +90,7 @@ impl Orchestrator {
     /// configuration, republish the hook's maps if they changed, and ask the
     /// flash of each online one for what the configuration now wants.
     pub(super) fn refresh_flash_devices(&mut self) {
-        let devices = match &self.inventory {
-            InventoryState::Ready { inventories, .. } => flash_devices(&self.config, inventories),
-            InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
-        };
+        let devices = flash_devices(&self.config, self.inventory.inventories());
         if devices != self.flash_devices {
             self.flash_devices = devices;
             self.publish_hook_maps(self.hook_maps_for(self.current_device()));
@@ -128,8 +125,8 @@ impl Orchestrator {
             .filter(|device| {
                 device
                     .config_key
-                    .as_deref()
-                    .is_some_and(|key| !self.config.device_enabled(key))
+                    .as_ref()
+                    .is_some_and(|key| !self.config.device(key).enabled)
             })
             .map(|device| device.route.clone())
             .collect();
@@ -151,7 +148,7 @@ impl Orchestrator {
             .iter()
             .filter(|device| self.flash_device_live(device))
             .filter_map(|device| {
-                let key = device.config_key.as_deref()?;
+                let key = device.config_key.as_ref()?;
                 let pages = flash_profile_intents(&self.config, key, device);
                 let request = FlashBindingsRequest {
                     owner: key.to_owned(),
@@ -220,7 +217,7 @@ impl Orchestrator {
     /// and buttons are that profile's.
     pub fn follow_played_profile(&mut self, route: &DeviceRoute, played: Option<u8>) {
         if self.note_played_profile(route, played) {
-            self.announce_settings_changed(route);
+            self.observable.announce_settings_changed(route);
         }
     }
 
@@ -240,8 +237,8 @@ impl Orchestrator {
         device.online
             && device
                 .config_key
-                .as_deref()
-                .is_none_or(|key| self.config.device_enabled(key))
+                .as_ref()
+                .is_none_or(|key| self.config.device(key).enabled)
     }
 
     /// What `route`'s flash bindings were last found to be and where their
@@ -276,11 +273,16 @@ impl Orchestrator {
             .into_iter()
             .map(|page| {
                 let profile = self.config.flash_profile_config(key, page);
-                let bindings = button_bindings_for(&profile, Some(key), app, Some(device.layout))
-                    .into_iter()
-                    .filter(|(button, _)| device.layout.slot_of(*button).is_some())
-                    .map(|(button, binding)| (button, flash_hook_binding(binding)))
-                    .collect();
+                let bindings = button_bindings_for(
+                    &profile,
+                    Some(key),
+                    app.map(AppContext::Foreground),
+                    Some(device.layout),
+                )
+                .into_iter()
+                .filter(|(button, _)| device.layout.slot_of(*button).is_some())
+                .map(|(button, binding)| (button, flash_hook_binding(binding)))
+                .collect();
                 (page, bindings)
             })
             .collect()
@@ -302,7 +304,7 @@ impl Orchestrator {
             .into_iter()
             .flat_map(|page| {
                 let profile = self.config.flash_profile_config(key, page);
-                buttons_unlike_focus(&profile, Some(key), app, self.current_app.as_deref())
+                buttons_unlike_focus(&profile, Some(key), app, self.current_app.as_ref())
                     .into_iter()
                     .filter(|slot| device.layout.slot_of(*slot).is_some())
                     .map(move |slot| FlashRoute { page, slot })
@@ -320,9 +322,9 @@ impl Orchestrator {
     /// The flash mouse whose slots the hook runs, and its configuration key:
     /// the first online, enabled one. The hook cannot tell two such mice
     /// apart, so a second one shares the first's.
-    fn hooked_flash_device(&self) -> Option<(&FlashDevice, &str)> {
+    fn hooked_flash_device(&self) -> Option<(&FlashDevice, &ConfigKey)> {
         self.flash_devices.iter().find_map(|device| {
-            let key = device.config_key.as_deref()?;
+            let key = device.config_key.as_ref()?;
             self.flash_device_live(device).then_some((device, key))
         })
     }
@@ -436,7 +438,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         profile: ProfileIndex,
     ) -> Result<(), WriteError> {
-        let ticket = self.flash_order.request(route);
+        let ticket = self.write_orders.flash.request(route);
         self.device(route)
             .run_in_order(
                 HidppOperation::SelectOnboardProfile,
@@ -457,7 +459,7 @@ impl SharedHandles {
         crate::flash_writes::G700FlashExecutor {
             device: self.device_access(),
             hook_maps: self.hook_maps.clone(),
-            order: self.flash_order.clone(),
+            order: self.write_orders.flash.clone(),
         }
     }
 
@@ -524,7 +526,7 @@ impl SharedHandles {
 /// slots, by the profile's flash page.
 fn flash_profile_intents(
     config: &Config,
-    key: &str,
+    key: &ConfigKey,
     device: &FlashDevice,
 ) -> BTreeMap<u8, Vec<SlotIntent>> {
     config

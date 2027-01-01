@@ -6,15 +6,17 @@ use std::time::Duration;
 use gpui::App;
 use openlogi_core::binding::{FlashBindingsState, GamingButtons, GamingLayout};
 use openlogi_core::config::OnboardMemory;
-use openlogi_core::hid::{Dpi, FlashProfileEdit, FlashProfiles, OnboardMode, OnboardState};
+use openlogi_core::hid::{
+    Dpi, DpiInfo, FlashProfileEdit, FlashProfiles, OnboardMode, OnboardState, ReportRateInfo,
+};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::flash_edit::PendingCopy;
 use super::load::{FlashProfilesLoad, Load, OnboardLoad};
 use super::{AppState, StateEvent};
 use crate::state::devices::DeviceRecord;
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     #[must_use]
@@ -30,8 +32,7 @@ impl AppState {
             .and_then(|record| GamingLayout::for_model_key(&record.model_key))
     }
 
-    /// The buttons the Buttons panel draws for a gaming mouse: its model's
-    /// layout, or the standard buttons for a model nobody has dumped.
+    /// A model nobody has dumped gets the standard buttons.
     #[must_use]
     pub fn current_button_layout(&self) -> Option<&'static GamingLayout> {
         self.current_record()
@@ -45,7 +46,7 @@ impl AppState {
     /// (the G700): the agent writes them there.
     #[must_use]
     pub fn current_flash_layout(&self) -> Option<&'static GamingLayout> {
-        self.current_record().and_then(flash_layout_of)
+        self.current_record().and_then(DeviceRecord::flash_layout)
     }
 
     /// What the selected flash-bindings mouse holds, as the agent last read
@@ -53,7 +54,7 @@ impl AppState {
     #[must_use]
     pub fn current_flash_bindings(&self) -> Option<Arc<FlashBindingsState>> {
         let key = self.current_record()?.device_key();
-        match self.pointer.reads.flash_bindings_load(&key)? {
+        match self.pointer.reads.load::<FlashBindingsState>(&key)? {
             Load::Ready(reading) => Some(Arc::clone(reading)),
             _ => None,
         }
@@ -77,7 +78,7 @@ impl AppState {
                     cx.background_executor().timer(wait).await;
                     state
                         .update(cx, |state, _| {
-                            state.pointer.reads.refresh_flash_bindings(&key);
+                            state.pointer.reads.refresh::<FlashBindingsState>(&key);
                         })
                         .ok();
                 }
@@ -104,10 +105,7 @@ impl AppState {
 
     #[must_use]
     pub fn current_flash_profiles_load(&self) -> FlashProfilesLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.flash_profiles_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The selected flash mouse's profiles as last read, if they were.
@@ -121,8 +119,8 @@ impl AppState {
 
     /// Read the selected flash mouse's profiles again — the "click to retry"
     /// affordance on a failed reading.
-    pub(crate) fn retry_flash_profiles_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.refresh_flash_profiles(key);
+    pub(crate) fn retry_flash_profiles_read(&mut self, key: &ConfigKey) -> StateEvents {
+        self.pointer.reads.refresh::<FlashProfiles>(key);
         StateEvent::OnboardChanged(key.clone()).into()
     }
 
@@ -238,8 +236,8 @@ impl AppState {
                             edits.answered(attempt, result.map_err(|error| error.to_string()));
                         }
                         let reads = &mut state.pointer.reads;
-                        reads.refresh_flash_profiles(&key);
-                        reads.refresh_flash_bindings(&key);
+                        reads.refresh::<FlashProfiles>(&key);
+                        reads.refresh::<FlashBindingsState>(&key);
                         cx.emit(StateEvent::OnboardChanged(key));
                     })
                     .ok();
@@ -252,7 +250,7 @@ impl AppState {
     /// found playing, the one whose bindings the Buttons panel edits
     /// ([`openlogi_core::config::Config::select_flash_profile`]). Returns
     /// whether the edited profile changed.
-    pub(crate) fn follow_flash_profile(&mut self, key: &DeviceKey, page: u8) -> bool {
+    pub(crate) fn follow_flash_profile(&mut self, key: &ConfigKey, page: u8) -> bool {
         let Some(config_key) = self.flash_config_key(key) else {
             return false;
         };
@@ -277,7 +275,7 @@ impl AppState {
     /// forgotten; one still writing waits.
     pub(crate) fn settle_flash_copy(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         profiles: &FlashProfiles,
         read_at: swr_core::Instant,
     ) {
@@ -305,7 +303,7 @@ impl AppState {
     /// Whether the flash mouse `key` waits for a reading of DPI modes the
     /// agent queued: its profiles are read again until one shows them.
     #[must_use]
-    pub(crate) fn flash_modes_awaited(&self, key: &DeviceKey) -> bool {
+    pub(crate) fn flash_modes_awaited(&self, key: &ConfigKey) -> bool {
         self.pointer
             .flash_edits
             .get(key)
@@ -315,8 +313,13 @@ impl AppState {
     /// The flash mouse `key` took a DPI the agent saves to its played
     /// profile: its DPI modes are read again, and no preset change is built
     /// on the old ones until a reading shows the save.
-    pub(super) fn flash_dpi_saved(&mut self, key: &DeviceKey) {
-        if self.devices.record(key).and_then(flash_layout_of).is_none() {
+    pub(super) fn flash_dpi_saved(&mut self, key: &ConfigKey) {
+        if self
+            .devices
+            .record(key)
+            .and_then(DeviceRecord::flash_layout)
+            .is_none()
+        {
             return;
         }
         self.pointer
@@ -324,7 +327,7 @@ impl AppState {
             .entry(key.clone())
             .or_default()
             .dpi_saved();
-        self.pointer.reads.refresh_flash_profiles(key);
+        self.pointer.reads.refresh::<FlashProfiles>(key);
     }
 
     /// The agent left: a copy it queued is decided by the next idle reading
@@ -338,7 +341,7 @@ impl AppState {
     /// Read again the profiles of each flash mouse an edit still waits on,
     /// once an agent answers again: the reading that decides it.
     pub(super) fn reread_awaited_flash_profiles(&mut self) {
-        let awaited: Vec<DeviceKey> = self
+        let awaited: Vec<ConfigKey> = self
             .pointer
             .flash_edits
             .iter()
@@ -346,40 +349,22 @@ impl AppState {
             .map(|(key, _)| key.clone())
             .collect();
         for key in awaited {
-            self.pointer.reads.refresh_flash_profiles(&key);
+            self.pointer.reads.refresh::<FlashProfiles>(&key);
         }
     }
 
     /// The configuration key of the flash mouse `key`, when settings may be
     /// stored for it.
-    fn flash_config_key(&self, key: &DeviceKey) -> Option<String> {
+    fn flash_config_key(&self, key: &ConfigKey) -> Option<ConfigKey> {
         self.devices
             .record(key)
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_owned)
-    }
-
-    pub(super) fn load_current_flash_profiles(&mut self, cx: &mut gpui::Context<Self>) {
-        if !self.current_flash_profiles_supported() {
-            return;
-        }
-        let Some((key, route)) = self
-            .current_record()
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_flash_profiles(key, route, self.ipc_sender(), cx);
+            .cloned()
     }
 
     #[must_use]
     pub fn current_onboard_load(&self) -> OnboardLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.onboard_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     #[must_use]
@@ -388,11 +373,12 @@ impl AppState {
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         self.config
-            .effective_onboard_memory(key, self.current_gaming_layout())
+            .device(key)
+            .effective_onboard_memory(self.current_gaming_layout())
     }
 
-    /// Who controls the mouse now, which is not always who config asked for:
-    /// a host setup the mouse rejected leaves it on its own profile.
+    /// Not always who config asked for: a host setup the mouse rejected leaves it
+    /// on its own profile.
     #[must_use]
     pub fn current_onboard_active(&self) -> Option<OnboardMemory> {
         let reading = match self.current_onboard_load() {
@@ -402,8 +388,8 @@ impl AppState {
         active_memory(reading.as_deref(), self.current_onboard_memory())
     }
 
-    /// Whether a G-series mouse's stored profile owns its report rate: its
-    /// `0x8060` takes a write only while OpenLogi controls the mouse.
+    /// A G-series mouse's `0x8060` takes a write only while OpenLogi controls the
+    /// mouse.
     #[must_use]
     pub fn current_report_rate_locked(&self) -> bool {
         self.current_onboard_supported()
@@ -415,26 +401,25 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
         self.config
-            .edit(|config| config.set_onboard_memory(&key, Some(memory)));
+            .edit(|config| config.edit_device(&key, |device| device.onboard_memory = Some(memory)));
         self.persist_and_reload("onboard memory");
         events
     }
 
-    /// Re-read the active G-series mouse now and once more after the agent has
-    /// settled, for a change made outside the Pointer tab: a binding edit can
-    /// move the mouse in or out of host mode.
+    /// For a change made outside the Pointer tab: a binding edit can move the mouse
+    /// in or out of host mode.
     pub(crate) fn refresh_onboard(cx: &mut App) {
         let supported = Self::update(cx, |state, _| {
             let key = state
                 .current_record()
                 .filter(|_| state.current_onboard_supported())
                 .map(DeviceRecord::device_key)?;
-            state.pointer.reads.refresh_onboard(&key);
+            state.pointer.reads.refresh::<OnboardState>(&key);
             Some(())
         });
         if supported.is_some() {
@@ -442,8 +427,7 @@ impl AppState {
         }
     }
 
-    /// Re-read the active mouse while the agent applies a change: early for
-    /// the usual case, and again once it has had time to settle.
+    /// Early for the usual case, and again once the agent has had time to settle.
     pub(crate) fn refresh_onboard_later(cx: &mut App) {
         const WAITS: [Duration; 2] = [Duration::from_millis(700), Duration::from_millis(1300)];
         Self::update(cx, |state, cx| {
@@ -455,10 +439,10 @@ impl AppState {
                     cx.background_executor().timer(wait).await;
                     state
                         .update(cx, |state, _| {
-                            state.pointer.reads.refresh_onboard(&key);
+                            state.pointer.reads.refresh::<OnboardState>(&key);
                             // A profile switch also changes the DPI and report rate.
-                            state.pointer.reads.retry_dpi(&key);
-                            state.pointer.reads.retry_report_rate(&key);
+                            state.pointer.reads.retry::<DpiInfo>(&key);
+                            state.pointer.reads.retry::<ReportRateInfo>(&key);
                         })
                         .ok();
                 }
@@ -466,41 +450,16 @@ impl AppState {
             .detach();
         });
     }
+}
 
-    pub(super) fn load_current_flash_bindings(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.current_flash_layout().is_none() {
-            return;
-        }
-        let Some((key, route)) = self
-            .current_record()
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_flash_bindings(key, route, self.ipc_sender(), cx);
-    }
-
-    pub(super) fn load_current_onboard(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.onboard_profiles)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_onboard(key, route, self.ipc_sender(), cx);
+impl DeviceRecord {
+    /// The binding layout of a mouse whose flash holds its bindings.
+    pub(crate) fn flash_layout(&self) -> Option<&'static GamingLayout> {
+        GamingButtons::for_device(&self.model_key, self.capabilities.as_ref())
+            .and_then(GamingButtons::flash_layout)
     }
 }
 
-/// The mode the mouse reports, or `requested` until it has been read.
 fn active_memory(
     reading: Option<&OnboardState>,
     requested: Option<OnboardMemory>,
@@ -511,12 +470,6 @@ fn active_memory(
             _ => OnboardMemory::Off,
         })
         .or(requested)
-}
-
-/// The binding layout of `record`'s mouse when its flash holds its bindings.
-fn flash_layout_of(record: &DeviceRecord) -> Option<&'static GamingLayout> {
-    GamingButtons::for_device(&record.model_key, record.capabilities.as_ref())
-        .and_then(GamingButtons::flash_layout)
 }
 
 #[cfg(test)]

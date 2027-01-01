@@ -1,0 +1,19 @@
+id: core-unit-id-owner
+language: rust
+severity: error
+message: Use openlogi_core::device::UnitId and its is_known or known methods for unit identities.
+note: UnitId owns the all-zero unknown identity. HID++ firmware codecs retain the raw four bytes.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/**
+rule:
+  any:
+    - all:
+        - any:
+            - kind: field_declaration
+            - kind: parameter
+        - regex: '\bunit(_id)?\s*:\s*(Option\s*<\s*)?\[u8;\s*4\]'
+    - all:
+        - kind: binary_expression
+        - regex: '\bunit(_id)?\s*(==|!=)\s*\[0(u8)?;\s*4\]'

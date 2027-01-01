@@ -11,7 +11,10 @@
 
 use std::num::NonZeroU8;
 
-use crate::{channel::HidppChannel, protocol::v10::Hidpp10Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
+};
 
 /// The register's address.
 const REGISTER: u8 = 0x64;
@@ -55,7 +58,7 @@ impl TryFrom<u8> for ReportInterval {
 /// Reads the report interval of the device at `device_index`.
 pub async fn read_report_interval(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<ReportInterval, Hidpp10Error> {
     let [millis, ..] = chan.read_register(device_index, REGISTER, [0; 3]).await?;
     ReportInterval::try_from(millis)
@@ -66,7 +69,7 @@ pub async fn read_report_interval(
 /// each carry a rate of their own.
 pub async fn write_report_interval(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     interval: ReportInterval,
 ) -> Result<(), Hidpp10Error> {
     chan.write_register(device_index, REGISTER, interval.to_register())
@@ -83,7 +86,10 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::{Hidpp10Error, MessageType},
+        protocol::{
+            DeviceIndex,
+            v10::{Hidpp10Error, MessageType},
+        },
     };
 
     #[test]
@@ -117,7 +123,9 @@ mod tests {
                 0x00,
             ]));
 
-            let interval = read_report_interval(&channel, 1).await.unwrap();
+            let interval = read_report_interval(&channel, DeviceIndex::new(1))
+                .await
+                .unwrap();
             assert_eq!(interval.millis(), 4);
             assert_eq!(interval.rate_hz(), 250);
         });
@@ -137,9 +145,13 @@ mod tests {
                 0x00,
             ]));
 
-            write_report_interval(&channel, 1, ReportInterval::try_from(2).unwrap())
-                .await
-                .unwrap();
+            write_report_interval(
+                &channel,
+                DeviceIndex::new(1),
+                ReportInterval::try_from(2).unwrap(),
+            )
+            .await
+            .unwrap();
 
             assert_eq!(
                 handle.written_reports(),

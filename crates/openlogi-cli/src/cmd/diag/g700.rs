@@ -14,13 +14,12 @@
 //! `set-resolution` and `set-profile` set the live registers.
 
 use std::fmt;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use atomic_write_file::AtomicWriteFile;
 use clap::{ArgGroup, Args, Subcommand};
+use openlogi_core::fs::write_atomic;
 use openlogi_hid::g700::{
     self as codec, Binding, CurrentProfile, DIRECTORY_PAGE, DpiLed, DpiMode, G700Profile,
     PAGE_SIZE, Page, ProfileDirectory, RAM_PAGE, ReportInterval, Resolution, Special,
@@ -198,10 +197,7 @@ async fn dump(args: DumpArgs) -> Result<()> {
         let mut text = serde_json::to_vec_pretty(&backup)?;
         text.push(b'\n');
         // Atomic, so an interrupted run never leaves a truncated backup.
-        let mut file = AtomicWriteFile::open(out)
-            .with_context(|| format!("open the backup {}", out.display()))?;
-        file.write_all(&text)
-            .and_then(|()| file.commit())
+        write_atomic(out, &text, None)
             .with_context(|| format!("write the backup to {}", out.display()))?;
         println!("backup: {}", out.display());
     }

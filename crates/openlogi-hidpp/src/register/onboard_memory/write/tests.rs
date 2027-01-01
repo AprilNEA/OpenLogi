@@ -9,7 +9,10 @@ use super::{
 };
 use crate::{
     channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
-    protocol::v10::{ErrorType, Hidpp10Error},
+    protocol::{
+        DeviceIndex,
+        v10::{ErrorType, Hidpp10Error},
+    },
     register::{
         current_profile::CurrentProfile,
         onboard_memory::{PAGE_SIZE, Page, directory::ProfileDirectory},
@@ -233,7 +236,8 @@ async fn device(
 }
 
 fn writer(channel: &crate::channel::HidppChannel) -> MemoryWriter<'_> {
-    MemoryWriter::new(channel, DEVICE, 5).with_ack_timeout(Duration::from_millis(100))
+    MemoryWriter::new(channel, DeviceIndex::new(DEVICE), 5)
+        .with_ack_timeout(Duration::from_millis(100))
 }
 
 fn read_frames(page: u8) -> Vec<Vec<u8>> {

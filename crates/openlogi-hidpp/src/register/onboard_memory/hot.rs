@@ -19,7 +19,10 @@ use tracing::debug;
 use super::{HALF_PAGE, HALF_PAGE_LEN, RAM_PAGE, write::StepError};
 use crate::{
     channel::{HidppChannel, HidppMessage, LONG_REPORT_LENGTH},
-    protocol::v10::{ErrorType, Hidpp10Error, MessageType},
+    protocol::{
+        DeviceIndex,
+        v10::{ErrorType, Hidpp10Error, MessageType},
+    },
 };
 
 /// The HOT control register's address.
@@ -57,12 +60,12 @@ type ChunkReport = [u8; LONG_REPORT_LENGTH - 1];
 
 /// The long reports that carry `data` to the start of [`RAM_PAGE`], in the
 /// order they go out. The last one is zero-padded, as libratbag sends it.
-fn chunk_reports(device_index: u8, data: &[u8; HALF_PAGE]) -> Vec<ChunkReport> {
+fn chunk_reports(device_index: DeviceIndex, data: &[u8; HALF_PAGE]) -> Vec<ChunkReport> {
     let (first, rest) = data.split_at(FIRST_CHUNK_DATA);
     let size = HALF_PAGE_LEN.to_be_bytes();
 
     let mut opening: ChunkReport = [0; LONG_REPORT_LENGTH - 1];
-    opening[..3].copy_from_slice(&[device_index, FIRST_CHUNK, 0]);
+    opening[..3].copy_from_slice(&[device_index.get(), FIRST_CHUNK, 0]);
     opening[3..3 + HEADER_LENGTH].copy_from_slice(&[
         TRANSFER_ID,
         RAM_PAGE,
@@ -79,7 +82,7 @@ fn chunk_reports(device_index: u8, data: &[u8; HALF_PAGE]) -> Vec<ChunkReport> {
     let mut reports = vec![opening];
     for (sequence, chunk) in (1..=u8::MAX).zip(rest.chunks(CHUNK_PAYLOAD)) {
         let mut report: ChunkReport = [0; LONG_REPORT_LENGTH - 1];
-        report[..3].copy_from_slice(&[device_index, NEXT_CHUNK, sequence]);
+        report[..3].copy_from_slice(&[device_index.get(), NEXT_CHUNK, sequence]);
         report[3..3 + chunk.len()].copy_from_slice(chunk);
         reports.push(report);
     }
@@ -90,7 +93,7 @@ fn chunk_reports(device_index: u8, data: &[u8; HALF_PAGE]) -> Vec<ChunkReport> {
 /// `ack_timeout` for each chunk's acknowledgement.
 pub(super) async fn upload(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     data: &[u8; HALF_PAGE],
     ack_timeout: Duration,
 ) -> Result<(), StepError> {
@@ -128,9 +131,14 @@ fn head(report: &HidppMessage) -> [u8; 4] {
 /// Whether `reply` answers the chunk `(sub_id, sequence)` of a transfer to
 /// `device_index`: any acknowledgement, which [`check_ack`] then holds to
 /// the sequence number, or an error report naming this chunk.
-fn answers_chunk(device_index: u8, sub_id: u8, sequence: u8, reply: &HidppMessage) -> bool {
+fn answers_chunk(
+    device_index: DeviceIndex,
+    sub_id: u8,
+    sequence: u8,
+    reply: &HidppMessage,
+) -> bool {
     let [device, reply_sub_id, third, fourth] = head(reply);
-    device == device_index
+    device == device_index.get()
         && (reply_sub_id == ACK
             || (reply_sub_id == u8::from(MessageType::Error)
                 && third == sub_id
@@ -174,7 +182,10 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::{ErrorType, Hidpp10Error},
+        protocol::{
+            DeviceIndex,
+            v10::{ErrorType, Hidpp10Error},
+        },
         register::onboard_memory::{HALF_PAGE, write::StepError},
     };
 
@@ -193,7 +204,7 @@ mod tests {
     #[test]
     fn half_a_page_goes_out_in_seventeen_numbered_chunks() {
         let data = counting_data();
-        let reports = chunk_reports(1, &data);
+        let reports = chunk_reports(DeviceIndex::new(1), &data);
         assert_eq!(reports.len(), 17, "7 bytes, then 15 × 16, then 9");
 
         let opening = reports[0];
@@ -229,9 +240,14 @@ mod tests {
                 handle.queue_response(ack(sequence));
             }
 
-            upload(&channel, 1, &counting_data(), Duration::from_secs(1))
-                .await
-                .unwrap();
+            upload(
+                &channel,
+                DeviceIndex::new(1),
+                &counting_data(),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
 
             let written = handle.written_reports();
             assert_eq!(written.len(), 18);
@@ -250,7 +266,13 @@ mod tests {
             handle.queue_response(ack(0));
             handle.queue_response(ack(0));
 
-            let result = upload(&channel, 1, &counting_data(), Duration::from_secs(1)).await;
+            let result = upload(
+                &channel,
+                DeviceIndex::new(1),
+                &counting_data(),
+                Duration::from_secs(1),
+            )
+            .await;
 
             assert!(
                 matches!(
@@ -274,7 +296,13 @@ mod tests {
             handle.queue_response(reset_ack());
             handle.queue_response(ack(0));
 
-            let result = upload(&channel, 1, &counting_data(), Duration::from_millis(50)).await;
+            let result = upload(
+                &channel,
+                DeviceIndex::new(1),
+                &counting_data(),
+                Duration::from_millis(50),
+            )
+            .await;
 
             assert!(
                 matches!(
@@ -307,7 +335,13 @@ mod tests {
                 0x00,
             ]));
 
-            let result = upload(&channel, 1, &counting_data(), Duration::from_secs(1)).await;
+            let result = upload(
+                &channel,
+                DeviceIndex::new(1),
+                &counting_data(),
+                Duration::from_secs(1),
+            )
+            .await;
 
             assert!(
                 matches!(
@@ -336,7 +370,13 @@ mod tests {
                 0x00,
             ]));
 
-            let result = upload(&channel, 1, &counting_data(), Duration::from_secs(1)).await;
+            let result = upload(
+                &channel,
+                DeviceIndex::new(1),
+                &counting_data(),
+                Duration::from_secs(1),
+            )
+            .await;
 
             assert!(
                 matches!(

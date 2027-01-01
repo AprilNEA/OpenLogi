@@ -18,14 +18,14 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
-use openlogi_camera::{AutoToggle, CameraControl, ControlRange};
-use openlogi_core::config::CameraControls;
+use gpui_kit::component::{WindowExt as _, input::InputState, v_flex};
+use openlogi_camera::{AutoToggle, CameraControl, CameraId, ControlRange, PanTilt};
+use openlogi_core::config::{CameraControls, ConfigKey};
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::control_input;
+use crate::ui::commit_slider::{CommitSlider, SliderRange, SliderUnit as _};
+use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, Typography as _};
 
 mod hardware;
@@ -33,18 +33,16 @@ mod rows;
 #[cfg(test)]
 mod tests;
 use hardware::{Cancel, Hardware, Loaded, Saved, SystemUvc, Uvc};
-use rows::{
-    ControlGroup, control_label, control_section, from_slider, lens_section, presets_bar, to_slider,
-};
+use rows::{ControlGroup, control_label, control_section, lens_section, presets_bar};
 
-/// How long to wait before reading a camera again after it could not be read.
 /// A camera another application holds becomes free without an event to wait
 /// on; the retry only fires a read if the panel is still on screen.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Built-in profiles: `values` are fractions of each control's own range, so
-/// they scale to whatever the camera reports. Auto modes all engage — the
-/// point of a preset is a good picture without babysitting.
+/// `values` are fractions of each control's own range, so they scale to
+/// whatever the camera reports. Auto modes all engage, except in `default`,
+/// which restores the device's own — the point of a preset is a good picture
+/// without babysitting.
 const BUILTIN_PROFILES: [BuiltinProfile; 3] = [
     BuiltinProfile {
         id: "default",
@@ -70,16 +68,14 @@ const BUILTIN_PROFILES: [BuiltinProfile; 3] = [
     },
 ];
 
-/// One built-in profile: an id for persistence plus range-relative targets
-/// (an empty list means "device defaults for everything").
+/// An empty list means "device defaults for everything".
 struct BuiltinProfile {
     id: &'static str,
     values: &'static [(CameraControl, f32)],
 }
 
-/// A part of the panel shown elsewhere on the tab: the preset bar above the
-/// columns, or the lens group under the preview. Views of their own because
-/// they sit apart from the panel while acting on its rows.
+/// Views of their own because they sit apart from the panel while acting on its
+/// rows.
 pub struct CameraPanelPart {
     panel: Entity<CameraControlsPanel>,
     render: fn(&mut CameraControlsPanel, &mut Context<CameraControlsPanel>) -> gpui::Div,
@@ -118,12 +114,11 @@ impl Render for CameraPanelPart {
 
 pub struct CameraControlsPanel {
     hw: Arc<Hardware>,
-    /// Persistence key (`camera:vid:pid:serial:…` or legacy `camera-<uid>`)
-    /// the rows were built for; `None` until a load lands.
-    key: Option<String>,
-    /// OS capture id used for UVC open/read/write (may change with USB port).
-    uid: Option<String>,
-    /// The background read in flight, or the retry wait after one failed.
+    /// Persistence key (`camera:vid:pid:serial:…` or legacy `camera-<uid>`);
+    /// `None` until a load lands.
+    key: Option<ConfigKey>,
+    /// OS capture id (may change with USB port).
+    uid: Option<CameraId>,
     pending: Option<Pending>,
     sliders: Vec<ControlSlider>,
     autos: Vec<AutoRow>,
@@ -139,36 +134,31 @@ struct ControlSlider {
 }
 
 impl ControlSlider {
-    /// The control value under the thumb. The slider is this panel's record of
-    /// what the hardware holds, so every row and profile reads it from here.
+    /// The slider is this panel's record of what the hardware holds, so every
+    /// row and profile reads it from here.
     fn value(&self, cx: &App) -> i32 {
         self.slider.value(cx)
     }
 
-    /// The control's bounds in the order a clamp needs them; a UVC driver may
-    /// report them reversed.
     fn bounds(&self) -> SliderRange<i32> {
-        SliderRange::new(self.range.min, self.range.max)
+        SliderRange::new(self.range.min(), self.range.max())
     }
 
-    /// Put the thumb on a value the hardware has just taken.
     fn seat(&self, value: i32, window: &mut Window, cx: &mut App) {
         self.slider.seat(value, window, cx);
     }
 }
 
-/// Live UI state for one device-supported auto mode.
 struct AutoRow {
     toggle: AutoToggle,
     on: bool,
     default: bool,
 }
 
-/// A camera the panel is loading, or waiting to retry. Replacing it drops the
-/// task, so a superseded load never lands.
+/// Replacing it drops the task, so a superseded load never lands.
 struct Pending {
-    key: String,
-    uid: String,
+    key: ConfigKey,
+    uid: CameraId,
     /// `true` while the read runs; `false` while waiting out [`RETRY_INTERVAL`].
     reading: bool,
     /// Stops a superseded load's re-apply from writing after newer edits.
@@ -181,8 +171,7 @@ impl CameraControlsPanel {
         Self::with_uvc(Arc::new(SystemUvc), cx)
     }
 
-    /// A panel whose first read returns `state`, so a layout test can render
-    /// the real rows without a camera attached.
+    /// Lets a layout test render the real rows without a camera attached.
     #[cfg(test)]
     pub(crate) fn reporting(state: openlogi_camera::CameraState, cx: &mut Context<Self>) -> Self {
         Self::with_uvc(
@@ -209,28 +198,27 @@ impl CameraControlsPanel {
         }
     }
 
-    /// The active camera's `(config_key, capture_id)`, if a webcam is selected.
-    fn active_camera(cx: &Context<Self>) -> Option<(String, String)> {
+    fn active_camera(cx: &Context<Self>) -> Option<(ConfigKey, CameraId)> {
         let record = AppState::try_read(cx)?.current_record()?;
         if !matches!(record.kind, openlogi_core::device::DeviceKind::Camera) {
             return None;
         }
-        Some((record.config_key.clone(), record.capture_id.clone()?))
+        Some((
+            record.config_key.clone(),
+            record.camera.as_ref()?.capture_id.clone(),
+        ))
     }
 
-    /// Start loading `key`'s rows unless they are built or already loading.
     /// The parent renders this panel only while the camera is on screen, so
-    /// render is the lifecycle switch, as for the preview: the UVC read and the
-    /// saved-state re-apply run on the background executor, and the panel shows
-    /// nothing until [`Self::finish_load`] publishes the result.
-    fn ensure_built(&mut self, key: &str, uid: &str, cx: &mut Context<Self>) {
-        if self.key.as_deref() == Some(key) && self.uid.as_deref() == Some(uid) {
+    /// render is the lifecycle switch, as for the preview.
+    fn ensure_built(&mut self, key: &ConfigKey, uid: &CameraId, cx: &mut Context<Self>) {
+        if self.key.as_ref() == Some(key) && self.uid.as_ref() == Some(uid) {
             return;
         }
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| p.key == key && p.uid == uid)
+            .is_some_and(|p| &p.key == key && &p.uid == uid)
         {
             return;
         }
@@ -254,7 +242,7 @@ impl CameraControlsPanel {
                 .collect(),
         });
         let hw = self.hw.clone();
-        let read_uid = uid.to_string();
+        let read_uid = uid.clone();
         let cancel = Cancel::default();
         let canceled = cancel.flag();
         let task = cx.spawn(async move |panel, cx| {
@@ -267,18 +255,17 @@ impl CameraControlsPanel {
                 .ok();
         });
         self.pending = Some(Pending {
-            key: key.to_string(),
-            uid: uid.to_string(),
+            key: key.clone(),
+            uid: uid.clone(),
             reading: true,
             _cancel: cancel,
             _task: task,
         });
     }
 
-    /// Build the rows from a finished load. An unreachable camera (unplugged,
-    /// or seized by another app) or an unknown post-failure state builds
-    /// nothing and schedules a retry, rather than caching an empty panel that
-    /// never rebuilds once the device returns.
+    /// An unreachable camera (unplugged, or seized by another app) or an
+    /// unknown post-failure state builds nothing and schedules a retry, rather
+    /// than caching an empty panel that never rebuilds once the device returns.
     fn finish_load(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         let Some(Pending { key, uid, .. }) = self.pending.take() else {
             return;
@@ -324,25 +311,23 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// Build one control's slider (seeded to `shown`), wire its release-writes
-    /// to the device, and push it onto the panel.
     fn push_control_slider(
         &mut self,
         control: CameraControl,
         range: ControlRange,
         shown: i32,
-        uid: &str,
-        key: &str,
+        uid: &CameraId,
+        key: &ConfigKey,
         cx: &mut Context<Self>,
     ) {
-        let uid_for_event = uid.to_string();
-        let key_for_event = key.to_string();
+        let uid_for_event = uid.clone();
+        let key_for_event = key.clone();
         // A drag updates the label; the USB write lands once on release so we
         // don't flood the camera with intermediate values. UVC ranges can be
         // entirely negative (exposure reports e.g. -11..-2), which
         // `SliderRange` builds in the order `SliderState` tolerates.
         let slider = CommitSlider::new(
-            SliderRange::new(range.min, range.max),
+            SliderRange::new(range.min(), range.max()),
             shown,
             cx,
             move |panel: &mut Self, v, cx| {
@@ -357,15 +342,14 @@ impl CameraControlsPanel {
         });
     }
 
-    /// One slider release: write the value — taking the control over to manual
-    /// first when its auto mode owns it (the camera rejects gated values, and
-    /// grabbing the slider *is* the take-over gesture, as in G HUB) — then
-    /// persist exactly what the device took.
+    /// Takes the control over to manual first when its auto mode owns it: the
+    /// camera rejects gated values, and grabbing the slider *is* the take-over
+    /// gesture, as in G HUB.
     fn commit_release(
         &mut self,
         control: CameraControl,
-        uid: &str,
-        key: &str,
+        uid: &CameraId,
+        key: &ConfigKey,
         v: i32,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -398,9 +382,9 @@ impl CameraControlsPanel {
         true
     }
 
-    /// Show an exact-value editor for a control whose slider is awkward to
-    /// position precisely. The device's reported range remains authoritative:
-    /// unsupported values leave the dialog open rather than being rounded.
+    /// For a control whose slider is awkward to position precisely. The
+    /// device's reported range remains authoritative: unsupported values leave
+    /// the dialog open rather than being rounded.
     pub(super) fn open_value_dialog(
         &mut self,
         ix: usize,
@@ -433,17 +417,12 @@ impl CameraControlsPanel {
                             .text_color(theme::palette(cx).text_muted)
                             .child(tr!(
                                 "camera.supported_range",
-                                min => range.min.to_string(),
-                                max => range.max.to_string()
+                                min => range.min().to_string(),
+                                max => range.max().to_string()
                             )),
                     ),
                 )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr!("common.save"))
-                        .cancel_text(tr!("common.cancel"))
-                        .show_cancel(true),
-                )
+                .footer(save_cancel_footer())
                 .on_ok({
                     let input = input.clone();
                     let panel = panel.clone();
@@ -459,9 +438,7 @@ impl CameraControlsPanel {
         });
     }
 
-    /// Write a typed value through the same path as a slider release, then
-    /// seat the thumb on it. Rejects values outside the device's range, and a
-    /// stale `ix` if the panel rebuilt while the dialog was open.
+    /// `ix` is stale if the panel rebuilt while the dialog was open.
     fn set_exact_value(
         &mut self,
         ix: usize,
@@ -486,14 +463,46 @@ impl CameraControlsPanel {
         true
     }
 
-    /// The current auto state gating `control`, if the device has that toggle.
     fn auto_state_for(&self, control: CameraControl) -> Option<bool> {
         let toggle = control.auto_toggle()?;
         self.autos.iter().find(|a| a.toggle == toggle).map(|a| a.on)
     }
 
-    /// Flip one auto mode. Turning auto off re-asserts the slider's value so
-    /// the hardware ends where the UI shows, in the same device-open.
+    /// On a digital pan/tilt camera (StreamCam) at minimum zoom, the crop
+    /// window fills the sensor: the camera stores the value, but the picture
+    /// does not move until zoom goes up. A camera not confirmed digital, a
+    /// motorised PTZ camera among them, keeps pan and tilt at every zoom.
+    fn pan_tilt_locked(&self, control: CameraControl, cx: &App) -> bool {
+        matches!(control, CameraControl::Pan | CameraControl::Tilt)
+            && Self::active_pan_tilt(cx) == Some(PanTilt::Digital)
+            && self.zoom_at_minimum(cx)
+    }
+
+    fn active_pan_tilt(cx: &App) -> Option<PanTilt> {
+        Some(
+            AppState::try_read(cx)?
+                .current_record()?
+                .camera
+                .as_ref()?
+                .pan_tilt,
+        )
+    }
+
+    fn pan_tilt_locked_now(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .any(|slider| self.pan_tilt_locked(slider.control, cx))
+    }
+
+    fn zoom_at_minimum(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .find(|s| s.control == CameraControl::Zoom)
+            .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min())
+    }
+
+    /// Turning auto off re-asserts the slider's value so the hardware ends
+    /// where the UI shows, in the same device-open.
     fn toggle_auto(&mut self, ix: usize, cx: &mut Context<Self>) {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
@@ -525,10 +534,9 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// Reset every control and auto mode to the device defaults, in one
-    /// batched device-open. All rows persist together or not at all — a
-    /// per-row loop would silently skip the remaining rows once a failure
-    /// invalidated the panel, leaving a mix of reset and stale saved values.
+    /// All rows persist together or not at all — a per-row loop would silently
+    /// skip the remaining rows once a failure invalidated the panel, leaving a
+    /// mix of reset and stale saved values.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
@@ -555,11 +563,9 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// After a successful batched write: mirror `autos` + `values` onto the
-    /// rows, re-seat the sliders, and persist everything to the config.
     fn commit_batch(
         &mut self,
-        key: &str,
+        key: &ConfigKey,
         autos: &[(AutoToggle, bool)],
         values: &[(CameraControl, i32)],
         window: &mut Window,
@@ -578,8 +584,6 @@ impl CameraControlsPanel {
         AppState::apply(cx, |state| state.commit_camera_settings(key, autos, values));
     }
 
-    /// Reset one control to its device default — auto mode back to the
-    /// device's default state, the value re-seated and persisted.
     fn reset_control(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
@@ -618,9 +622,6 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// Apply a built-in or saved profile: compute each control's target, push
-    /// everything to the hardware in one batched open, re-seat the sliders,
-    /// persist the values, and remember the selection.
     fn apply_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(key), Some(uid)) = (self.key.clone(), self.uid.clone()) else {
             return;
@@ -628,9 +629,6 @@ impl CameraControlsPanel {
         let custom =
             AppState::try_read(cx).map_or_else(Default::default, |s| s.camera_profiles(&key));
 
-        // Auto targets: built-ins engage every auto mode except Default, which
-        // restores the device's own default states; customs use their snapshot
-        // (falling back to the current state for toggles they don't record).
         let mut autos: Vec<(AutoToggle, bool)> = Vec::new();
         let mut values: Vec<(CameraControl, i32)> = Vec::new();
         if let Some(builtin) = BUILTIN_PROFILES.iter().find(|p| p.id == id) {
@@ -659,8 +657,8 @@ impl CameraControlsPanel {
                     .iter()
                     .find(|(c, _)| *c == slider.control)
                     .map_or(fallback, |(_, pct)| {
-                        let span = to_slider(slider.range.max - slider.range.min);
-                        slider.range.min + from_slider(span * pct)
+                        let span = (slider.range.max() - slider.range.min()).to_slider();
+                        slider.range.min() + i32::from_slider(span * pct)
                     });
                 values.push((slider.control, slider.bounds().clamp(target)));
             }
@@ -692,7 +690,6 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// The current control values + auto states as a profile snapshot.
     fn snapshot(&self, cx: &Context<Self>) -> CameraControls {
         let mut snap = CameraControls::default();
         for slider in &self.sliders {
@@ -706,9 +703,9 @@ impl CameraControlsPanel {
         snap
     }
 
-    /// Keep the active *custom* profile tracking live edits: any slider or
-    /// auto change writes back into its snapshot, so a profile is always what
-    /// you last saw while it was selected. Built-ins are never edited.
+    /// Any slider or auto change writes back into the active custom profile, so
+    /// a profile is always what you last saw while it was selected. Built-ins
+    /// are never edited.
     fn sync_active_custom(&self, cx: &mut Context<Self>) {
         let Some(key) = self.key.clone() else {
             return;
@@ -717,7 +714,6 @@ impl CameraControlsPanel {
         AppState::apply(cx, |state| state.sync_active_camera_profile(&key, snap));
     }
 
-    /// Recover after a batched device write failed partway through.
     /// `apply_settings` is not atomic (it writes the auto mode, then the value,
     /// in one open), so a partial failure can leave the hardware between the old
     /// and new state. Drop the cached rows so the panel rebuilds from the
@@ -732,8 +728,6 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// Save the current control values + auto states as a new custom profile
-    /// (auto-named `Custom N`) and mark it active.
     fn save_profile(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.key.clone() else {
             return;
@@ -755,8 +749,7 @@ impl CameraControlsPanel {
         cx.notify();
     }
 
-    /// Delete a saved custom profile. The hardware keeps whatever it's set to —
-    /// only the snapshot (and, if it named this profile, the selection) goes.
+    /// The hardware keeps whatever it's set to.
     fn delete_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(key) = self.key.clone() else {
             return;
@@ -766,7 +759,6 @@ impl CameraControlsPanel {
     }
 }
 
-/// One scripted camera read for [`CameraControlsPanel::reporting`].
 #[cfg(test)]
 struct ScriptedRead(std::sync::Mutex<Option<openlogi_camera::CameraState>>);
 
@@ -774,7 +766,7 @@ struct ScriptedRead(std::sync::Mutex<Option<openlogi_camera::CameraState>>);
 impl hardware::Uvc for ScriptedRead {
     fn read_camera_state(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
     ) -> Result<openlogi_camera::CameraState, openlogi_camera::ControlError> {
         self.0
             .lock()
@@ -785,7 +777,7 @@ impl hardware::Uvc for ScriptedRead {
 
     fn apply_settings(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         _autos: &[(AutoToggle, bool)],
         _values: &[(CameraControl, i32)],
     ) -> Result<(), openlogi_camera::ControlError> {
@@ -794,7 +786,7 @@ impl hardware::Uvc for ScriptedRead {
 
     fn set_control(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         _control: CameraControl,
         _value: i32,
     ) -> Result<(), openlogi_camera::ControlError> {

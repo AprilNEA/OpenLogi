@@ -1,0 +1,11 @@
+id: xtask-development-identity-owner
+language: rust
+severity: error
+message: Use macos::dev_bundle::signing::development_identity so both dev bundle paths keep the same certificate.
+files:
+  - xtask/**/*.rs
+ignores:
+  - xtask/src/commands/macos/dev_bundle/signing.rs
+rule:
+  kind: string_literal
+  regex: '(Apple Development:|security find-identity)'

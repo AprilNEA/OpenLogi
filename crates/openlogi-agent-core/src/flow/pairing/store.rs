@@ -1,9 +1,5 @@
-//! Saving a paired computer as a `[[flow.peers]]` entry.
-//!
-//! The save goes through [`ConfigEdit`], as `openlogi api --save` and the
-//! agent's own device settings do: it refuses to overwrite a file that
-//! changed since it was read, so a conflict reads the file again and merges
-//! the peer into it.
+//! [`ConfigEdit`] refuses to overwrite a file that changed since it was read,
+//! so a conflict reads the file again and merges the peer into it.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,21 +11,16 @@ use openlogi_flow::pairing::{PeerKeyStore, PersistPeerKeyError};
 use openlogi_flow::sas::PublicKey;
 use thiserror::Error;
 
-/// How many times a save reads the file again after another writer changed
-/// it.
 const SAVE_RETRIES: u32 = 5;
-/// The name a computer that names itself nothing is saved under.
 const UNNAMED_PEER: &str = "Computer";
-/// The longest saved peer name, in characters.
-const MAX_PEER_NAME: usize = 64;
 
 /// A computer to save as a Flow peer.
 #[derive(Clone, Copy, Debug)]
 pub struct PairedPeer<'a> {
     /// The key the pairing ceremony authenticated.
     pub public_key: FlowPublicKey,
-    /// The name the computer gave itself. It is made a valid, unused peer
-    /// name before saving.
+    /// The name the computer gave itself. It is made a valid, unused peer name
+    /// before saving.
     pub name: &'a str,
     /// The address the user typed to pair by, if any. Its host is saved for
     /// the Flow runtime to dial when mDNS cannot find the computer; its port,
@@ -48,11 +39,7 @@ pub enum SavePeerError {
     Flow(#[from] FlowConfigError),
 }
 
-/// Save `peer` in the `[[flow.peers]]` of the config at `path`, with no
-/// screen edge, and answer the name it is saved under.
-///
 /// A key already saved keeps its entry and name, and gains `peer.address`.
-/// The file is rewritten only when something changed.
 pub fn save_peer(path: &Path, peer: &PairedPeer<'_>) -> Result<FlowPeerName, SavePeerError> {
     let mut retries = 0;
     loop {
@@ -71,8 +58,7 @@ pub fn save_peer(path: &Path, peer: &PairedPeer<'_>) -> Result<FlowPeerName, Sav
     }
 }
 
-/// `flow` with `peer` saved in it, or `None` when `flow` already holds
-/// everything `peer` would add, and the name `peer` has there.
+/// `None` when `flow` already holds everything `peer` would add.
 fn with_peer(
     flow: FlowConfig,
     peer: &PairedPeer<'_>,
@@ -101,16 +87,9 @@ fn with_peer(
     Ok((Some(FlowConfig::try_from(parts)?), name))
 }
 
-/// `wanted` as a valid peer name that no saved peer uses: without control
-/// characters or surrounding space, at most [`MAX_PEER_NAME`] characters, and
-/// numbered ` (2)`, ` (3)`, … when it is taken.
 fn unused_name(wanted: &str, saved: &[FlowPeer]) -> FlowPeerName {
-    let cleaned: String = wanted
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(MAX_PEER_NAME)
-        .collect();
-    let base = match cleaned.trim() {
+    let cleaned = super::shown_name(wanted);
+    let base = match cleaned.as_str() {
         "" => UNNAMED_PEER,
         trimmed => trimmed,
     };
@@ -130,8 +109,7 @@ fn unused_name(wanted: &str, saved: &[FlowPeer]) -> FlowPeerName {
     }
 }
 
-/// The host of an address the user typed to pair by, saved as the peer's
-/// address: the Flow runtime dials it on its own port, not the pairing one.
+/// The Flow runtime dials the host on its own port, not the pairing one.
 fn address_hint(address: &str) -> Option<String> {
     let address = address.trim();
     if let Ok(socket) = address.parse::<SocketAddr>() {
@@ -155,15 +133,13 @@ fn address_hint(address: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
-/// The ceremony's [`PeerKeyStore`]: saves the peer in `config.toml` when
-/// both users confirmed. Saving blocks on the disk, so the session runs the
-/// steps that use this store on a blocking thread.
+/// Saving blocks on the disk, so the session runs the steps that use this
+/// store on a blocking thread.
 pub(super) struct ConfigPeerStore {
     /// `None` saves to the user's config file.
     pub(super) path: Option<PathBuf>,
     pub(super) name: String,
     pub(super) address: Option<String>,
-    /// The name the peer was saved under, once it was.
     pub(super) saved: Option<FlowPeerName>,
 }
 
@@ -205,9 +181,6 @@ mod tests {
         }
     }
 
-    /// A new computer gets an entry and no edge; a second one with the same
-    /// name is numbered; pairing a saved key again keeps its entry and adds
-    /// the new address; everything else in the file stays.
     #[test]
     fn paired_computers_are_merged_into_the_existing_config() {
         let dir = tempfile::tempdir().expect("temporary directory");

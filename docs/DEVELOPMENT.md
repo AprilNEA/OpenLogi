@@ -5,9 +5,9 @@ build instructions, see the [README](../README.md).
 
 ## Toolchain
 
-- Stable Rust (Edition 2024, MSRV 1.99 — the floor tracks current stable)
+- Stable Rust (Edition 2024, MSRV 1.100 — the floor tracks current stable)
 - macOS: Xcode 26+ with the optional **Metal Toolchain** component. The Metal
-  Toolchain is what GPUI's `gpui_macos` build script compiles shaders with; the
+  Toolchain is what GPUI's `gpui_platform_apple` build script compiles shaders with; the
   version floor is `actool`, which packaging uses to compile the app icon from
   its Icon Composer document. `OPENLOGI_DEVELOPER_DIR` overrides which Xcode is
   used when several are installed.
@@ -42,7 +42,8 @@ and keep working.
 
 `devenv.nix` provisions sccache, the stable Rust toolchain, platform libraries,
 nfpm on Linux, and the macOS packaging/env helpers GPUI needs
-(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). Tasks:
+(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). It does not run on Intel Macs,
+which nixpkgs no longer supports; build without Nix on those. Tasks:
 
 ```sh
 devenv tasks run openlogi:gui      # run the desktop app
@@ -59,7 +60,7 @@ After a `devenv.nix` change, reload direnv so the new env takes effect:
 direnv reload    # or: exit your shell and `cd` back in
 ```
 
-Without that, GPUI's `gpui_macos` build script can't find Apple's `metal`
+Without that, GPUI's `gpui_platform_apple` build script can't find Apple's `metal`
 shader compiler, and link errors about missing `_write` / `_sysconf` /
 `_waitpid` symbols show up because the Nix `apple-sdk-14.4` stub doesn't
 expose `libSystem` the way Apple's real linker wants.
@@ -81,10 +82,6 @@ The package expression and NixOS module live beside the other Linux packaging
 inputs in `packaging/linux/`. `nix fmt` formats all Nix expressions through the
 Flake's pinned formatter. It takes no Flake argument, so run it from
 `packaging/`.
-
-The root `flake.nix` is a deprecated alias for existing
-`github:AprilNEA/OpenLogi` inputs. It has no committed lock file, prints a
-warning on every evaluation, and will be removed in a later release.
 
 ### Dev app bundle (macOS)
 
@@ -130,6 +127,10 @@ To install the CLI binary on `PATH`:
 ```sh
 cargo install --path crates/openlogi
 ```
+
+### Input-hook recovery
+
+While mouse capture is enabled and the Accessibility watcher reports a grant, the agent retries failed hook installations, including the first attempt. Retries use the same backoff as a hook that stopped after installation. The retry timer runs without watcher events. The watcher's latest report remains the permission authority: a native installation failure schedules another attempt without changing that report. A reported revocation or disabled mouse capture cancels retries; changing the capture setting requires an agent restart.
 
 ### macOS input-hook safety
 
@@ -183,6 +184,8 @@ fail 3 error         # the keyboard stays online, but every request fails
 lock caps on         # the overlay shows the Caps Lock indicator
 backlight 2 4        # the overlay shows backlight level 2 of 4
 flow link Work PC unstable  # a saved Flow peer's link: connected, unstable, or lost
+flow edge no-pointer # why no edge can switch from here: no-pointer, capture-off,
+                     # no-hook, or on
 flow incoming        # with Flow pairing open, a computer pairs with this one
 flow confirm         # the other computer's user confirms the code first
 flow fail timeout    # the attempt fails: cancel, mismatch, timeout, unreachable,
@@ -272,74 +275,30 @@ input hooks, or the macOS build.
 
 ## Project layout
 
-```
-crates/
-  openlogi/         the `openlogi` binary — a thin wrapper over openlogi-cli
-  openlogi-core/    types, config (TOML), paths, button + action catalog — no HID, no async
-  openlogi-inject/  OS input synthesis: CGEvent, uinput/MPRIS, and SendInput
-  openlogi-hidpp/   vendored HID++ protocol crate (lib name `hidpp`)
-  openlogi-hid/     device discovery, HID++ reads/writes, and control capture over async-hid
-  openlogi-assets/  device-render registry schema + cached HTTP fetch from OpenLogi asset mirrors
-  openlogi-cli/     CLI implementation: command tree + `run()`, called by the `openlogi` binary
-  openlogi-flow/    Flow protobuf protocol, framing, pairing, identity, and QUIC transport
-  openlogi-agent-core/  shared orchestration + the agent/GUI IPC contract
-  openlogi-agent/   the `openlogi-agent` binary — background agent owning device I/O and the hook
-  openlogi-hook/    OS mouse hook: macOS CGEventTap, Linux evdev/uinput, Windows WH_MOUSE_LL
-  openlogi-ui/      presentation shared by the two GPUI processes: ring geometry/icons,
-                    the GPUI asset source, locale negotiation — gpui, no gpui-component
-  openlogi-desktop/     the `openlogi-desktop` binary — GPUI + gpui-component IPC client
-  openlogi-overlay/ the `openlogi-overlay` binary — the cursor-centred Actions Ring
-```
+The [architecture map](../AGENTS.md#architecture) lists every workspace crate and its owner. [proofs/README.md](../proofs/README.md) describes the Lean 4 models and proofs of selected algorithms.
 
 ## Agent guidance
 
-Shared rules have one tracked source: [`.agents/rules/`](../.agents/rules/).
-Edit and link those `.md` files, not a client-specific copy. The tracked
-`.claude/rules` symlink points to `../.agents/rules` inside the checkout.
-Existing references to `.claude/rules/<name>.md` still resolve through that alias.
-Crate-specific contracts stay in each crate's `AGENTS.md`; task workflows stay
-in `.agents/skills/`. No rule generator or install step is required.
+A rule lives in the `AGENTS.md` of the directory it governs, and a task workflow in
+[`.agents/skills/`](../.agents/skills/). Edit and link those files, not a
+client-specific copy. No rule generator or install step is required.
 
-The root [AGENTS.md](../AGENTS.md) holds global instructions and the rule index.
-`.claude/CLAUDE.md` imports only that entrypoint. Claude Code discovers `.md`
-rules through `.claude/rules` and uses their `paths` metadata for conditional
-loading.
-Other clients must follow the index; `.agents/rules/` is not a universal
-automatic discovery path. Keep the index as ordinary Markdown links: importing
-every rule from the root would load unrelated guidance into Claude's context.
+The root [AGENTS.md](../AGENTS.md) holds global instructions and indexes the rest.
+Amp and Claude Code load a directory's `AGENTS.md` when they read a file below it.
+Amp subagents and some other clients load only the root file, so they follow the
+index. Keep the index as ordinary Markdown links: importing every guide from the root
+would load unrelated guidance into the context.
 
-### Check the checkout and client loading
+Skills copied from other projects are in
+[`.agents/skills/external/`](../.agents/skills/external/README.md), unmodified. Put a
+personal skill in `.agents/skills/local/<name>/`, which Git ignores.
 
-From the repository root, in a POSIX shell or Git Bash:
-
-```sh
-git ls-files --stage -- .claude/rules .agents/rules
-test -L .claude/rules && test -f .claude/rules/rust.md
-readlink .claude/rules
-```
-
-Expect regular rule files under `.agents/rules/` and one `120000` entry
-for `.claude/rules`, whose link target is `../.agents/rules`. The file checks
-must succeed too: the index mode alone does not prove a working symlink.
-
-On Windows, enable Developer Mode or obtain symlink creation permission before
-cloning with `git clone -c core.symlinks=true <repository-url> <new-directory>`.
-With `core.symlinks=false`, Git writes a text file containing the target instead
-of a directory link; Claude cannot discover the rules through it. Changing the
-config alone does not repair an existing checkout. Preserve local changes and
-use a fresh symlink-enabled checkout. Until then, read the canonical rules via
-the root index; do not replace the alias with independently maintained copies.
-
-Verify loading in the client, not only the filesystem. In a fresh Claude Code
-session, use `/context` or an `InstructionsLoaded` hook to inspect loaded files:
-
-- Read `README.md`: Rust and GUI path rules should not load solely from that read.
-- Read `crates/openlogi-core/src/lib.rs`: the Rust rule should load, but not GUI.
-- Read `crates/openlogi-desktop/src/app.rs`: the GUI rule should now load too.
-
-Follow [Claude's loading diagnostics](https://code.claude.com/docs/en/memory#troubleshoot-memory-issues)
-if those results differ. Filesystem checks and unchanged `paths` metadata are
-not evidence that a particular client version loaded the rules correctly.
+Claude Code 2.1.277 and later reads the root and crate `AGENTS.md` files directly.
+It does not discover `.agents/skills/`, so open the `SKILL.md` that the root index
+links. By default it ignores `AGENTS.md` when the working directory or a directory
+above it has a `CLAUDE.md` or `CLAUDE.local.md`. To keep a personal
+`CLAUDE.local.md`, set **Project instructions** to `claude-md-and-agents-md` in
+`/config`.
 
 ## Local CI
 
@@ -355,13 +314,13 @@ devenv tasks run openlogi:ci                 # same, from devenv
 
 The runner sets `RUSTFLAGS=-D warnings` the way CI does. Jobs that need another
 OS are reported as skipped; a skip is not a pass. The full job map (and which
-diff requires which job) is [`.agents/rules/ci.md`](../.agents/rules/ci.md).
+diff requires which job) is [`.github/AGENTS.md`](../.github/AGENTS.md).
 
-For structural searches and guard changes, use the [ast-grep skill](../.agents/skills/ast-grep/SKILL.md). The [guard workflow](../.agents/rules/ci.md#ast-grep-rules) defines placement beside the owner, root discovery, and verification.
+To add or change a single-source-of-truth guard, follow the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill: it defines placement beside the owner, registration, and verification. For structural searches, use the [ast-grep](../.agents/skills/external/ast-grep/SKILL.md) skill.
 
 ### Pre-push gate
 
-Before pushing, read [the local gate and push checklist](../.agents/rules/ci.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
+Before pushing, read [the local gate and push checklist](../.github/AGENTS.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
 That file owns tier selection, exact commands, and additional checks required by
 the diff. `devenv tasks run openlogi:check` runs the full host-OS tier, not the
 whole CI pipeline. A Rust-bearing rebase or conflict resolution requires the
@@ -445,8 +404,7 @@ positioned at `(212, 250)` for `OpenLogi.app` and `(548, 250)` for
 
 ## Packaging Linux `.deb` / `.rpm` / `.pkg.tar.zst`
 
-Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`; the package arch is
-derived from the host (override with `PKG_ARCH`):
+Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`. The package architecture comes from the host; xtask sets `PKG_ARCH` for nfpm internally, overriding any inherited value.
 
 ```sh
 cargo run -p xtask -- linux package
@@ -499,14 +457,17 @@ The desktop app probes once in the background and publishes the typed
 Settings → Updates displays the result as **Installation source**, separately
 from the update download source. An open window refreshes when detection
 completes or the interface language changes.
-This is an ownership snapshot, not download provenance or an update policy;
-the updater does not yet change behavior based on it.
+This is an ownership snapshot, not download provenance. The updater uses it for
+one decision: a portable Windows copy, or any copy while detection is pending,
+does not install an update on quit (see
+[Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
-  the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
-  checks both standard prefixes, `HOMEBREW_PREFIX`, and prefixes discoverable
-  from `PATH`, without executing brew. An undiscoverable custom prefix cannot
-  be recognized. Other macOS bundles report `MacAppBundle`, not "DMG".
+  the running bundle, distinguishing `openlogi`, `openlogi@latest` and
+  `openlogi@beta`. It checks both standard prefixes, `HOMEBREW_PREFIX`, and
+  prefixes discoverable from `PATH`, without executing brew. An undiscoverable
+  custom prefix cannot be recognized. Other macOS bundles report
+  `MacAppBundle`, not "DMG".
 - **Linux:** recognizes a resolved `/nix/store/` executable, or queries dpkg,
   rpm, and pacman for ownership of the exact executable by `openlogi`.
   Package queries are read-only, with a two-second timeout per command.
@@ -589,6 +550,22 @@ Sparkle that fails to load fall back to the engine and `latest.json`.
 `latest.json` and the DMG minisigs keep being published: bundles from before
 Sparkle read only that manifest, and they update into a Sparkle bundle through
 it.
+
+### Windows: the MSI installs on quit
+
+The engine downloads the MSI and installs it when the user closes OpenLogi or
+picks **Restart to Update**. msiexec can replace the files only after the GUI
+has exited, so gpui-updater starts it from a hidden process that waits for the
+exit, and msiexec logs to `<package>.log` beside the download. Only a normal
+quit installs. The tray's Quit terminates the GUI, and gpui-updater skips the
+install while Windows shuts down or logs off, because an interrupted upgrade
+could leave no version installed. Either way the next check downloads the
+update again. A portable copy also gets the MSI, which installs a second copy
+(#2298), so it installs only through **Restart to Update**.
+
+The MSI has to stop the agent to replace it. After an upgrade at reduced UI (an
+in-app update, or msiexec with `/passive` or `/qn`) its `StartAgent` action
+starts the new agent, because no GUI may be left to do it.
 
 ### Release secrets: 1Password Environments and the `release` environment
 

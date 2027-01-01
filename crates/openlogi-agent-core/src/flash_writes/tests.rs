@@ -32,7 +32,7 @@ fn job(intents: &[SlotIntent]) -> FlashJob {
 /// A request of `intents` for the played profile of `owner`'s mouse.
 fn job_of(owner: &str, intents: &[SlotIntent]) -> FlashJob {
     FlashJob::bindings(FlashBindingsRequest {
-        owner: owner.into(),
+        owner: ConfigKey::legacy_model(owner),
         pages: BTreeMap::from([(PLAYED, intents.to_vec())]),
     })
 }
@@ -124,7 +124,7 @@ fn a_profile_whose_configuration_is_gone_is_written_back_to_keep() {
     queue.request(
         route(1),
         FlashJob::bindings(FlashBindingsRequest {
-            owner: OWNER.into(),
+            owner: ConfigKey::legacy_model(OWNER),
             pages: BTreeMap::new(),
         }),
         now,
@@ -145,7 +145,7 @@ fn only_a_written_profile_is_recorded() {
     queue.request(
         route(1),
         FlashJob::bindings(FlashBindingsRequest {
-            owner: OWNER.into(),
+            owner: ConfigKey::legacy_model(OWNER),
             pages: BTreeMap::from([
                 (2, vec![SlotIntent::Agent]),
                 (PLAYED, vec![SlotIntent::Keep]),

@@ -19,12 +19,12 @@ test-support = []
 # all, and CI's `wasm (portable crates)` job holds this manifest to it. Adding
 # a dependency that cannot build for `wasm32-unknown-unknown` breaks that job.
 [dependencies]
-hidpp = { workspace = true }
-openlogi-core = { version = "0.9.0", path = "../openlogi-core", default-features = false }
+hidpp = { workspace = true, features = ["serde"] }
+openlogi-core = { version = "0.9.1", path = "../openlogi-core", default-features = false }
 openlogi-device-registry = { workspace = true }
 openlogi-fixture = { workspace = true }
 futures-lite = { workspace = true }
-futures-concurrency = "7"
+futures-concurrency = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -32,7 +32,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 serde_json.workspace = true
-tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

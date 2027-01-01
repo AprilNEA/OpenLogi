@@ -6,6 +6,12 @@ OpenLogi stores settings as plain TOML. The GUI and agent read the same file:
   `~/.config/openlogi/config.toml`)
 - Windows: `%USERPROFILE%\.config\openlogi\config.toml`
 
+Alongside `config.toml`, the settings window saves its last normal position and
+size to `window-state.json` (macOS, Windows, and Linux X11; clamped to the
+matching or primary display's work area, while maximized/fullscreen windows
+keep the last normal frame). On GNOME Wayland, the companion extension stores
+that placement in `gnome-window-state.json`.
+
 The complete, tested example is [config.example.toml](config.example.toml).
 Copy only the sections you need and replace its example physical device keys
 with keys already written by OpenLogi for your devices.
@@ -15,6 +21,8 @@ with keys already written by OpenLogi for your devices.
 The GUI writes atomically and keeps `config.toml.backup.1` through
 `config.toml.backup.5`. Existing comments and formatting are retained when the
 GUI updates known fields.
+
+Device settings follow the physical device across its recorded connections. Conflicting DPI, SmartShift, lighting, or wheel-resolution values from legacy entries remain as per-connection overrides. Saving one of these settings, or scroll inversion, in the GUI, tray, or CLI updates the device default and clears only the current connection's override of that setting. Other connections keep their overrides. A legacy scroll-inversion opt-in becomes a device default so it also applies on newly discovered connections.
 
 When `config.toml` is a symbolic link, saves update its target and preserve
 the link. A missing target and its parent directories are created. Backups stay
@@ -56,15 +64,26 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
+sync on.
+v12 also adds the microphone indicator settings. A v11 file without them loads
+with the indicator off.
+v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
 
-- startup, update, menu-bar / tray, input-capture, and asset-download toggles
+- startup, update, input-capture, and asset-download toggles
+- `show_in_menu_bar` controls the macOS menu-bar icon and the Windows tray icon.
+  On macOS, if the icon stays enabled but has no host window, OpenLogi can offer
+  to recreate it once. Click **Open Menu Bar Settings…** to check the OpenLogi
+  switch without dismissing the alert. Return to the alert and click **Try again**.
+  OpenLogi never changes the system setting. To retry later,
+  turn **Show in menu bar** off and back on in OpenLogi.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
   optional theme names, and optional UI radius
@@ -130,12 +149,24 @@ optional physical device key.
   is back on. A notice already on screen still closes on its own.
 - `lock_key_notifications` (default `true`): when a keyboard with the HID++
   `LockKeyState` feature (`0x4220`) reports Caps Lock turning on or off, the
-  agent shows an indicator in the centre of the screen for 1.5 seconds. On
-  Windows and Linux it does the same for Num Lock and Scroll Lock. macOS gives
-  those two keys no meaning, so they show nothing there. A change replaces the
-  one on screen. The state a keyboard reports when it connects is not
-  announced. With the setting off the agent shows nothing, and an indicator
-  already on screen still closes on its own. Fn Lock is not shown.
+  agent shows an indicator at the bottom of the primary display for 1.5
+  seconds. On Windows and Linux it does the same for Num Lock and Scroll Lock.
+  macOS gives those two keys no meaning, so they show nothing there. A change
+  replaces the one on screen. The state a keyboard reports when it connects is
+  not announced. With the setting off the agent shows nothing, and an indicator
+  already on screen still closes on its own. Fn Lock is not shown. The keyboard
+  backlight indicator opens in the same place. While a low-battery notice is
+  showing on that display, both open above it, and a notice that appears later
+  closes them. On Wayland the compositor picks the display, and one without
+  layer-shell support picks the position too.
+- `microphone_mute_indicator` (default `false`, macOS only): show a badge while
+  the default input's Core Audio master mute property reports muted.
+  `microphone_indicator_show_text` (default `true`) includes the label; set it
+  to `false` for an icon-only badge. `microphone_indicator_position` defaults
+  to `top_right` and also accepts `top_left`, `top_center`, `middle_left`,
+  `middle_right`, `bottom_left`, `bottom_center`, and `bottom_right`. The badge
+  appears on each display. An app's own software mute may not change this
+  property, and an unreadable property hides the badge.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →
@@ -165,6 +196,15 @@ A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
 remain distinguishable; moving it to another USB port may require naming it
 again.
+
+Two identical Litra lights that report no serial number are listed separately, but
+their settings are not saved: the operating system's device node is all that tells
+them apart, and it can change when a light is plugged in again.
+
+On Windows, releases up to 0.9.2-beta.332 could save one USB device many times,
+each under a different one-character serial number such as `serial:m`. OpenLogi
+drops those entries when it loads the file, unless an entry holds a setting you
+made.
 
 Common device fields are:
 
@@ -286,6 +326,15 @@ Common device fields are:
   that turns an auto mode on keeps that auto mode on each value write, so a
   profile or reset does not silently drop Auto on focus, exposure, or white
   balance
+- on a digital pan/tilt camera such as the StreamCam, the Camera tab locks
+  **Pan** and **Tilt** while **Zoom** is at its minimum, and says so under the
+  Lens group. They move a crop window that fills the whole sensor at minimum
+  zoom, so a change there would be stored without moving the picture, which
+  would jump once zoom went up. Zooming in unlocks them. Only models confirmed
+  on real hardware to pan digitally are locked; any other camera, a motorised
+  PTZ camera (PTZ Pro, Rally) among them, keeps Pan and Tilt at every zoom.
+  An unlisted digital camera therefore still takes a pan at minimum zoom that
+  only shows once zoom goes up
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in
@@ -310,7 +359,9 @@ Common device fields are:
 - `host_switch_targets` for keyboards with Easy-Switch keys (HID++ `0x1814`):
   the config keys of the mice and other devices that move with the keyboard
   when it switches hosts. The desktop app edits the list from the keyboard's
-  Device tab (**Switch together**). A linked device moves to its slot whose host name
+  Device tab (**Switch together**). A switch that cannot start within five
+  seconds, for example because a device of the group is asleep, is dropped.
+  A linked device moves to its slot whose host name
   (HID++ `0x1815`) matches the keyboard's new slot, and otherwise to the slot
   with the same number. The agent also writes the linked device's `0x1814`
   cookies, so that Logi Options+ on the keyboard's other hosts moves the same
@@ -366,6 +417,21 @@ Common device fields are:
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+On Linux, these bindings fire only for keys that reach an input node the
+agent grabs. That is a Logitech node that also reports a pointer, such as a
+Lightspeed receiver carrying its keyboard and mouse together. A keyboard on its
+own node passes its keys through unbound. The modifiers a trigger
+needs are read from the same node, so a Ctrl held on another keyboard does not
+count.
+
+Which keys the desktop app's Keys tab lists depends on the keyboard. When the
+keyboard's image pack marks its special keys by HID++ control, as for the MX
+Keys S, K400 Plus, K600 and K830, the tab lists those keys and stores each
+binding in that device's `bindings`. For other keyboards it lists Esc and the
+F-row and stores the bindings in `[keyboard.bindings]`, for every keyboard. A
+global binding still applies on a keyboard whose tab does not list the key. To
+change it, edit this file or use the Keys tab of a keyboard that lists the
+F-row.
 
 ### G700 onboard profiles
 
@@ -554,6 +620,9 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
+- `clipboard` (default `true`): text copied here goes with the pointer to the
+  computer it crosses to, and text that comes with it from there replaces this
+  computer's clipboard. See [Copied text](#copied-text).
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried
@@ -584,20 +653,92 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+The Flow window shows "Can't switch yet" when moving the pointer off an edge
+cannot switch from this computer. Other computers can still switch to it. The
+window names the reason:
+
+- This session does not let OpenLogi read the pointer, as on Wayland. Switch
+  back with the device's Easy-Switch button.
+- `app_settings.capture_mouse_events` is `false`. Set it to `true`; it takes
+  effect when the background agent restarts.
+- The OS mouse hook is not running. On macOS and Linux, check Permissions in
+  Settings. On Windows, quit OpenLogi from its icon in the taskbar notification
+  area and open it again.
+
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
 layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
 
+Update OpenLogi on every computer that shares devices through Flow. A computer
+on 0.9.0 still connects, but it refuses a handoff while its own device list
+wrongly shows the device as connected, so updating only the other one does not
+help. Older versions also omit the state revisions used to recover from a
+handoff result overtaken by newer device reports. A mixed-version pair can
+still count a device that came straight back as away until the device or the
+computers reconnect.
+
+A keyboard that is asleep when you move the pointer to another computer cannot
+be switched. It wakes on the computer it was on, and Flow then sends it on while
+the mouse is still at the other computer. The first keys you type still go to
+the computer it wakes on.
+
+- A keyboard that you switch over yourself with its Easy-Switch button stays
+  where you put it. So does one that wakes after the two computers lost their
+  connection.
+- A second mouse or a trackball does not follow. Move its pointer off the edge.
+- After the background agent restarts, or after you turn Flow off and on, change
+  `clipboard` or a computer in `[[flow.peers]]`, or add the keyboard to
+  `[[flow.devices]]`, a sleeping keyboard has to connect to that computer once
+  before it can follow.
+
+Over Bluetooth a mouse can take several seconds to connect to the other
+computer. The pointer then moves to the edge you entered through when the mouse
+connects, up to 15 seconds after the switch.
+
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
+#### Copied text
+
+Text you copied goes with the pointer when both computers run Windows and have
+`clipboard` on. macOS and Linux do not send or receive it yet. Only plain text
+goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
+
+It goes over the same encrypted connection as the handoff, and only to the
+computer the pointer crosses to. What a password manager marks as private never
+goes. A password you select and copy yourself carries no such mark, so it does.
+
+Text you copy here while text from the other computer is on its way stays. On
+Windows, text that came through Flow can be sent back on the next crossing.
+
+Changing `clipboard` reconnects the computers.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
-`BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+`BrowserBack`, `PlayPause`, `MuteMicrophone`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+Bind `MuteMicrophone` to a button, keyboard key, or Actions Ring slot to toggle
+the default input device’s mute on macOS and Windows. Linux sends the native
+microphone mute key, which the desktop environment handles. The optional mute
+indicator is available on macOS only; see `[app_settings]` above.
+
+`MouseButton6` to `MouseButton9` press an extra mouse button, for apps that bind
+one, such as CAD programs, Blender, and games. The desktop app lists them as
+**Button 6** to **Button 9**. An app may count them differently:
+
+| Action | macOS button number, from 0 | Linux evdev code | X11 button |
+| --- | --- | --- | --- |
+| `MouseButton6` | 5 | `BTN_FORWARD` | 10 |
+| `MouseButton7` | 6 | `BTN_BACK` | 11 |
+| `MouseButton8` | 7 | `BTN_TASK` | 12 |
+| `MouseButton9` | 8 | `0x118` | 13 |
+
+Windows cannot synthesize a button past 5. The desktop app leaves these actions
+out there, and one written into the file by hand does nothing when pressed.
 
 On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
 the player in use: the first one playing, else the only paused one, else the
@@ -635,6 +776,8 @@ After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
 
+`DpiShift` uses the lowest configured DPI preset while held and restores the previous DPI on release. Starting a shift ends precision mode. If no DPI was saved or selected before precision mode began, release restores the sensor's default DPI, including after a quick tap. A failed release restore remains pending and runs again when the mouse reconnects, even with no saved DPI. If the sensor reports no default, OpenLogi leaves the DPI unchanged and logs a warning; save a DPI to give it an explicit restore target.
+
 `EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
 **Easy-Switch Channel 1** to **3** in the action list) move a device to one of
 its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind
@@ -670,6 +813,36 @@ MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downlo
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
 
+### Type Text
+
+`TypeText` types a literal string into the focused application. Bind it to a button, keyboard key, Actions Ring slot, or workflow step, for example `Back = { TypeText = "Hello, world!\n" }`. Newline and tab press Enter and Tab, so the application may submit a form or move focus. Type Text never reads or replaces the clipboard.
+
+| Session | Text transport and limits |
+| --- | --- |
+| macOS | Unicode keyboard events, with the existing Accessibility permission. |
+| Windows | `SendInput` Unicode packets, including Chinese and emoji as UTF-16 surrogate pairs. Applications must accept Unicode input. Windows blocks injection into a higher-integrity application, such as an administrator window, and into the secure desktop. |
+| Linux X11 | XTEST uses existing layout keys where possible and temporarily maps unused keys for other characters, including Chinese and emoji. Long texts are split into batches when their distinct characters exceed the available spare keys. Requires XTEST and an unpressed, unmapped spare key for characters outside the layout; OpenLogi restores the mapping, held modifiers, layout group, and Caps Lock state. A latched one-shot modifier or group is refused rather than consumed. |
+| Linux Wayland with `zwp_virtual_keyboard_manager_v1` | A private Unicode keymap, as in `wtype`. Compositors such as Sway, Hyprland, and labwc expose this protocol; the compositor must also authorize the client. Chinese and emoji do not need keys in the physical layout. |
+| Linux Wayland without that protocol, including GNOME/Mutter and KDE/KWin | Layout-mapped uinput keystrokes. Shift, AltGr, and dead-key/compose sequences follow the compositor's keymap and the agent's locale. Requires write access to `/dev/uinput`, normally granted by OpenLogi's udev rules. Any character that cannot be mapped rejects the entire string before typing begins. |
+
+On the mapped-uinput path, KDE's keyboard service reports the active layout group. When the active group is unknown, OpenLogi types only if every group gives the complete string identical keystrokes. OpenLogi temporarily lifts and restores modifiers held by its own actions without ending their holds. **Release physical modifiers before using this fallback:** Wayland does not let OpenLogi neutralize a modifier held on another keyboard. Caps Lock follows the keyboard LEDs exposed by Linux; unavailable LEDs mean Caps Lock is assumed off, and disagreeing LEDs reject the string. A compositor-provided keymap and a matching locale compose table are required.
+
+GNOME/Mutter and KDE/KWin therefore cannot currently type layout-independent Chinese or emoji through OpenLogi's Wayland fallback. Supporting those characters without the clipboard needs an authorized text/input-method integration or compositor support for a text-capable emulation protocol, such as libei's `ei_text`. A RemoteDesktop portal session with ordinary libei keycodes alone still uses the compositor's layout and does not solve arbitrary Unicode. OpenLogi does not open such a portal session or register an input method.
+
+On Linux and Windows, a dedicated worker serializes complete text actions, so long text does not occupy the input callback and two text actions do not interleave. Workflow steps wait for their text before continuing. Other applications and physical typing can still change focus or input state during an action. A transport failure is logged and stops the action; OpenLogi does not retry a partially typed string through another transport. Windows also attempts to release unfinished Unicode packets and restore lifted keys after a partial `SendInput`; Windows can deny those recovery events too.
+
+X11 changes all spare-key mappings for a batch in one request, waits for clients to fetch the keymap, and keeps that mapping stable until the batch finishes and settles. The original map is restored once at the end. A client slower than the settling interval can still read a later mapping and type a wrong character, particularly between batches. X11 provides no acknowledgement that an application consumed a keymap change. Wayland applications must also handle Unicode keymaps correctly: native GTK accepted Chinese and emoji in testing, while the tested Chromium build truncated a non-BMP emoji even though its key event named the correct character.
+
+### Workflows
+
+Select **Workflow…** from a keyboard key's Power User list, a mouse button's action picker, or an Actions Ring slot. Existing workflow bindings show **Edit workflow…** in the mouse and ring pickers. All three use the same step editor.
+
+Use **Add Step** to insert typed text, a key or shortcut, a delay in milliseconds, or a shell command. AppleScript steps can be added only on macOS. Existing AppleScript steps remain visible and editable on other platforms, with a warning that they run only on macOS. [Type Text](#type-text) has the same platform and session limits inside workflows as it does in a standalone binding.
+
+Edit a step's field directly. Text and script fields accept multiple lines. The arrow buttons move a step one position; the remove button deletes only that step. **Save Workflow** commits the complete ordered list. **Cancel** discards the draft. An empty list, empty text, an invalid shortcut, a blank command, or a delay outside the unsigned 64-bit whole-millisecond range disables saving and shows an inline explanation. Zero milliseconds is valid.
+
+### Custom shortcuts
+
 In the desktop app, `CustomShortcut` can also be bound directly without editing
 `config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
 User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
@@ -677,8 +850,7 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor uses **Add** and shows an inline error while keeping invalid input available to correct.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 
@@ -701,6 +873,19 @@ so `Cmd+C` copies everywhere. `Super` (aliases `Win`, `Meta`) always presses the
 platform's logo key — Command on macOS, the Windows key, `KEY_LEFTMETA` on Linux —
 so `Win+L` locks Windows and `Super+End` reaches GNOME and KDE shortcuts bound to
 Super.
+
+A chord names the character, not the key's position: `Ctrl+Z` presses the key
+that types `z` under the active keyboard layout. On Linux a chord also gets the
+modifier the layout needs for a symbol, such as Shift for `/` on QWERTZ and
+AZERTY or `AltGr` for `[`. A digit presses its key in the digit row without a
+modifier, also where the layout types it only with one. A character the layout
+does not type keeps the key's US position.
+
+On Linux the layout comes from the Wayland compositor or the X server. With
+several layouts in a Wayland session, only KDE Plasma tells OpenLogi which one
+is active; other desktops use the first. While the desktop does not answer, the
+last layout it reported counts. A chord that needs a layout before the first
+answer is not sent.
 
 A chord has exactly one other key, and it may stand alone (`PageUp` with no
 modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
@@ -775,6 +960,14 @@ in TOML. The GUI presents their `short` action; changing that button in the GUI
 replaces the whole pair with the selected single action. `per_app_bindings` and
 `keyboard.bindings` remain single-action maps.
 
+A gesture-direction map on `MiddleClick`, `Back`, or `Forward` keeps the cursor
+still while the button is held, when the mouse can report raw movement for that
+button: OpenLogi then reads the movement from the mouse over HID++ instead of
+following the cursor. On Linux and Windows, a button without raw movement falls
+back to the mouse hook. Its gestures still work, but the cursor moves with them.
+`openlogi diag controls` lists `divertable, raw-xy` for a button that supports
+this.
+
 A wheel-hold binding on `Back` or `Forward` turns the main scroll wheel into a
 virtual thumb wheel while the button is held, as Logi Options+ offers on mice
 without a thumb wheel such as the MX Anywhere family:
@@ -798,15 +991,55 @@ OpenLogi, so OpenLogi hands both back to the firmware when the binding changes,
 the device disconnects, or the agent exits. It never sets the firmware's
 persistent flag, so the diversion does not outlive a device power cycle.
 
-In the desktop app, select `Back` or `Forward` in the default profile and turn
-on **Hold to scroll sideways**. The switch appears only on mice that report raw
-wheel on that button; a binding carried over to another mouse still shows it,
-so it can be turned off. Picking a different action for the button keeps the
-wheel hold and changes `click`. A button in gesture mode offers the switch too:
-turning it on leaves gesture mode with the gesture map's `Click` as the press,
-and turning gestures back on restores the saved directions. The setting is per
-device, not per application: an app profile that gives the button its own
-action replaces the wheel hold in that application.
+In the desktop app, select `Back` or `Forward` in the default profile and pick
+**Hold to scroll sideways** in the **Mode** list. The list shows one row per
+way the button can behave: **Single action**, **Gestures**, **Hold to scroll
+sideways** and **Hold and drag**, each only on mice that can run it. A mode
+carried over to another mouse stays listed while the button is in it, so it can
+be left. Picking a mode keeps the button's click action: leaving gesture mode
+keeps the gesture map's `Click` as the press, and picking **Gestures** again
+restores the saved directions. Picking a different action for the button keeps
+the wheel hold and changes `click`. The setting is per device, not per
+application, so the list shows only in the default profile: an app profile that
+gives the button its own action replaces the wheel hold in that application.
+
+A drag-hold binding on `Back` or `Forward` plays a trackpad swipe while the
+button is held and the mouse moves, as Mac Mouse Fix's click and drag does:
+
+```toml
+Back = { click = "Paste", drag = "ThreeFingerSwipe" }
+Forward = { click = "Copy", drag = "TwoFingerSwipe" }
+```
+
+`TwoFingerSwipe` scrolls the view under the pointer with the hand, glides
+on after a flick, and swipes between pages where the app supports it.
+`ThreeFingerSwipe` switches Spaces sideways, opens Mission Control upward and
+App Exposé downward, following the hand; on release the Dock finishes or
+springs back as it does on a trackpad. Releasing the button before the mouse
+has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
+OpenLogi works that distance out from the DPI it last set, including the one
+precision mode or a held DPI shift sets, or from 1000 DPI when it has set none
+since the mouse connected. While a drag-hold button is held, the thumb wheel
+beside it is ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+
+The swipe needs macOS, raw-XY reporting on that button (the device reports
+it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post
+events (the Accessibility permission). Without them OpenLogi captures the
+button for `click` alone. The pointer stays still while you drag, as on a
+trackpad: OpenLogi cannot tell when a page stops scrolling, so a pointer
+following the hand would run off the page at its end. Canceling the press, by a capture change or
+a binding reload, ends the swipe without a glide, and a session that ends
+stops a glide still running.
+
+In the desktop app, select `Back` or `Forward` in the default profile, pick
+**Hold and drag** in the **Mode** list, and choose what the drag plays:
+**Scroll and swipe pages** (`TwoFingerSwipe`) or **Spaces and Mission Control**
+(`ThreeFingerSwipe`). The mode appears only on macOS, on mice that report raw
+XY on that button. A binding carried over still shows it without the swipe
+choice, so it can be left.
+Picking a different action keeps the drag and changes `click`. Like wheel hold
+it is per device: an app profile that gives the button its own action replaces
+it there.
 
 An Actions Ring entry wraps the action and may add an icon or literal label:
 
@@ -822,3 +1055,13 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+On Linux Wayland sessions, the agent starts the Actions Ring overlay helper
+natively by default. Setting `OPENLOGI_OVERLAY_X11=1` in the agent's
+environment while `DISPLAY` is nonempty clears `WAYLAND_DISPLAY` and
+`WAYLAND_SOCKET` for the overlay helper alone so it runs on XWayland, keeping
+the agent on Wayland for focused-application tracking and per-application
+profile switching. Unset or any other value leaves native display selection
+unchanged. See
+[Optional XWayland fallback for the Actions Ring](INSTALL-linux.md#optional-xwayland-fallback-for-the-actions-ring)
+for systemd setup and caveats.

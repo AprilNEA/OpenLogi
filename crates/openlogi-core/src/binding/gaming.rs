@@ -3,6 +3,7 @@
 //! binding slots of a mouse that keeps its bindings in onboard flash.
 
 use super::action::Action;
+
 use super::button::ButtonId;
 use super::flash::{FlashBinding, FlashFunction};
 use crate::device::Capabilities;
@@ -14,15 +15,13 @@ pub struct Slot {
     pub button: ButtonId,
     /// Whether the slot sends nothing in host mode unless captured.
     pub host_silent: bool,
-    /// The button's stock function on this model, for a button whose stock
-    /// function differs per model. `None` takes
+    /// Set for a button whose stock function differs per model. `None` takes
     /// [`default_binding`](super::default_binding).
     pub stock: Option<Action>,
 }
 
 impl Slot {
-    /// A slot that host mode still reports to the OS as a standard HID
-    /// button.
+    /// A slot that host mode still reports to the OS as a standard HID button.
     #[must_use]
     pub const fn native(button: ButtonId) -> Self {
         Self {
@@ -32,8 +31,7 @@ impl Slot {
         }
     }
 
-    /// A slot that host mode silences, with the same stock function on every
-    /// model.
+    /// A slot that host mode silences, with one stock function on every model.
     #[must_use]
     pub const fn silent(button: ButtonId) -> Self {
         Self {
@@ -43,8 +41,8 @@ impl Slot {
         }
     }
 
-    /// A slot that host mode silences, with the stock function `stock` on
-    /// this model. OpenLogi performs `stock` while it captures the button.
+    /// A slot that host mode silences. OpenLogi performs `stock` while it captures
+    /// the button.
     #[must_use]
     pub const fn stock(button: ButtonId, stock: Action) -> Self {
         Self {
@@ -190,12 +188,10 @@ const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
 /// agent, the tabs and the Buttons panel all ask this one verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GamingButtons {
-    /// A model whose `0x8110` layout was dumped: host mode captures every
-    /// slot.
+    /// A model whose `0x8110` layout was dumped: host mode captures every slot.
     Dumped(&'static GamingLayout),
-    /// A device with the gaming tables and no ReprogControls whose layout
-    /// nobody has dumped: only [`STANDARD_BUTTONS`], which the OS hook
-    /// remaps.
+    /// A device with the gaming tables and no ReprogControls whose layout nobody
+    /// has dumped: only [`STANDARD_BUTTONS`], which the OS hook remaps.
     Standard,
     /// A mouse that keeps its bindings in onboard flash
     /// ([`Capabilities::flash_bindings`]): the agent writes them there, and
@@ -205,9 +201,9 @@ pub enum GamingButtons {
 }
 
 impl GamingButtons {
-    /// The verdict for `model_key` with `capabilities`, which is `None` for a
-    /// device never probed; a dumped model answers without them. `None` for a
-    /// device that diverts its controls through ReprogControls.
+    /// `capabilities` is `None` for a device never probed; a dumped model answers
+    /// without them. Returns `None` for a device that diverts its controls through
+    /// ReprogControls.
     #[must_use]
     pub fn for_device(model_key: &str, capabilities: Option<&Capabilities>) -> Option<Self> {
         if let Some(layout) = GamingLayout::for_model_key(model_key) {
@@ -294,9 +290,7 @@ impl GamingLayout {
         self.slot(button).is_some_and(|slot| slot.host_silent)
     }
 
-    /// The stock function of `button` on this model, if it differs per
-    /// model. [`default_binding_on`](super::default_binding_on) falls back to
-    /// [`default_binding`](super::default_binding) for every other button.
+    /// The stock function of `button` on this model, if it differs per model.
     #[must_use]
     pub fn stock_action(&self, button: ButtonId) -> Option<Action> {
         self.slot(button)?.stock.clone()
@@ -318,6 +312,7 @@ impl GamingLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::UnitId;
 
     #[test]
     fn gaming_buttons_name_the_dumped_layout_or_the_standard_buttons() {
@@ -340,8 +335,11 @@ mod tests {
     #[test]
     fn g502_lightspeed_slots_match_the_hardware_dump() {
         let layout = GamingLayout::for_model_key("0407f").unwrap();
-        assert_eq!(layout.slot_of(ButtonId::G9), Some(8));
-        assert_eq!(layout.slot_of(ButtonId::WheelTiltLeft), Some(10));
+        assert_eq!(layout.button_for_g_number(9), Some(ButtonId::G9));
+        assert_eq!(
+            layout.button_for_g_number(11),
+            Some(ButtonId::WheelTiltLeft)
+        );
         assert_eq!(layout.button_for_g_number(4), Some(ButtonId::Back));
         assert_eq!(
             layout.button_for_g_number(10),
@@ -365,7 +363,7 @@ mod tests {
             let model = DeviceModelInfo {
                 entity_count: 3,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 transports: DeviceTransports {
                     usb: true,
                     equad: true,

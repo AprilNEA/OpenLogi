@@ -93,7 +93,7 @@ async fn channel_to(
     let shared = SharedChannel::new(
         scripted_channel(raw.presenting_as(0xc531)).await,
         DeviceRoute::Unifying {
-            receiver_uid: format!("live-{uid}-{}", std::process::id()),
+            receiver_uid: format!("live-{uid}-{}", std::process::id()).into(),
             slot: 1,
         },
     );

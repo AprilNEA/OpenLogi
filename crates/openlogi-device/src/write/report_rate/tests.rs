@@ -4,7 +4,10 @@ use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::DeviceRoute;
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
 fn hz(rates: &[u16]) -> Vec<ReportRate> {
     rates.iter().copied().map(ReportRate::new).collect()
@@ -47,46 +50,39 @@ fn rate_lists_read_ascending() {
 
 #[test]
 fn the_connection_follows_the_hidpp_index() {
-    assert_eq!(connection_for(DIRECT_DEVICE_INDEX), ConnectionType::Wired);
-    assert_eq!(connection_for(1), ConnectionType::GamingWireless);
-    assert_eq!(connection_for(6), ConnectionType::GamingWireless);
+    assert_eq!(connection_for(DeviceIndex::DIRECT), ConnectionType::Wired);
+    assert_eq!(
+        connection_for(DeviceIndex::new(1)),
+        ConnectionType::GamingWireless
+    );
+    assert_eq!(
+        connection_for(DeviceIndex::new(6)),
+        ConnectionType::GamingWireless
+    );
 }
 
-/// The `0x8061` feature index on the scripted mouse.
 const EXTENDED_INDEX: u8 = 0x0f;
-/// The `0x8060` feature index on the scripted mouse.
 const LEGACY_INDEX: u8 = 0x0e;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// Which report-rate feature a scripted mouse lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RateFeature {
-    /// `0x8061 ExtendedAdjustableReportRate`.
     Extended,
-    /// `0x8060 AdjustableReportRate`.
     Legacy,
-    /// Neither: the mouse has no report-rate control.
     Neither,
 }
 
-/// A gaming mouse with `0x8061`, `0x8060` or neither.
 struct Mouse {
     feature: RateFeature,
-    /// The rate mask for the current connection (`0x8061` byte 1, `0x8060`
-    /// byte 0).
+    /// `0x8061` byte 1, `0x8060` byte 0.
     mask: u8,
-    /// `0x8061` setting per connection type: `[wired, wireless]`.
+    /// `[wired, wireless]`.
     extended_rates: [u8; 2],
     /// The connection the mouse is on, which a `0x8061` write sets.
     connection: usize,
-    /// `0x8060` interval in milliseconds.
     interval_ms: u8,
-    /// Whether a write changes the rate.
     takes_writes: bool,
-    /// Whether a rate read after a write fails with `Busy`.
     fails_read_back: bool,
-    /// Every rate write, as its wire byte.
     writes: Vec<u8>,
     /// The connection type every `0x8061` rate read named.
     rate_reads: Vec<u8>,
@@ -117,54 +113,54 @@ impl Mouse {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                payload[0] = match u16::from_be_bytes([request[4], request[5]]) {
-                    0x8061 if self.feature == RateFeature::Extended => EXTENDED_INDEX,
-                    0x8060 if self.feature == RateFeature::Legacy => LEGACY_INDEX,
-                    _ => 0,
-                };
-            }
-            (EXTENDED_INDEX, 0x00 | 0x01) => payload[1] = self.mask,
-            (EXTENDED_INDEX, 0x02) => {
-                self.rate_reads.push(request[4]);
-                if self.fails_read_back && !self.writes.is_empty() {
-                    return Some(feature_error(request, BUSY));
+        let feature = match self.feature {
+            RateFeature::Extended => Some(ScriptedFeature {
+                id: 0x8061,
+                index: EXTENDED_INDEX,
+                version: 0,
+            }),
+            RateFeature::Legacy => Some(ScriptedFeature {
+                id: 0x8060,
+                index: LEGACY_INDEX,
+                version: 0,
+            }),
+            RateFeature::Neither => None,
+        };
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (EXTENDED_INDEX, 0x00 | 0x01) => payload[1] = self.mask,
+                (EXTENDED_INDEX, 0x02) => {
+                    self.rate_reads.push(request[4]);
+                    if self.fails_read_back && !self.writes.is_empty() {
+                        return Some(feature_error(request, BUSY));
+                    }
+                    payload[0] = *self.extended_rates.get(usize::from(request[4]))?;
                 }
-                payload[0] = *self.extended_rates.get(usize::from(request[4]))?;
-            }
-            (EXTENDED_INDEX, 0x03) => {
-                self.writes.push(request[4]);
-                if self.takes_writes {
-                    self.extended_rates[self.connection] = request[4];
+                (EXTENDED_INDEX, 0x03) => {
+                    self.writes.push(request[4]);
+                    if self.takes_writes {
+                        self.extended_rates[self.connection] = request[4];
+                    }
                 }
-            }
-            (LEGACY_INDEX, 0x00) => payload[0] = self.mask,
-            (LEGACY_INDEX, 0x01) => {
-                if self.fails_read_back && !self.writes.is_empty() {
-                    return Some(feature_error(request, BUSY));
+                (LEGACY_INDEX, 0x00) => payload[0] = self.mask,
+                (LEGACY_INDEX, 0x01) => {
+                    if self.fails_read_back && !self.writes.is_empty() {
+                        return Some(feature_error(request, BUSY));
+                    }
+                    payload[0] = self.interval_ms;
                 }
-                payload[0] = self.interval_ms;
-            }
-            (LEGACY_INDEX, 0x02) => {
-                self.writes.push(request[4]);
-                if self.takes_writes {
-                    self.interval_ms = request[4];
+                (LEGACY_INDEX, 0x02) => {
+                    self.writes.push(request[4]);
+                    if self.takes_writes {
+                        self.interval_ms = request[4];
+                    }
                 }
+                _ => return None,
             }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
@@ -185,7 +181,7 @@ fn direct() -> DeviceRoute {
 
 fn behind_receiver() -> DeviceRoute {
     DeviceRoute::Unifying {
-        receiver_uid: "LIGHTSPEED".to_string(),
+        receiver_uid: "LIGHTSPEED".into(),
         slot: 1,
     }
 }

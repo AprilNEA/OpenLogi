@@ -8,6 +8,7 @@ use openlogi_core::hid::{
 
 use super::super::flash_edit::PendingCopy;
 use super::*;
+use crate::services::ipc::{Command, ReadFlashProfiles};
 
 fn g700_inventory() -> DeviceInventory {
     g700_inventory_online(true)
@@ -41,7 +42,7 @@ fn g700_inventory_online(online: bool) -> DeviceInventory {
     }
 }
 
-fn g700_state(config: Config) -> (AppState, DeviceKey, String) {
+fn g700_state(config: Config) -> (AppState, ConfigKey, ConfigKey) {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
@@ -86,7 +87,7 @@ fn listing(pages: &[u8], disabled: &[u8], write: FlashWrite) -> FlashProfiles {
 
 /// `state` given a completed reading `profiles` of the mouse `key`, each
 /// taken later than the one before.
-fn settle(state: &mut AppState, key: &DeviceKey, profiles: &FlashProfiles) {
+fn settle(state: &mut AppState, key: &ConfigKey, profiles: &FlashProfiles) {
     use std::sync::LazyLock;
     use std::sync::atomic::{AtomicU64, Ordering};
     static BASE: LazyLock<swr_core::Instant> = LazyLock::new(swr_core::Instant::now);
@@ -96,13 +97,13 @@ fn settle(state: &mut AppState, key: &DeviceKey, profiles: &FlashProfiles) {
 }
 
 /// Ask the agent for `copy`, and have it queued.
-fn ask_copy(state: &mut AppState, key: &DeviceKey, copy: PendingCopy) {
+fn ask_copy(state: &mut AppState, key: &ConfigKey, copy: PendingCopy) {
     let edits = state.pointer.flash_edits.entry(key.clone()).or_default();
     let attempt = edits.begin(Some(copy)).expect("no edit in flight");
     edits.answered(attempt, Ok(()));
 }
 
-fn g6(state: &AppState, key: &str, page: u8) -> Option<Binding> {
+fn g6(state: &AppState, key: &ConfigKey, page: u8) -> Option<Binding> {
     state
         .config
         .flash_profile_config(key, page)
@@ -115,7 +116,7 @@ fn g6(state: &AppState, key: &str, page: u8) -> Option<Binding> {
 
 #[test]
 fn the_buttons_panel_edits_the_profile_the_mouse_plays() {
-    let (mut state, key, config_key) = g700_state(Config::ephemeral());
+    let (mut state, key, config_key) = g700_state(Config::default());
     assert!(state.follow_flash_profile(&key, 4));
     let _ = state.commit_binding(ButtonId::G6, Action::Copy);
     assert!(!state.follow_flash_profile(&key, 4), "already edited");
@@ -148,7 +149,7 @@ fn the_buttons_panel_edits_the_profile_the_mouse_plays() {
 
 #[test]
 fn a_landed_copy_takes_its_sources_bindings() {
-    let (mut state, key, config_key) = g700_state(Config::ephemeral());
+    let (mut state, key, config_key) = g700_state(Config::default());
     state.follow_flash_profile(&key, 3);
     let _ = state.commit_binding(ButtonId::G6, Action::Copy);
     let before = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
@@ -180,7 +181,7 @@ fn a_landed_copy_takes_its_sources_bindings() {
 
 #[test]
 fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
-    let (mut state, key, config_key) = g700_state(Config::ephemeral());
+    let (mut state, key, config_key) = g700_state(Config::default());
     state.follow_flash_profile(&key, 3);
     let _ = state.commit_binding(ButtonId::G6, Action::Copy);
     let before = listing(&[2, 3, 4], &[5, 9], FlashWrite::Idle);
@@ -207,7 +208,7 @@ fn enabling_a_disabled_profile_is_no_copy_and_a_failed_copy_is_forgotten() {
 /// its idle reading frees the profile controls.
 #[test]
 fn a_copy_lost_with_the_agent_frees_the_profile_controls() {
-    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
+    let (mut state, key, _config_key) = g700_state(Config::default());
     let before = listing(&[2, 3, 4], &[5], FlashWrite::Idle);
     let copy = PendingCopy::of(&before, profile(2)).expect("listed");
     ask_copy(&mut state, &key, copy);
@@ -225,7 +226,7 @@ fn a_sleeping_g700_offers_no_profile_edit() {
     let state = |online| {
         AppState::new(Sources {
             inventories: &[g700_inventory_online(online)],
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands.clone())
+            ..Sources::in_memory(Config::default(), &resolver, commands.clone())
         })
     };
     assert!(state(true).current_flash_profiles_reachable());
@@ -239,14 +240,14 @@ fn a_sleeping_g700_offers_no_profile_edit() {
 
 #[test]
 fn a_g700_without_a_readable_profile_holds_no_dpi_preset() {
-    let (state, _key, config_key) = g700_state(Config::ephemeral());
+    let (state, _key, config_key) = g700_state(Config::default());
     assert_eq!(
         state.current_flash_dpi_slots(),
         Some(0),
         "unread profiles: no preset can be added, and none goes to config"
     );
     assert!(state.dpi_presets().is_empty());
-    assert!(state.config.dpi_presets(&config_key).is_empty());
+    assert!(state.config.device(&config_key).dpi_presets.is_empty());
 }
 
 /// A DPI the G700 took is saved to its played profile's DPI mode by a flash
@@ -255,8 +256,9 @@ fn a_g700_without_a_readable_profile_holds_no_dpi_preset() {
 /// write them back over the save.
 #[test]
 fn flash_dpi_save_refreshes_presets_boundary() {
-    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
-    let _ = state.apply_dpi_written(&key, 0, Dpi::new(1000), Ok(()));
+    let (mut state, key, _config_key) = g700_state(Config::default());
+    let write = state.begin_device_write::<openlogi_core::hid::DpiInfo>(&key);
+    let _ = state.apply_dpi_written(&key, write, Dpi::new(1000), Ok(()));
     assert!(
         state.current_flash_edit_busy(),
         "the presets wait for a reading"
@@ -292,14 +294,121 @@ fn flash_dpi_save_refreshes_presets_boundary() {
 /// A DPI write the mouse refused saves nothing, so the presets stay free.
 #[test]
 fn a_refused_flash_dpi_write_leaves_the_presets_free() {
-    let (mut state, key, _config_key) = g700_state(Config::ephemeral());
+    let (mut state, key, _config_key) = g700_state(Config::default());
+    let write = state.begin_device_write::<openlogi_core::hid::DpiInfo>(&key);
     let _ = state.apply_dpi_written(
         &key,
-        0,
+        write,
         Dpi::new(1000),
         Err(WriteError::DpiUnsupported {
             requested: Dpi::new(1000),
         }),
     );
     assert!(!state.current_flash_edit_busy());
+}
+
+/// The one read of the G700's profiles among what was sent, if any.
+fn take_profiles_read(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Option<ReadFlashProfiles> {
+    let mut reads = std::iter::from_fn(|| receiver.try_recv().ok()).filter_map(|command| {
+        if let Command::ReadFlashProfiles(read) = command {
+            Some(read)
+        } else {
+            None
+        }
+    });
+    let read = reads.next();
+    assert!(reads.next().is_none(), "one read at a time");
+    read
+}
+
+fn answer(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    profiles: FlashProfiles,
+) {
+    let read = take_profiles_read(receiver).expect("the profiles are read");
+    read.reply.send(Ok(profiles)).expect("the read waits");
+    cx.run_until_parked();
+}
+
+fn wait(cx: &mut gpui::TestAppContext, millis: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(millis));
+    cx.run_until_parked();
+}
+
+fn installed_g700(cx: &mut gpui::TestAppContext) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories: &[g700_inventory()],
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
+    });
+    install(state, cx);
+    receiver
+}
+
+/// The panel sees a flash write end without an event from the agent. A read
+/// slower than the repeat is waited for: discarded each time, it would never
+/// answer while the write runs.
+#[gpui::test]
+fn flash_profiles_are_read_again_until_the_write_ends(cx: &mut gpui::TestAppContext) {
+    let mut receiver = installed_g700(cx);
+    answer(
+        cx,
+        &mut receiver,
+        listing(&[2, 3, 4], &[5], FlashWrite::Writing),
+    );
+    assert!(take_profiles_read(&mut receiver).is_none(), "not at once");
+
+    wait(cx, 600);
+    let slow = take_profiles_read(&mut receiver).expect("read again while writing");
+    wait(cx, 1800);
+    assert!(
+        take_profiles_read(&mut receiver).is_none(),
+        "the slow read is joined, not replaced"
+    );
+    slow.reply
+        .send(Ok(listing(&[2, 3, 4], &[5], FlashWrite::Writing)))
+        .expect("the slow read still counts");
+    cx.run_until_parked();
+
+    wait(cx, 600);
+    answer(
+        cx,
+        &mut receiver,
+        listing(&[2, 3, 4], &[5], FlashWrite::Idle),
+    );
+    wait(cx, 1800);
+    assert!(
+        take_profiles_read(&mut receiver).is_none(),
+        "an idle mouse is left alone"
+    );
+}
+
+/// The DPI, report rate and buttons are the played profile's, so a reading
+/// that finds the mouse on another one reads them again.
+#[gpui::test]
+fn a_switched_flash_profile_is_read_whole(cx: &mut gpui::TestAppContext) {
+    let mut receiver = installed_g700(cx);
+    let first = listing(&[2, 3, 4], &[5], FlashWrite::Writing);
+    answer(cx, &mut receiver, first.clone());
+    wait(cx, 600);
+
+    let mut second = first;
+    second.write = FlashWrite::Idle;
+    second.onboard.active_profile = Some(profile(2));
+    answer(cx, &mut receiver, second);
+
+    let sent: Vec<Command> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+    assert!(sent.iter().any(|sent| matches!(sent, Command::ReadDpi(_))));
+    assert!(
+        sent.iter()
+            .any(|sent| matches!(sent, Command::ReadReportRate(_)))
+    );
+    assert!(
+        sent.iter()
+            .any(|sent| matches!(sent, Command::ReadFlashBindings(_)))
+    );
 }

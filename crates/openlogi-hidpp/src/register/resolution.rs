@@ -11,7 +11,10 @@
 //! The values are raw sensor-table steps, not DPI: the conversion is the
 //! device's (for the G700, [`super::onboard_memory::g700::dpi_from_raw`]).
 
-use crate::{channel::HidppChannel, protocol::v10::Hidpp10Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
+};
 
 /// The register's address.
 const REGISTER: u8 = 0x63;
@@ -52,7 +55,7 @@ impl Resolution {
 /// Reads the resolution the device at `device_index` runs at.
 pub async fn read_current_resolution(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<Resolution, Hidpp10Error> {
     chan.read_long_register(device_index, REGISTER, [0; 3])
         .await
@@ -63,7 +66,7 @@ pub async fn read_current_resolution(
 /// device switches DPI mode or profile; the onboard profile is not changed.
 pub async fn write_current_resolution(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     resolution: Resolution,
 ) -> Result<(), Hidpp10Error> {
     chan.write_long_register(device_index, REGISTER, resolution.to_register())
@@ -80,7 +83,7 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::MessageType,
+        protocol::{DeviceIndex, v10::MessageType},
     };
 
     #[test]
@@ -109,7 +112,9 @@ mod tests {
             ]);
             handle.queue_response(HidppMessage::Long(reply));
 
-            let resolution = read_current_resolution(&channel, 1).await.unwrap();
+            let resolution = read_current_resolution(&channel, DeviceIndex::new(1))
+                .await
+                .unwrap();
             assert_eq!(resolution, Resolution { x: 0x24, y: 0x24 });
             assert_eq!(
                 handle.written_reports()[0],
@@ -134,9 +139,13 @@ mod tests {
                 0x00,
             ]));
 
-            write_current_resolution(&channel, 1, Resolution { x: 0x24, y: 0x0145 })
-                .await
-                .unwrap();
+            write_current_resolution(
+                &channel,
+                DeviceIndex::new(1),
+                Resolution { x: 0x24, y: 0x0145 },
+            )
+            .await
+            .unwrap();
 
             let mut expected = vec![0x11, 1, 0x82, 0x63, 0x24, 0x00, 0x45, 0x01];
             expected.resize(20, 0);

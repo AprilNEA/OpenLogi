@@ -11,7 +11,7 @@
 //! G700: the inventory probe, the device layer's settings path and the CLI
 //! diagnostics all ask it rather than comparing these ids themselves.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::{LOGITECH_VENDOR_ID, UsbId};
 
 /// The model name, for where no register names the mouse: its receiver
 /// keeps no name for it.
@@ -62,35 +62,35 @@ impl G700Link {
     }
 }
 
-/// How the HID node `vendor_id:product_id` reaches a G700, or `None` when it
+/// How the HID node with the identity `usb` reaches a G700, or `None` when it
 /// is neither the mouse's receiver nor the mouse on its cable.
 #[must_use]
-pub fn g700_link(vendor_id: u16, product_id: u16) -> Option<G700Link> {
-    match (vendor_id, product_id) {
+pub const fn g700_link(usb: UsbId) -> Option<G700Link> {
+    match (usb.vendor, usb.product) {
         (LOGITECH_VENDOR_ID, G700_RECEIVER_PRODUCT_ID) => Some(G700Link::Receiver),
         (LOGITECH_VENDOR_ID, G700_WIRED_PRODUCT_ID) => Some(G700Link::Cable),
         _ => None,
     }
 }
 
-/// Whether HID++ device `device_index` on the node `vendor_id:product_id` is
-/// a G700.
+/// Whether HID++ device `device_index` on the node with the identity
+/// `usb` is a G700.
 #[must_use]
-pub fn is_g700(vendor_id: u16, product_id: u16, device_index: u8) -> bool {
-    g700_link(vendor_id, product_id).is_some_and(|link| link.addresses_g700(device_index))
+pub fn is_g700(usb: UsbId, device_index: u8) -> bool {
+    g700_link(usb).is_some_and(|link| link.addresses_g700(device_index))
 }
 
-/// Whether OS input from `vendor_id:product_id` is the G700's pointer
+/// Whether OS input from the device `usb` is the G700's pointer
 /// stream: its own Nano receiver's mouse interface, the device node the
 /// kernel's receiver driver makes for the paired mouse (on Linux,
 /// `hid-logitech-dj` names it by the wireless product id), or the mouse on
 /// its cable. Only the first and last are certain; the driver's node is
 /// libratbag's and Solaar's id for the mouse, unverified as an input id.
 #[must_use]
-pub fn is_g700_input(vendor_id: u16, product_id: u16) -> bool {
-    vendor_id == LOGITECH_VENDOR_ID
+pub const fn is_g700_input(usb: UsbId) -> bool {
+    usb.vendor == LOGITECH_VENDOR_ID
         && matches!(
-            product_id,
+            usb.product,
             G700_RECEIVER_PRODUCT_ID | G700_WIRELESS_PRODUCT_ID | G700_WIRED_PRODUCT_ID
         )
 }
@@ -98,25 +98,29 @@ pub fn is_g700_input(vendor_id: u16, product_id: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{G700Link, g700_link, is_g700, is_g700_input};
-    use crate::LOGITECH_VENDOR_ID;
+    use crate::UsbId;
 
     #[test]
     fn the_receiver_and_the_cable_are_g700_links() {
+        assert_eq!(g700_link(UsbId::logitech(0xc531)), Some(G700Link::Receiver));
+        assert_eq!(g700_link(UsbId::logitech(0xc06b)), Some(G700Link::Cable));
+        assert_eq!(g700_link(UsbId::logitech(0xc52b)), None, "Unifying");
         assert_eq!(
-            g700_link(LOGITECH_VENDOR_ID, 0xc531),
-            Some(G700Link::Receiver)
+            g700_link(UsbId {
+                vendor: 0xffff,
+                product: 0xc531
+            }),
+            None,
+            "another vendor"
         );
-        assert_eq!(g700_link(LOGITECH_VENDOR_ID, 0xc06b), Some(G700Link::Cable));
-        assert_eq!(g700_link(LOGITECH_VENDOR_ID, 0xc52b), None, "Unifying");
-        assert_eq!(g700_link(0xffff, 0xc531), None, "another vendor");
     }
 
     #[test]
     fn only_the_g700_slot_of_its_receiver_is_the_mouse() {
-        assert!(is_g700(LOGITECH_VENDOR_ID, 0xc531, 1));
-        assert!(!is_g700(LOGITECH_VENDOR_ID, 0xc531, 2));
+        assert!(is_g700(UsbId::logitech(0xc531), 1));
+        assert!(!is_g700(UsbId::logitech(0xc531), 2));
         assert!(
-            !is_g700(LOGITECH_VENDOR_ID, 0xc531, 0xff),
+            !is_g700(UsbId::logitech(0xc531), 0xff),
             "the receiver itself"
         );
     }
@@ -125,22 +129,28 @@ mod tests {
     fn g700_input_is_its_receiver_its_paired_node_or_its_cable() {
         for product_id in [0xc531, 0x1023, 0xc06b] {
             assert!(
-                is_g700_input(LOGITECH_VENDOR_ID, product_id),
+                is_g700_input(UsbId::logitech(product_id)),
                 "{product_id:04x}"
             );
         }
         assert!(
-            !is_g700_input(LOGITECH_VENDOR_ID, 0xc52b),
+            !is_g700_input(UsbId::logitech(0xc52b)),
             "a Unifying receiver"
         );
-        assert!(!is_g700_input(LOGITECH_VENDOR_ID, 0x4082), "another mouse");
-        assert!(!is_g700_input(0x1234, 0xc531), "another vendor");
+        assert!(!is_g700_input(UsbId::logitech(0x4082)), "another mouse");
+        assert!(
+            !is_g700_input(UsbId {
+                vendor: 0x1234,
+                product: 0xc531
+            }),
+            "another vendor"
+        );
     }
 
     #[test]
     fn the_cable_answers_at_either_wired_index() {
-        assert!(is_g700(LOGITECH_VENDOR_ID, 0xc06b, 0xff));
-        assert!(is_g700(LOGITECH_VENDOR_ID, 0xc06b, 0x00));
-        assert!(!is_g700(LOGITECH_VENDOR_ID, 0xc06b, 1));
+        assert!(is_g700(UsbId::logitech(0xc06b), 0xff));
+        assert!(is_g700(UsbId::logitech(0xc06b), 0x00));
+        assert!(!is_g700(UsbId::logitech(0xc06b), 1));
     }
 }

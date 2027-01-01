@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     channel::{HidppChannel, HidppMessage, LONG_REPORT_LENGTH, SEND_RESPONSE_TIMEOUT},
-    protocol::v10::Hidpp10Error,
+    protocol::{DeviceIndex, v10::Hidpp10Error},
     register::current_profile::{CurrentProfile, read_current_profile, write_current_profile},
 };
 
@@ -483,7 +483,7 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
 /// from flash.
 pub struct MemoryWriter<'a> {
     chan: &'a HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     profile_count: usize,
     ack_timeout: Duration,
 }
@@ -492,7 +492,7 @@ impl<'a> MemoryWriter<'a> {
     /// A writer for the device at `device_index`, whose directory holds up
     /// to `profile_count` profiles (see [`ProfileDirectory::parse`]).
     #[must_use]
-    pub fn new(chan: &'a HidppChannel, device_index: u8, profile_count: usize) -> Self {
+    pub fn new(chan: &'a HidppChannel, device_index: DeviceIndex, profile_count: usize) -> Self {
         Self {
             chan,
             device_index,

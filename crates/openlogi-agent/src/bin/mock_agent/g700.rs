@@ -162,7 +162,7 @@ impl MockG700 {
 
     /// Whether `route` is the scripted mouse.
     pub(super) fn is_route(route: &DeviceRoute) -> bool {
-        DeviceRoute::for_slot(&Self::inventory(), SLOT).as_ref() == Some(route)
+        route.find_in(&[Self::inventory()]).is_some()
     }
 
     fn write_state(&self, now: Duration) -> FlashWrite {

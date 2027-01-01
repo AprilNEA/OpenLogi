@@ -14,7 +14,7 @@ use super::{
     FlashProfilesFacts, NAME_UNITS, NameCheck, flash_profiles_card, name_check, profile_name,
 };
 use crate::services::i18n::LOCALE_LOCK;
-use crate::state::{DeviceKey, Load};
+use crate::state::{ConfigKey, Load};
 use crate::ui::theme;
 
 fn index(number: u8) -> ProfileIndex {
@@ -64,7 +64,7 @@ struct CardHost {
 impl Render for CardHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let facts = FlashProfilesFacts {
-            key: DeviceKey::from("receiver:046d:c531:slot:1"),
+            key: ConfigKey::legacy_model("receiver:046d:c531:slot:1"),
             load: Load::Ready(Arc::new(self.profiles.clone())),
             reachable: self.reachable,
             refusal: None,
@@ -228,7 +228,7 @@ struct PointerTabHost;
 impl Render for PointerTabHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let facts = FlashProfilesFacts {
-            key: DeviceKey::from("receiver:046d:c531:slot:1"),
+            key: ConfigKey::legacy_model("receiver:046d:c531:slot:1"),
             load: Load::Ready(Arc::new(crowded())),
             reachable: true,
             refusal: None,

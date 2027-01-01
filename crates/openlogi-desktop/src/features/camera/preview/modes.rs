@@ -1,15 +1,9 @@
-//! The resolution and frame-rate dropdowns under the live preview.
-//!
-//! One dropdown lists every frame size the camera offers, the other every rate
-//! it offers at the selected size, so neither presents a mode the camera would
-//! refuse. A pick is saved through [`AppState::commit_camera_stream_mode`]; the
-//! preview hears the change and reopens its stream at the new mode.
+//! The rate dropdown lists only what the camera offers at the selected size, so
+//! neither dropdown presents a mode the camera would refuse.
 //!
 //! [`ModePicker`] owns the two [`SelectState`]s, which need a window to exist
 //! and keep their own selection and open/closed state. The preview owns the
-//! facts they show — the camera's modes and the saved choice — and hands them
-//! over each render through [`ModePicker::show`], which only touches a select
-//! whose contents actually differ.
+//! facts they show.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
@@ -20,35 +14,31 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectItem, SelectState},
     v_flex,
 };
-use openlogi_camera::{StreamMode, StreamModes};
+use openlogi_camera::{StreamMode, StreamModes, VideoSize};
+use openlogi_core::config::ConfigKey;
 
 use super::PREVIEW_W;
 use crate::state::AppState;
 use crate::ui::components::control_select;
 use crate::ui::theme::{self, Typography as _};
 
-/// What the dropdowns show for the selected camera.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ModeChoice {
-    /// Where the camera's choice is saved.
-    pub(super) config_key: String,
-    /// Every mode the camera offers.
+    pub(super) config_key: ConfigKey,
     pub(super) modes: StreamModes,
-    /// The mode the stream resolves to. Always one of `modes`
-    /// ([`StreamModes::resolve`] guarantees it), so a stale saved choice shows
-    /// the default it fell back to.
+    /// Always one of `modes` ([`StreamModes::resolve`] guarantees it), so a
+    /// stale saved choice shows the default it fell back to.
     pub(super) selected: StreamMode,
 }
 
-/// A frame size in the resolution dropdown.
 #[derive(Clone)]
-pub(super) struct ResolutionOption((u32, u32));
+pub(super) struct ResolutionOption(VideoSize);
 
 impl SelectItem for ResolutionOption {
-    type Value = (u32, u32);
+    type Value = VideoSize;
 
     fn title(&self) -> SharedString {
-        format!("{}×{}", self.0.0, self.0.1).into()
+        format!("{}×{}", self.0.width, self.0.height).into()
     }
 
     fn value(&self) -> &Self::Value {
@@ -56,7 +46,6 @@ impl SelectItem for ResolutionOption {
     }
 }
 
-/// A frame rate in the rate dropdown.
 #[derive(Clone)]
 pub(super) struct RateOption(u32);
 
@@ -74,7 +63,6 @@ impl SelectItem for RateOption {
     }
 }
 
-/// The frame sizes on offer, largest first.
 fn resolution_options(modes: &StreamModes) -> Vec<ResolutionOption> {
     modes
         .resolutions()
@@ -83,8 +71,7 @@ fn resolution_options(modes: &StreamModes) -> Vec<ResolutionOption> {
         .collect()
 }
 
-/// The rates on offer at `resolution`, fastest first.
-fn rate_options(modes: &StreamModes, resolution: (u32, u32)) -> Vec<RateOption> {
+fn rate_options(modes: &StreamModes, resolution: VideoSize) -> Vec<RateOption> {
     modes
         .rates_at(resolution)
         .into_iter()
@@ -92,12 +79,11 @@ fn rate_options(modes: &StreamModes, resolution: (u32, u32)) -> Vec<RateOption> 
         .collect()
 }
 
-/// The two dropdowns and the line that says a pick applies to the preview only.
 pub(super) struct ModePicker {
     pub(super) resolution: Entity<SelectState<Vec<ResolutionOption>>>,
     pub(super) rate: Entity<SelectState<Vec<RateOption>>>,
-    /// What was last shown, for the pick handlers: the key to save under and
-    /// the modes to resolve a pick against.
+    /// Kept for the pick handlers: the key to save under and the modes to
+    /// resolve a pick against.
     shown: Option<ModeChoice>,
     _subscriptions: [Subscription; 2],
 }
@@ -118,8 +104,6 @@ impl ModePicker {
         }
     }
 
-    /// Make the dropdowns show `choice`.
-    ///
     /// Called from the preview's render, so it only writes to a select whose
     /// list or selection is not already what it should be: a write notifies,
     /// and rewriting an unchanged select every frame would repaint forever. The
@@ -130,8 +114,8 @@ impl ModePicker {
         let shown = self.shown.as_ref();
         let sizes_changed = shown.map(|shown| &shown.modes) != Some(&choice.modes);
         // The rates on offer follow the size, so a new size is a new list.
-        let rates_changed = sizes_changed
-            || shown.map(|shown| shown.selected.resolution()) != Some(selected.resolution());
+        let rates_changed =
+            sizes_changed || shown.map(|shown| shown.selected.size) != Some(selected.size);
 
         // A replaced list keeps the old selection, whose index may mean another
         // row now, so it is selected again even when the value is the same.
@@ -140,16 +124,14 @@ impl ModePicker {
             self.resolution
                 .update(cx, |select, cx| select.set_items(options, window, cx));
         }
-        if sizes_changed
-            || self.resolution.read(cx).selected_value() != Some(&selected.resolution())
-        {
+        if sizes_changed || self.resolution.read(cx).selected_value() != Some(&selected.size) {
             self.resolution.update(cx, |select, cx| {
-                select.set_selected_value(&selected.resolution(), window, cx);
+                select.set_selected_value(&selected.size, window, cx);
             });
         }
 
         if rates_changed {
-            let options = rate_options(&choice.modes, selected.resolution());
+            let options = rate_options(&choice.modes, selected.size);
             self.rate
                 .update(cx, |select, cx| select.set_items(options, window, cx));
         }
@@ -165,7 +147,6 @@ impl ModePicker {
         }
     }
 
-    /// Save `mode` for the camera the dropdowns are showing.
     fn save(&self, mode: StreamMode, cx: &mut Context<Self>) {
         let Some(shown) = &self.shown else {
             return;
@@ -174,8 +155,6 @@ impl ModePicker {
         AppState::apply(cx, |state| state.commit_camera_stream_mode(&key, mode));
     }
 
-    /// A new size keeps the frame rate when it offers it, and takes the nearest
-    /// one it does offer otherwise ([`StreamModes::with_resolution`]).
     fn on_resolution(
         &mut self,
         _: Entity<SelectState<Vec<ResolutionOption>>>,
@@ -223,19 +202,9 @@ impl Render for ModePicker {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(label),
-                )
+                .child(div().text_caption().text_color(pal.text_muted).child(label))
                 // A select's root fills its parent, so give it a control's height.
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(theme::CONTROL_H))
-                        .child(select),
-                )
+                .child(div().w_full().h(px(theme::CONTROL_H)).child(select))
         };
 
         v_flex()
@@ -272,7 +241,10 @@ mod tests {
     use super::*;
 
     fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
     fn modes() -> StreamModes {
@@ -290,7 +262,14 @@ mod tests {
             .into_iter()
             .map(|option| option.0)
             .collect();
-        assert_eq!(sizes, [(1920, 1080), (1280, 720), (640, 360)]);
+        assert_eq!(
+            sizes,
+            [
+                VideoSize::new(1920, 1080),
+                VideoSize::new(1280, 720),
+                VideoSize::new(640, 360)
+            ]
+        );
     }
 
     #[test]
@@ -301,16 +280,21 @@ mod tests {
                 .map(|option| option.0)
                 .collect()
         };
-        assert_eq!(rates((1920, 1080)), [60, 30]);
-        assert_eq!(rates((1280, 720)), [30]);
+        assert_eq!(rates(VideoSize::new(1920, 1080)), [60, 30]);
+        assert_eq!(rates(VideoSize::new(1280, 720)), [30]);
         assert!(
-            rates((800, 600)).is_empty(),
+            rates(VideoSize::new(800, 600)).is_empty(),
             "a size the camera does not offer lists no rates"
         );
     }
 
     #[test]
     fn a_size_is_titled_width_by_height() {
-        assert_eq!(ResolutionOption((1920, 1080)).title().as_ref(), "1920×1080");
+        assert_eq!(
+            ResolutionOption(VideoSize::new(1920, 1080))
+                .title()
+                .as_ref(),
+            "1920×1080"
+        );
     }
 }

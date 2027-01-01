@@ -6,86 +6,130 @@
 //! online is the receiver's evidence that a handoff arrived. A configured
 //! device the inventory does not list at all, such as a Bluetooth device
 //! connected to another computer, can still be named by a peer's request.
+//! [`Presence`] keeps that view up to date and says who holds each device.
+
+mod presence;
+
 use openlogi_core::config::{FlowConfig, FlowDevice, FlowHostSlot, FlowPeerName};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, UnitId};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::{CanonicalDeviceIdentifier, same_device};
+use openlogi_flow::sas::PublicKey;
 use openlogi_hid::DeviceRoute;
 
-/// One inventory device as the orchestrator reports it to Flow.
+pub(crate) use presence::{Place, Presence};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InventoryDevice {
-    /// The key the Flow configuration names the device by.
     pub(crate) key: PhysicalDeviceKey,
-    /// How to address the device, when the inventory can.
     pub(crate) route: Option<DeviceRoute>,
-    /// The device serial, when the transport reports one.
     pub(crate) serial: Option<String>,
-    /// The HID++ unit id; all zeros when unknown.
-    pub(crate) unit_id: [u8; 4],
-    /// What the device is.
+    /// All zeros when unknown.
+    pub(crate) unit_id: UnitId,
     pub(crate) kind: DeviceKind,
-    /// Whether the device is present and awake on this host.
     pub(crate) online: bool,
 }
 
-/// One configured Flow device joined with its inventory record.
 #[derive(Clone, Debug)]
 pub(crate) struct LocalDevice {
     config: FlowDevice,
     identity: proto::DeviceIdentity,
     route: Option<DeviceRoute>,
     kind: DeviceKind,
+    /// The last local observation, from inventory or a confirmed radio arrival.
     online: bool,
+    holder: Holder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    /// No peer claims the device, so the inventory decides.
+    Unclaimed,
+    /// A peer holds the device, whatever the inventory still lists.
+    Peer { key: PublicKey, since: Hold },
+    /// The peer that held the device let go of it. A device the inventory
+    /// lists is then taken to be here, but peers are not told so: that would
+    /// pass their own report back to them as news, and two hosts with late
+    /// inventories could take the device from each other forever.
+    LetGo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// An old peer supplied no causal revision and has not listed the device.
+    Unconfirmed,
+    /// Only a state newer than this evidence can end the hold.
+    Revision(u64),
+    /// Every state on the new connection is newer than the hold.
+    PreviousConnection,
+}
+
+impl Hold {
+    const fn released_by(self, revision: u64) -> bool {
+        match self {
+            Self::Unconfirmed => false,
+            Self::Revision(since) => revision > since,
+            Self::PreviousConnection => true,
+        }
+    }
 }
 
 impl LocalDevice {
-    /// The configuration key.
     pub(crate) const fn key(&self) -> &PhysicalDeviceKey {
         self.config.key()
     }
 
-    /// The identity announced to peers.
     pub(crate) const fn identity(&self) -> &proto::DeviceIdentity {
         &self.identity
     }
 
-    /// Whether the device is present and awake on this host.
-    pub(crate) const fn is_online(&self) -> bool {
-        self.online
+    pub(crate) const fn is_here(&self) -> bool {
+        self.online && !matches!(self.holder, Holder::Peer { .. })
     }
 
-    /// Whether the device moves the cursor, so its arrival places the cursor.
+    const fn is_reported(&self) -> bool {
+        self.online && matches!(self.holder, Holder::Unclaimed)
+    }
+
+    pub(crate) fn arrival_target(&self) -> Option<(&DeviceRoute, UnitId)> {
+        let route = self.route.as_ref()?;
+        let unit = self.identity.ids.iter().find_map(|id| {
+            match CanonicalDeviceIdentifier::try_from(id).ok()? {
+                CanonicalDeviceIdentifier::UnitId(unit) => Some(unit.to_be_bytes()),
+                _ => None,
+            }
+        })?;
+        Some((route, unit.into()))
+    }
+
+    /// A pointing device's arrival places the cursor.
     pub(crate) const fn is_pointing(&self) -> bool {
-        is_pointing(self.kind)
+        self.kind.is_pointing()
     }
 }
 
-/// A device this host can send to one peer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OutgoingDevice {
-    /// How to address the device.
+    pub(crate) key: PhysicalDeviceKey,
     pub(crate) route: DeviceRoute,
-    /// The Easy-Switch slot that reaches the peer.
     pub(crate) slot: FlowHostSlot,
-    /// The identity named in the handoff request.
     pub(crate) identity: proto::DeviceIdentity,
+    /// Whether a peer is said to hold the device although the inventory lists
+    /// it online. Only the device can tell which is right.
+    pub(crate) claimed: bool,
 }
 
-/// The configured Flow devices, split by whether the inventory lists them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LocalDevices {
-    /// The devices the inventory lists, in handoff order: pointing devices
-    /// first, keyboards last.
+    /// In handoff order: pointing devices first, keyboards last.
     listed: Vec<LocalDevice>,
-    /// The keys of the configured devices the inventory does not list.
     unlisted: Vec<PhysicalDeviceKey>,
 }
 
 impl LocalDevices {
-    /// Join the configured devices with the inventory. A listed device that
-    /// has neither a serial nor a unit id cannot take part and is left out.
+    /// A listed device that has neither a serial nor a unit id cannot take part
+    /// and is left out.
     pub(crate) fn join(config: &FlowConfig, inventory: &[InventoryDevice]) -> Self {
         let mut listed = Vec::new();
         let mut unlisted = Vec::new();
@@ -114,6 +158,7 @@ impl LocalDevices {
                     route: record.route.clone(),
                     kind: record.kind,
                     online: record.online,
+                    holder: Holder::Unclaimed,
                 });
             }
         }
@@ -125,42 +170,50 @@ impl LocalDevices {
         Self { listed, unlisted }
     }
 
-    /// Every listed device, in handoff order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &LocalDevice> {
         self.listed.iter()
     }
 
-    /// The online devices that can be sent to `peer`, in handoff order.
+    /// A device that a peer is said to hold is marked as claimed instead of left
+    /// out: it can have come back without the inventory seeing it, and would then
+    /// stay behind the others.
     pub(crate) fn outgoing(&self, peer: &FlowPeerName) -> Vec<OutgoingDevice> {
         self.listed
             .iter()
             .filter(|device| device.online)
             .filter_map(|device| {
                 Some(OutgoingDevice {
+                    key: device.key().clone(),
                     route: device.route.clone()?,
                     slot: device.config.peer_slot(peer.as_str())?,
                     identity: device.identity.clone(),
+                    claimed: !device.is_here(),
                 })
             })
             .collect()
     }
 
-    /// The listed device a peer's identity denotes. A malformed identity
-    /// matches nothing.
+    /// Returns whether local presence or the state reported to peers changed.
+    fn assign_holders(&mut self, mut holder: impl FnMut(&LocalDevice) -> Holder) -> bool {
+        let mut changed = false;
+        for device in &mut self.listed {
+            let was_here = device.is_here();
+            let was_reported = device.is_reported();
+            device.holder = holder(device);
+            changed |= device.is_here() != was_here || device.is_reported() != was_reported;
+        }
+        changed
+    }
+
     pub(crate) fn find(&self, identity: &proto::DeviceIdentity) -> Option<&LocalDevice> {
         self.listed
             .iter()
             .find(|device| same_device(identity, &device.identity).unwrap_or(false))
     }
 
-    /// The key of the configured, unlisted device a peer's identity denotes.
-    ///
-    /// Such a device has no identity here yet: after a restart a Unifying
-    /// device away on another computer has no cached probe, and a Bluetooth
-    /// device connected to another computer is not enumerated at all. Each of
-    /// the peer's serial and unit id is matched against the configured keys
-    /// with [`PhysicalDeviceKey::names_identity`]. A malformed identity matches
-    /// nothing.
+    /// An unlisted device has no identity here yet: after a restart a Unifying
+    /// device away on another computer has no cached probe, and a Bluetooth device
+    /// connected to another computer is not enumerated at all.
     pub(crate) fn find_unlisted(
         &self,
         identity: &proto::DeviceIdentity,
@@ -168,8 +221,8 @@ impl LocalDevices {
         let mut ids = Vec::with_capacity(identity.ids.len());
         for id in &identity.ids {
             ids.push(match CanonicalDeviceIdentifier::try_from(id).ok()? {
-                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), [0; 4]),
-                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes()),
+                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), UnitId::UNKNOWN),
+                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes().into()),
                 CanonicalDeviceIdentifier::BluetoothAddress(_) => continue,
             });
         }
@@ -179,7 +232,12 @@ impl LocalDevices {
         })
     }
 
-    /// The `AnnounceDevices` whole-state notification at `revision`.
+    pub(crate) fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
+        self.find(identity)
+            .map(LocalDevice::key)
+            .or_else(|| self.find_unlisted(identity))
+    }
+
     pub(crate) fn announce(&self, revision: u64) -> proto::AnnounceDevices {
         proto::AnnounceDevices {
             devices: self
@@ -188,7 +246,7 @@ impl LocalDevices {
                 .map(|device| {
                     let mut view = proto::DeviceView {
                         channel_to_me: u32::from(device.config.self_slot().get()),
-                        connected: device.online,
+                        connected: device.is_reported(),
                         // The inventory does not read HID++ 0x1814 host info;
                         // zero tells the peer the count is unknown.
                         host_count: 0,
@@ -203,25 +261,25 @@ impl LocalDevices {
         }
     }
 
-    /// The identities of the devices this host currently holds.
     pub(crate) fn held(&self) -> Vec<proto::DeviceIdentity> {
         self.listed
             .iter()
-            .filter(|device| device.online)
+            .filter(|device| device.is_reported())
             .map(|device| device.identity.clone())
             .collect()
     }
 }
 
-/// The identity peers correlate the device by. `None` when the inventory has
-/// neither a serial nor a unit id for it.
 fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::DeviceIdentity> {
     let mut ids = Vec::with_capacity(2);
     if let Some(serial) = record.serial.as_deref().filter(|serial| !serial.is_empty()) {
         ids.push(CanonicalDeviceIdentifier::serial(serial).into());
     }
-    if record.unit_id != [0; 4] {
-        ids.push(CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id)).into());
+    if record.unit_id.is_known() {
+        ids.push(
+            CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id.into_inner()))
+                .into(),
+        );
     }
     (!ids.is_empty()).then(|| proto::DeviceIdentity {
         ids,
@@ -231,17 +289,23 @@ fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::
     })
 }
 
-const fn is_pointing(kind: DeviceKind) -> bool {
-    matches!(
-        kind,
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-    )
+/// Goes by the category the peer gave: this host may not know the device's
+/// kind yet.
+pub(crate) fn names_pointing_device(identity: &proto::DeviceIdentity) -> bool {
+    identity.category.as_known().is_some_and(|category| {
+        matches!(
+            category,
+            proto::DeviceCategory::Mouse
+                | proto::DeviceCategory::Trackball
+                | proto::DeviceCategory::Touchpad
+        )
+    })
 }
 
 /// Pointing devices move first so the cursor follows the user's hand;
 /// keyboards move last.
 const fn handoff_rank(kind: DeviceKind) -> u8 {
-    if is_pointing(kind) {
+    if kind.is_pointing() {
         0
     } else if kind.is_keyboard_family() {
         2

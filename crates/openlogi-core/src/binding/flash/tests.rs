@@ -26,6 +26,10 @@ fn native_actions() -> Vec<(Action, FlashBinding)> {
         (Action::MiddleClick, FlashBinding::MouseButtons(0x0004)),
         (Action::MouseBack, FlashBinding::MouseButtons(0x0008)),
         (Action::MouseForward, FlashBinding::MouseButtons(0x0010)),
+        (Action::MouseButton6, FlashBinding::MouseButtons(0x0020)),
+        (Action::MouseButton7, FlashBinding::MouseButtons(0x0040)),
+        (Action::MouseButton8, FlashBinding::MouseButtons(0x0080)),
+        (Action::MouseButton9, FlashBinding::MouseButtons(0x0100)),
         (Action::PlayPause, FlashBinding::Consumer(0x00cd)),
         (Action::NextTrack, FlashBinding::Consumer(0x00b5)),
         (Action::PrevTrack, FlashBinding::Consumer(0x00b6)),
@@ -99,13 +103,25 @@ fn native_actions() -> Vec<(Action, FlashBinding)> {
             },
         ),
     ];
-    actions.extend((6..=16).map(|n| {
+    actions.extend((10..=16).map(|n| {
         (
             Action::MouseButton(button(n)),
             FlashBinding::MouseButtons(1 << (n - 1)),
         )
     }));
     actions
+}
+
+/// A configuration may name button 6 by number: it is written as the same
+/// press the named action is, and reads back as that action.
+#[test]
+fn a_numbered_press_of_a_named_button_is_that_buttons_action() {
+    let numbered = FlashBinding::of_action(&Action::MouseButton(button(6)), ModifierHost::Other);
+    assert_eq!(numbered, Some(FlashBinding::MouseButtons(0x0020)));
+    assert_eq!(
+        numbered.and_then(|binding| binding.action(ModifierHost::Other)),
+        Some(Action::MouseButton6)
+    );
 }
 
 #[test]
@@ -431,35 +447,60 @@ fn a_macro_slot_is_kept_unless_the_configuration_names_the_slot() {
 
 #[test]
 fn intents_follow_the_stored_bindings() {
-    let key = "receiver:abc:slot:1";
+    let key = &ConfigKey::legacy_model("receiver:abc:slot:1");
     let mut config = Config::default();
-    config.set_binding(key, ButtonId::G6, Binding::Single(chord("Ctrl+C")));
-    config.set_binding(key, ButtonId::G7, Binding::Single(Action::Copy));
-    config.set_binding(key, ButtonId::G8, Binding::Single(Action::MouseBack));
-    config.set_binding(
-        key,
-        ButtonId::G9,
-        Binding::LongPress(LongPressBinding::new(Action::MouseBack, Action::Copy)),
-    );
-    config.set_binding(
-        key,
-        ButtonId::G10,
-        Binding::Single(Action::ShowBatteryLevel),
-    );
-    config.set_binding(key, ButtonId::Back, Binding::Single(Action::MouseBack));
-    config.set_per_app_binding(key, "org.mozilla.firefox", ButtonId::G8, Some(Action::Copy));
-    config.set_per_app_binding(
-        key,
-        "org.mozilla.firefox",
-        ButtonId::G10,
-        Some(Action::Copy),
-    );
-    config.set_per_app_binding(
-        key,
-        "org.mozilla.firefox",
-        ButtonId::G11,
-        Some(Action::Copy),
-    );
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G6, Binding::Single(chord("Ctrl+C")));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G7, Binding::Single(Action::Copy));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G8, Binding::Single(Action::MouseBack));
+    });
+    config.edit_device(key, |device| {
+        device.bindings.insert(
+            ButtonId::G9,
+            Binding::LongPress(LongPressBinding::new(Action::MouseBack, Action::Copy)),
+        );
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G10, Binding::Single(Action::ShowBatteryLevel));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::MouseBack));
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::G8,
+            Some(Action::Copy),
+        );
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::G10,
+            Some(Action::Copy),
+        );
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::G11,
+            Some(Action::Copy),
+        );
+    });
 
     let intents = flash_intents(&config, key, &G700, LINUX);
 
@@ -495,7 +536,7 @@ fn intents_follow_the_stored_bindings() {
     assert_eq!(at(ButtonId::LeftClick), &SlotIntent::Keep);
     assert_eq!(intents.len(), G700.slots.len());
     assert!(
-        flash_intents(&config, "unknown", &G700, LINUX)
+        flash_intents(&config, &ConfigKey::legacy_model("unknown"), &G700, LINUX)
             .iter()
             .all(|intent| *intent == SlotIntent::Keep)
     );
@@ -512,10 +553,7 @@ fn the_g700_layout_matches_its_profile_binding_table() {
         G700.flash_default(button)
             .and_then(|binding| binding.action(ModifierHost::Other))
     };
-    assert_eq!(
-        default_action(ButtonId::G6),
-        Some(Action::MouseButton(button(6)))
-    );
+    assert_eq!(default_action(ButtonId::G6), Some(Action::MouseButton6));
     assert_eq!(default_action(ButtonId::G8), Some(Action::ShowBatteryLevel));
     assert_eq!(
         default_action(ButtonId::G11),
@@ -574,8 +612,8 @@ fn the_state_answers_per_slot() {
 
 #[test]
 fn only_g700_input_is_flash_input() {
-    assert!(is_flash_bindings_input(0x046d, 0xc531));
-    assert!(!is_flash_bindings_input(0x046d, 0xc548));
+    assert!(is_flash_bindings_input(UsbId::logitech(0xc531)));
+    assert!(!is_flash_bindings_input(UsbId::logitech(0xc548)));
 }
 
 #[test]
@@ -598,20 +636,25 @@ fn a_numbered_button_round_trips_through_its_config_name() {
 
 #[test]
 fn a_primary_button_is_never_handed_to_the_agent() {
-    let key = "receiver:C531:slot:1";
+    let key = &ConfigKey::legacy_model("receiver:C531:slot:1");
     let mut config = Config::default();
-    config.set_binding(key, ButtonId::LeftClick, Binding::Single(Action::Copy));
-    config.set_binding(
-        key,
-        ButtonId::RightClick,
-        Binding::Single(Action::MiddleClick),
-    );
-    config.set_per_app_binding(
-        key,
-        "org.mozilla.firefox",
-        ButtonId::RightClick,
-        Some(Action::Copy),
-    );
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::LeftClick, Binding::Single(Action::Copy));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::RightClick, Binding::Single(Action::MiddleClick));
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::RightClick,
+            Some(Action::Copy),
+        );
+    });
 
     let intents = flash_intents(&config, key, &G700, LINUX);
 
@@ -636,10 +679,18 @@ fn a_primary_button_is_never_handed_to_the_agent() {
 
 #[test]
 fn a_hook_that_cannot_see_agent_buttons_leaves_agent_slots_as_they_are() {
-    let key = "receiver:C531:slot:1";
+    let key = &ConfigKey::legacy_model("receiver:C531:slot:1");
     let mut config = Config::default();
-    config.set_binding(key, ButtonId::G7, Binding::Single(Action::Copy));
-    config.set_binding(key, ButtonId::G6, Binding::Single(Action::MiddleClick));
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G7, Binding::Single(Action::Copy));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G6, Binding::Single(Action::MiddleClick));
+    });
     let windows = FlashHost {
         modifiers: ModifierHost::Other,
         hook: AgentButtonHook::Blind,
@@ -757,24 +808,42 @@ fn an_owned_button_stays_with_its_profile_where_a_copy_presses_it_too() {
 /// none of them for the slot.
 #[test]
 fn flash_device_action_target_boundary() {
-    let key = "receiver:C531:slot:1";
+    let key = &ConfigKey::legacy_model("receiver:C531:slot:1");
     let mut config = Config::default();
-    config.set_binding(key, ButtonId::Back, Binding::Single(Action::NextDpiPreset));
-    config.set_per_app_binding(
-        key,
-        "org.mozilla.firefox",
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    config.set_binding(key, ButtonId::G6, Binding::Single(Action::SetDpiPreset(1)));
-    config.set_binding(key, ButtonId::G7, Binding::Single(Action::ToggleSmartShift));
-    config.set_binding(key, ButtonId::G8, Binding::Single(Action::Copy));
-    config.set_per_app_binding(
-        key,
-        "org.mozilla.firefox",
-        ButtonId::G8,
-        Some(Action::NextDpiPreset),
-    );
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::NextDpiPreset));
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::Back,
+            Some(Action::Copy),
+        );
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G6, Binding::Single(Action::SetDpiPreset(1)));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G7, Binding::Single(Action::ToggleSmartShift));
+    });
+    config.edit_device(key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G8, Binding::Single(Action::Copy));
+    });
+    config.edit_device(key, |device| {
+        device.set_per_app_binding(
+            &"org.mozilla.firefox".into(),
+            ButtonId::G8,
+            Some(Action::NextDpiPreset),
+        );
+    });
 
     let intents = flash_intents(&config, key, &G700, LINUX);
 

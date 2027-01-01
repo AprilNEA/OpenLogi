@@ -13,26 +13,24 @@ use gpui::{
 };
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightState, BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightState,
+    BacklightStatus,
 };
 
-use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
-use crate::ui::components::{PanelCard, Pill, Toggle, toggle_row};
+use crate::state::{AppState, BacklightLoad, ConfigKey, DurationSteps};
+use crate::ui::components::{PanelCard, Pill, Toggle, divided_rows, toggle_row};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// What the card needs about the selected device.
 pub(super) struct BacklightFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: BacklightLoad,
     reachable: bool,
-    /// Which timer steps are on screen. Not a keyboard setting.
+    /// Not a keyboard setting.
     steps: DurationSteps,
 }
 
 impl BacklightFacts {
-    /// The selected device's backlight facts, or `None` when nothing is
-    /// selected or the device reports no backlight control.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_backlight_supported() {
@@ -48,9 +46,8 @@ impl BacklightFacts {
     }
 }
 
-/// The card, or `None` to hide it: no control, a keyboard that turned out not
-/// to have one, or an offline keyboard (the details card already says it is
-/// offline, and there is no reading to show).
+/// An offline keyboard hides the card: the page header already says it is
+/// offline, and there is no reading to show.
 pub(super) fn backlight_card(facts: Option<BacklightFacts>, pal: Palette) -> Option<AnyElement> {
     let BacklightFacts {
         key,
@@ -75,9 +72,8 @@ pub(super) fn backlight_card(facts: Option<BacklightFacts>, pal: Palette) -> Opt
     Some(PanelCard::new(tr!("device.backlight"), Icon::new(IconName::Sun), body).into_any_element())
 }
 
-/// One row per control the keyboard accepts. While the backlight is off, the
-/// level and how it is chosen have nothing to act on, so those rows are shown
-/// but disabled; battery saving still applies.
+/// While the backlight is off, the level and how it is chosen have nothing to
+/// act on, so those rows are shown but disabled; battery saving still applies.
 fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> impl IntoElement {
     let lit_row = toggle_row(
         "backlight-row",
@@ -88,49 +84,47 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
             .selected(state.enabled)
             .on_change(|on, _window, cx| commit(cx, BacklightChange::Enabled(*on))),
     );
-    v_flex()
-        .gap_4()
-        .child(lit_row)
-        .when(
-            state.controls.contains(BacklightControls::AUTOMATIC),
-            |rows| {
-                rows.child(toggle_row(
-                    "automatic-brightness-row",
-                    pal,
-                    tr!("device.automatic_brightness"),
-                    tr!("device.automatic_brightness_description"),
-                    Toggle::new("automatic-brightness-toggle")
-                        .selected(state.is_automatic())
-                        .disabled(!state.enabled)
-                        .on_change(|on, _window, cx| commit(cx, BacklightChange::Automatic(*on))),
-                ))
-            },
+    let automatic_row = || {
+        toggle_row(
+            "automatic-brightness-row",
+            pal,
+            tr!("device.automatic_brightness"),
+            tr!("device.automatic_brightness_description"),
+            Toggle::new("automatic-brightness-toggle")
+                .selected(state.is_automatic())
+                .disabled(!state.enabled)
+                .on_change(|on, _window, cx| commit(cx, BacklightChange::Automatic(*on))),
         )
-        .when(state.controls.contains(BacklightControls::LEVEL), |rows| {
-            rows.child(level_row(state, pal))
-        })
-        .when(
-            state.controls.contains(BacklightControls::POWER_SAVE),
-            |rows| {
-                rows.child(toggle_row(
-                    "battery-saving-row",
-                    pal,
-                    tr!("device.battery_saving"),
-                    tr!("device.battery_saving_description"),
-                    Toggle::new("battery-saving-toggle")
-                        .selected(state.power_save)
-                        .on_change(|on, _window, cx| commit(cx, BacklightChange::PowerSave(*on))),
-                ))
-            },
+        .into_any_element()
+    };
+    let battery_saving_row = || {
+        toggle_row(
+            "battery-saving-row",
+            pal,
+            tr!("device.battery_saving"),
+            tr!("device.battery_saving_description"),
+            Toggle::new("battery-saving-toggle")
+                .selected(state.power_save)
+                .on_change(|on, _window, cx| commit(cx, BacklightChange::PowerSave(*on))),
         )
-        .when(
-            state.controls.contains(BacklightControls::DURATION),
-            |rows| rows.child(duration_row(state, steps, pal)),
-        )
+        .into_any_element()
+    };
+    let accepts = |control| state.controls.contains(control);
+    divided_rows(
+        [
+            Some(lit_row.into_any_element()),
+            accepts(BacklightControls::AUTOMATIC).then(automatic_row),
+            accepts(BacklightControls::LEVEL).then(|| level_row(state, pal).into_any_element()),
+            accepts(BacklightControls::POWER_SAVE).then(battery_saving_row),
+            accepts(BacklightControls::DURATION)
+                .then(|| duration_row(state, steps, pal).into_any_element()),
+        ]
+        .into_iter()
+        .flatten(),
+        pal,
+    )
 }
 
-/// Why the keys are dark when the firmware, not the user, turned them off;
-/// otherwise where the setting lives.
 fn lit_caption(state: BacklightState) -> gpui::SharedString {
     match state.status {
         _ if !state.enabled => tr!("device.light_the_keys_description"),
@@ -143,9 +137,8 @@ fn lit_caption(state: BacklightState) -> gpui::SharedString {
     }
 }
 
-/// The brightness levels as pills, `0` (dark) up to the highest the keyboard
-/// reports; the selected pill is the level the keys show now, whoever chose
-/// it.
+/// Level `0` is dark. The selected pill is the level the keys show now, whoever
+/// chose it.
 fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
     v_flex()
         .debug_selector(|| "backlight-level-row".into())
@@ -162,10 +155,10 @@ fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
                 .flex_wrap()
                 .children((0..state.nb_levels).map(|level| {
                     Pill::new(("backlight-level", usize::from(level)), level.to_string())
-                        .selected(level == state.current_level)
+                        .selected(BacklightLevel::new(level) == state.current_level)
                         .disabled(!state.enabled)
                         .on_click(move |_event, _window, cx| {
-                            commit(cx, BacklightChange::Level(level));
+                            commit(cx, BacklightChange::Level(BacklightLevel::new(level)));
                         })
                 })),
         )
@@ -182,10 +175,7 @@ fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
         )
 }
 
-/// The timer, 5 through 30 seconds plus the longer steps when extended
-/// durations are on, through the two hours `0x1982` can store. The selected
-/// pill is the keyboard's current timer when it is one of the steps on
-/// screen.
+/// The longest step is the two hours `0x1982` can store.
 fn duration_row(state: BacklightState, steps: DurationSteps, pal: Palette) -> impl IntoElement {
     v_flex()
         .debug_selector(|| "backlight-duration-row".into())
@@ -252,9 +242,8 @@ fn duration_pills(state: BacklightState, steps: &[u16]) -> impl IntoElement {
         }))
 }
 
-/// A step label: seconds under a minute, otherwise minutes or hours. Never
-/// built by concatenating a translated unit onto a number the other way
-/// around — each shape is its own catalog string.
+/// Never built by concatenating a translated unit onto a number: each shape is
+/// its own catalog string.
 fn duration_label(seconds: u16) -> gpui::SharedString {
     if seconds < 60 {
         tr!("device.backlight_duration_seconds", seconds => seconds)
@@ -271,8 +260,6 @@ fn duration_label(seconds: u16) -> gpui::SharedString {
     }
 }
 
-/// The usual explanation, or the seconds the keyboard actually stored when
-/// they are not one of the steps this row is showing.
 fn duration_caption(state: BacklightState, steps: DurationSteps) -> gpui::SharedString {
     match state.duration {
         Some(timer) if !steps.contains(timer.seconds()) => tr!(
@@ -299,14 +286,13 @@ mod tests {
         BacklightControls, BacklightDuration, BacklightMode, BacklightState, BacklightStatus,
     };
 
-    /// A test duration; the type guarantees every constructed value is legal.
     fn duration(seconds: u16) -> BacklightDuration {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }
 
     use super::{BacklightFacts, backlight_card, duration_caption, lit_caption};
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{DeviceKey, DurationSteps, Load};
+    use crate::state::{ConfigKey, DurationSteps, Load};
     use crate::ui::theme;
 
     const ROWS: [&str; 6] = [
@@ -323,7 +309,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 2,
+            current_level: 2.into(),
             nb_levels: 5,
             power_save: true,
             duration: Some(duration(30)),
@@ -331,13 +317,13 @@ mod tests {
         }
     }
 
-    /// Hosts the card at a narrow card width so long captions have to wrap.
+    /// Narrow, so long captions have to wrap.
     struct CardHost(BacklightState);
 
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = BacklightFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0)),
                 reachable: true,
                 steps: match self.0.duration {

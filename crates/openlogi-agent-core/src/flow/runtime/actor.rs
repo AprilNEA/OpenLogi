@@ -3,30 +3,35 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeer, FlowPeerName, FlowPublicKey};
+use openlogi_core::config::{FlowConfig, FlowPeer, FlowPeerName, FlowPublicKey};
+use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{LinkState, PeerSessionHandle, SessionManager, TrustedInitialState};
-use openlogi_flow::transport::{IncomingRpc, TransportError, error_envelope, message_envelope};
+use openlogi_flow::transport::{
+    FlowConnection, IncomingRpc, TransportError, error_envelope, message_envelope,
+};
 use openlogi_ipc::{FlowLinkState, FlowPeerStatus};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
-use crate::flow::devices::{InventoryDevice, LocalDevices};
-use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
+use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
+use crate::flow::edge::{ArmedSides, EdgeCrossing};
+use crate::flow::follow_up::{AttemptOutcome, FollowUp, Validity};
 use crate::flow::handoff::{
-    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
+    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, TransferId, entry_point,
 };
 use crate::flow::pointer::{PointerSettings, PointerThread};
 use crate::observable::ObservableState;
+use crate::watchers::retry::wait_for_deadline;
 
-/// One configured peer as the actor sees it.
 pub(super) struct ActorPeer {
     key: PublicKey,
     name: FlowPeerName,
@@ -48,40 +53,52 @@ impl ActorPeer {
             handle: None,
         }
     }
+
+    fn connection(&self) -> Option<Arc<FlowConnection>> {
+        self.handle
+            .as_ref()
+            .filter(|_| self.link == LinkState::Connected)
+            .and_then(PeerSessionHandle::connection)
+    }
 }
 
-/// How long a stopping actor waits for its outgoing transfer.
 const SENDER_GRACE: Duration = Duration::from_secs(3);
 
-/// The channels the actor reads, and the sender its transfer tasks report on.
 pub(super) struct ActorInputs {
     pub(super) events: mpsc::Receiver<Event>,
     pub(super) events_tx: mpsc::Sender<Event>,
     pub(super) crossings: mpsc::Receiver<EdgeCrossing>,
+    pub(super) sees_edges: watch::Receiver<bool>,
     pub(super) stop: watch::Receiver<bool>,
 }
 
-/// The one transfer this host is sending.
 struct Outgoing {
     peer: PublicKey,
-    transfer_id: u64,
+    transfer_id: TransferId,
     /// Taken when the peer's result arrives.
     result: Option<oneshot::Sender<proto::HandoffResult>>,
     task: JoinHandle<()>,
+    _departures: JoinSet<bool>,
 }
 
 pub(super) struct Actor {
     config: Arc<FlowConfig>,
+    configs: watch::Receiver<Arc<FlowConfig>>,
     peers: Vec<ActorPeer>,
     inventory: watch::Receiver<Arc<[InventoryDevice]>>,
-    devices: LocalDevices,
+    presence: Presence,
     ledger: IncomingLedger,
+    arrivals: JoinSet<Option<PhysicalDeviceKey>>,
     state: watch::Sender<TrustedInitialState>,
     revision: u64,
     pointer: PointerThread,
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
+    clipboard: ClipboardSync,
     outgoing: Option<Outgoing>,
+    /// Ends when the leader leaves the peer or the link is lost. An empty
+    /// plan still covers a keyboard whose request has not reached us yet.
+    follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
     crossings: mpsc::Receiver<EdgeCrossing>,
@@ -89,6 +106,7 @@ pub(super) struct Actor {
     /// this session has no pointer probe (Wayland, or no display). Incoming
     /// handoffs still work; only outgoing ones need a crossing.
     crossings_open: bool,
+    sees_edges: watch::Receiver<bool>,
     stop: watch::Receiver<bool>,
 }
 
@@ -98,38 +116,46 @@ impl Actor {
         reason = "built once, from the generation's parts"
     )]
     pub(super) fn new(
-        config: Arc<FlowConfig>,
+        mut configs: watch::Receiver<Arc<FlowConfig>>,
         peers: Vec<ActorPeer>,
         mut inventory: watch::Receiver<Arc<[InventoryDevice]>>,
         state: watch::Sender<TrustedInitialState>,
         pointer: PointerThread,
         observable: Arc<ObservableState>,
         hardware: FlowHardware,
+        clipboard: ClipboardSync,
         inputs: ActorInputs,
     ) -> Self {
         let ActorInputs {
             events,
             events_tx,
             crossings,
+            sees_edges,
             stop,
         } = inputs;
-        let devices = LocalDevices::join(&config, &inventory.borrow_and_update());
+        let config = Arc::clone(&configs.borrow_and_update());
+        let presence = Presence::new(Arc::clone(&config), &inventory.borrow_and_update());
         let mut actor = Self {
             config,
+            configs,
             peers,
             inventory,
-            devices,
+            presence,
             ledger: IncomingLedger::default(),
+            arrivals: JoinSet::new(),
             state,
             revision: initial_revision(),
             pointer,
             observable,
             hardware,
+            clipboard,
             outgoing: None,
+            follow_up: None,
             events,
             events_tx,
             crossings,
             crossings_open: true,
+            sees_edges,
             stop,
         };
         actor.publish_state();
@@ -137,8 +163,6 @@ impl Actor {
         actor
     }
 
-    /// Give each peer its session handle, then arm the edges of the
-    /// connected peers.
     pub(super) fn attach(&mut self, sessions: &SessionManager) {
         for peer in &mut self.peers {
             peer.handle = sessions.peer(peer.key).cloned();
@@ -148,7 +172,12 @@ impl Actor {
 
     pub(super) async fn run(mut self) {
         loop {
+            self.follow_up();
             let deadline = self.ledger.deadline();
+            if deadline.is_none() && !self.arrivals.is_empty() {
+                // No device is expected: stop listening for link changes.
+                self.arrivals = JoinSet::new();
+            }
             tokio::select! {
                 biased;
                 _ = self.stop.changed() => break,
@@ -156,13 +185,32 @@ impl Actor {
                     Some(event) => self.handle(event),
                     None => break,
                 },
+                // A device on its way here was accepted under the old
+                // configuration and has to be found in it. No crossing starts
+                // before it arrived either, so nothing waits for the new one.
+                changed = self.configs.changed(), if !self.ledger.awaits_pointer() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    self.config_changed();
+                }
                 changed = self.inventory.changed() => {
                     if changed.is_err() {
                         break;
                     }
                     self.inventory_changed();
                 }
-                () = sleep_until(deadline) => self.expire(),
+                () = wait_for_deadline(deadline) => self.expire(),
+                // No longer polled once the pointer thread is gone.
+                Ok(()) = self.sees_edges.changed() => {
+                    self.observable.set_flow_pointer(*self.sees_edges.borrow_and_update());
+                }
+                proof = self.arrivals.join_next(), if !self.arrivals.is_empty() => {
+                    if let Some(Ok(Some(device))) = proof {
+                        self.presence.local_arrived(&device);
+                        self.devices_changed();
+                    }
+                }
                 crossing = self.crossings.recv(), if self.crossings_open => {
                     if let Some(crossing) = crossing {
                         self.crossed(&crossing);
@@ -194,6 +242,7 @@ impl Actor {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Link { peer, state } => self.link_changed(peer, state),
+            Event::Connection { peer } => self.presence.connection_started(peer),
             Event::Request { peer, rpc } => self.request(peer, rpc),
             Event::Notification { peer, envelope } => self.notification(peer, &envelope),
             Event::Sent {
@@ -210,12 +259,16 @@ impl Actor {
         if peer.link != state {
             info!(peer = %peer.name, ?state, "Flow peer link changed");
             peer.link = state;
+            if state == LinkState::Lost {
+                // A device that connects here meanwhile is used here. It must
+                // not leave the user when the peer comes back.
+                self.follow_up.take_if(|follow_up| follow_up.peer() == key);
+            }
             self.publish_status();
             self.arm_pointer();
         }
     }
 
-    /// Arm the edges whose peer is connected.
     fn arm_pointer(&self) {
         let sides = self
             .config
@@ -226,17 +279,17 @@ impl Actor {
                     .iter()
                     .any(|peer| peer.name == layout.peer && peer.link == LinkState::Connected)
             })
-            .map(|layout| edge_side(layout.edge));
+            .map(|layout| layout.edge);
         self.pointer.configure(PointerSettings {
             sides: ArmedSides::from_sides(sides),
             require_modifier: self.config.require_modifier,
         });
     }
 
-    /// Start handing the devices to the peer beyond the crossed edge. One
-    /// transfer runs at a time, in either direction.
+    /// A crossing waits for the transfer that is being sent, and for the pointing
+    /// device of one that is arriving.
     fn crossed(&mut self, crossing: &EdgeCrossing) {
-        if self.outgoing.is_some() || self.ledger.deadline().is_some() {
+        if self.outgoing.is_some() || self.ledger.awaits_pointer() {
             debug!(?crossing.side, "Flow transfer in progress; crossing ignored");
             return;
         }
@@ -244,33 +297,102 @@ impl Actor {
             .config
             .layout()
             .iter()
-            .find(|layout| edge_side(layout.edge) == crossing.side)
+            .find(|layout| layout.edge == crossing.side)
             .and_then(|layout| self.peers.iter().find(|peer| peer.name == layout.peer))
         else {
             return;
         };
-        let connection = (peer.link == LinkState::Connected)
-            .then(|| peer.handle.as_ref().and_then(PeerSessionHandle::connection))
-            .flatten();
-        let Some(connection) = connection else {
+        let Some(connection) = peer.connection() else {
             debug!(peer = %peer.name, "Flow peer not connected; crossing ignored");
             return;
         };
-        let devices = self.devices.outgoing(&peer.name);
+        let devices = self.presence.devices().outgoing(&peer.name);
         if devices.is_empty() {
             debug!(peer = %peer.name, "no device to hand to the Flow peer");
             return;
         }
+        if let Some(done) = self.ledger.leave() {
+            self.finish(&done);
+        }
+        let entry = entry_point(crossing);
+        let now = Instant::now();
+        self.follow_up = Some(FollowUp::new(
+            peer.key,
+            entry.clone(),
+            &devices,
+            self.presence.resting_here(&peer.name, now),
+            now,
+        ));
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, None));
+    }
+
+    fn follow_up(&mut self) {
+        let now = Instant::now();
+        let Some(follow_up) = self.follow_up.as_mut() else {
+            return;
+        };
+        if !follow_up.observe(&self.presence, now) {
+            self.follow_up = None;
+            return;
+        }
+        if self.outgoing.is_some() {
+            return;
+        }
+        let Some((peer, connection)) = self
+            .peers
+            .iter()
+            .find(|peer| peer.key == follow_up.peer())
+            .and_then(|peer| Some((peer, peer.connection()?)))
+        else {
+            return;
+        };
+        let devices = follow_up.take_due(&self.presence, &peer.name);
+        if devices.is_empty() {
+            return;
+        }
+        info!(peer = %peer.name, "sending on devices that missed the crossing");
+        let entry = follow_up.entry().clone();
+        let follows = Some(follow_up.validity());
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, follows));
+    }
+
+    /// `follows` is set when the devices only follow an earlier crossing.
+    fn send_devices(
+        &self,
+        peer: &ActorPeer,
+        connection: Arc<FlowConnection>,
+        devices: Vec<OutgoingDevice>,
+        entry: proto::EntryPoint,
+        follows: Option<Validity>,
+    ) -> Outgoing {
+        let mut departures = JoinSet::new();
+        for outgoing in &devices {
+            if let Some((route, unit)) = self
+                .presence
+                .devices()
+                .find(&outgoing.identity)
+                .and_then(super::super::devices::LocalDevice::arrival_target)
+                && let Some(watch) = self.hardware.registry.watch_bolt_link(
+                    route,
+                    unit,
+                    false,
+                    self.hardware.device_io.clone(),
+                )
+            {
+                departures.spawn(watch);
+            }
+        }
         let transfer_id = sender::new_transfer_id();
         info!(
             peer = %peer.name,
-            transfer = transfer_id,
+            transfer = transfer_id.get(),
             devices = devices.len(),
             "Flow handoff starting"
         );
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
-        let entry = entry_point(crossing);
+        let clipboard = self.clipboard.clone();
+        let state = self.state.subscribe();
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -282,6 +404,9 @@ impl Actor {
                         entry,
                         switches,
                         result: result_rx,
+                        follows,
+                        clipboard,
+                        state,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -297,23 +422,37 @@ impl Actor {
                 })
                 .await;
         });
-        self.outgoing = Some(Outgoing {
+        Outgoing {
             peer: peer.key,
             transfer_id,
             result: Some(result_tx),
+            _departures: departures,
             task,
-        });
+        }
     }
 
-    fn sent(&mut self, transfer_id: u64, report: &SendReport) {
+    fn sent(&mut self, transfer_id: TransferId, report: &SendReport) {
         if self
             .outgoing
             .as_ref()
             .is_some_and(|outgoing| outgoing.transfer_id == transfer_id)
         {
             self.outgoing = None;
+            if let Some(follow_up) = &mut self.follow_up {
+                follow_up.sent(match report {
+                    SendReport::Withdrawn
+                    | SendReport::Cancelled(proto::HandoffCancelReason::Superseded) => {
+                        AttemptOutcome::Withdrawn
+                    }
+                    _ => AttemptOutcome::Finished,
+                });
+            }
+            // A request can sample an already-empty state after its HID
+            // checks. Publish a strict successor even if no inventory changes,
+            // so that request cannot leave an equal-revision hold behind.
+            self.publish_state();
         }
-        info!(transfer = transfer_id, ?report, "Flow handoff sent");
+        info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {
@@ -335,9 +474,8 @@ impl Actor {
                 return;
             }
         };
-        // Responding runs on its own, under a deadline. A failed response does
-        // not disarm the transfer: the accept may have reached the sender, so
-        // the transfer runs to its deadline.
+        // A failed response does not disarm the transfer: the accept may have reached
+        // the sender, so the transfer runs to its deadline.
         tokio::spawn(async move {
             match tokio::time::timeout(NOTIFY_TIMEOUT, rpc.respond(response)).await {
                 Ok(Ok(())) => {}
@@ -352,16 +490,53 @@ impl Actor {
         peer: PublicKey,
         request: &proto::HandoffRequest,
     ) -> Result<Envelope, TransportError> {
+        let now = Instant::now();
         let decision = self.ledger.arm(
             peer,
             request,
-            &self.devices,
+            self.presence.devices(),
             self.config.enabled,
-            Instant::now(),
+            now,
         );
         match &decision {
             ArmDecision::Armed(accept) => {
+                self.arrivals = JoinSet::new();
+                for requested in &request.devices {
+                    let Some(device) = self.presence.devices().find(requested) else {
+                        continue;
+                    };
+                    let Some((route, expected)) = device.arrival_target() else {
+                        continue;
+                    };
+                    if let Some(watch) = self.hardware.registry.watch_bolt_link(
+                        route,
+                        expected,
+                        true,
+                        self.hardware.device_io.clone(),
+                    ) {
+                        let key = device.key().clone();
+                        self.arrivals
+                            .spawn(async move { watch.await.then_some(key) });
+                    }
+                }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
+                if self.presence.peer_sends(peer, request, now) {
+                    self.devices_changed();
+                }
+                if self.follow_up.is_none() {
+                    self.follow_up = FollowUp::receiving(peer, request, self.presence.devices());
+                }
+                if let Some(follow_up) = &mut self.follow_up
+                    && let Some(target) = self.peers.iter().find(|p| p.key == follow_up.peer())
+                {
+                    follow_up.include(self.presence.resting_here(&target.name, now).filter(
+                        |key| {
+                            request.devices.iter().any(|identity| {
+                                self.presence.devices().key_of(identity) == Some(*key)
+                            })
+                        },
+                    ));
+                }
                 message_envelope(FrameKind::HandoffAccept, accept)
             }
             ArmDecision::Duplicate(accept) => message_envelope(FrameKind::HandoffAccept, accept),
@@ -384,6 +559,8 @@ impl Actor {
                     debug!("malformed Flow handoff cancel");
                     return;
                 };
+                // Also when a crossing here ended the transfer already.
+                self.presence.peer_keeps(peer, cancel.transfer_id);
                 match self.ledger.cancel(peer, cancel.transfer_id) {
                     CancelOutcome::Disarmed => {
                         info!(transfer = cancel.transfer_id, "Flow handoff cancelled");
@@ -407,23 +584,63 @@ impl Actor {
                     .outgoing
                     .as_mut()
                     .filter(|outgoing| {
-                        outgoing.peer == peer && outgoing.transfer_id == result.transfer_id
+                        outgoing.peer == peer && outgoing.transfer_id.get() == result.transfer_id
                     })
                     .and_then(|outgoing| outgoing.result.take());
                 if let Some(waiting) = waiting {
+                    // Now, not when the sender reports back: it may still be
+                    // writing, and the peer can let go in the meantime.
+                    let mut changed = false;
+                    for arrival in result.arrivals.iter().filter(|arrival| arrival.arrived) {
+                        if let Some(identity) = arrival.device.as_option() {
+                            changed |= self.presence.peer_holds(
+                                peer,
+                                std::slice::from_ref(identity),
+                                arrival.state_revision,
+                            );
+                        }
+                    }
+                    if changed {
+                        self.devices_changed();
+                    }
                     // The sender may have given up already.
                     let _ = waiting.send(result);
+                }
+            }
+            FrameKind::PeerState => {
+                let Ok(state) = envelope.decode::<proto::PeerState>(InboundRole::Notification)
+                else {
+                    debug!("malformed Flow peer state");
+                    return;
+                };
+                if self.presence.peer_reported(peer, state) {
+                    self.devices_changed();
                 }
             }
             kind => debug!(?kind, "Flow notification ignored"),
         }
     }
 
+    /// Transfers already under way go on.
+    fn config_changed(&mut self) {
+        self.config = Arc::clone(&self.configs.borrow_and_update());
+        self.presence.set_config(Arc::clone(&self.config));
+        self.inventory_changed();
+        self.arm_pointer();
+    }
+
     fn inventory_changed(&mut self) {
         let inventory = Arc::clone(&self.inventory.borrow_and_update());
-        self.devices = LocalDevices::join(&self.config, &inventory);
-        let observation = self.ledger.observe(&self.devices, Instant::now());
+        self.presence.inventory_changed(&inventory);
+        self.devices_changed();
+    }
+
+    fn devices_changed(&mut self) {
+        let observation =
+            self.ledger
+                .observe(self.presence.devices(), Instant::now(), self.revision);
         if let Some(entry) = observation.entry {
+            debug!("the first pointing device arrived; placing the cursor");
             self.pointer.place(entry);
         }
         if let Some(done) = observation.completed {
@@ -450,8 +667,7 @@ impl Actor {
         );
     }
 
-    /// Queue an encoded frame for one peer's writer. A full queue drops the
-    /// frame.
+    /// A full queue drops the frame.
     fn send(&self, key: PublicKey, encoded: Result<Envelope, TransportError>) {
         let Some(peer) = self.peers.iter().find(|peer| peer.key == key) else {
             return;
@@ -469,14 +685,13 @@ impl Actor {
         }
     }
 
-    /// Publish the whole device state under a new revision.
     fn publish_state(&mut self) {
         self.revision += 1;
         let state = TrustedInitialState {
-            announce_devices: self.devices.announce(self.revision),
+            announce_devices: self.presence.devices().announce(self.revision),
             peer_state: proto::PeerState {
                 flow_enabled: self.config.enabled,
-                held: self.devices.held(),
+                held: self.presence.devices().held(),
                 revision: self.revision,
                 ..Default::default()
             },
@@ -509,18 +724,5 @@ fn initial_revision() -> u64 {
     unix_millis()
 }
 
-const fn edge_side(edge: FlowEdge) -> EdgeSide {
-    match edge {
-        FlowEdge::Left => EdgeSide::Left,
-        FlowEdge::Right => EdgeSide::Right,
-        FlowEdge::Top => EdgeSide::Top,
-        FlowEdge::Bottom => EdgeSide::Bottom,
-    }
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
-}
+#[cfg(test)]
+mod tests;

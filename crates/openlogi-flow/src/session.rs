@@ -32,15 +32,14 @@ use crate::{
 };
 
 const INCOMING_QUEUE: usize = 4;
-const TRUST_POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Inbound handshakes allowed to run at once; further dials are refused
-/// before TLS until one finishes or hits the endpoint's handshake deadline.
+/// Further dials are refused before TLS until one handshake finishes or hits
+/// the endpoint's handshake deadline.
 const MAX_PENDING_HANDSHAKES: usize = 16;
 
 /// Churn-safe state of a configured peer session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkState {
-    /// QUIC and Hello are established and liveness is healthy or in its initial grace period.
+    /// Liveness is healthy or in its initial grace period.
     Connected,
     /// QUIC remains established, but no valid application-level Pong arrived within the limit.
     Degraded,
@@ -51,9 +50,9 @@ pub enum LinkState {
 /// Timing policy for dialing and application-level liveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionPolicy {
-    /// Delay before the first retry, doubled for each consecutive failure.
+    /// Doubled for each consecutive failure.
     pub retry_base: Duration,
-    /// Maximum retry delay after deterministic ±25% per-peer jitter.
+    /// After deterministic ±25% per-peer jitter.
     pub retry_max: Duration,
     /// Interval between Ping datagrams.
     pub ping_interval: Duration,
@@ -102,7 +101,7 @@ impl SessionPolicy {
 pub struct PeerConfig {
     /// TLS-authenticated Ed25519 peer key.
     pub public_key: PublicKey,
-    /// Concurrent sources of untrusted address hints.
+    /// Untrusted address hints.
     pub sources: Vec<Arc<dyn CandidateSource>>,
 }
 
@@ -116,7 +115,7 @@ impl fmt::Debug for PeerConfig {
     }
 }
 
-/// Whole-state payloads sent once whenever a session becomes trusted.
+/// Sent once at the start of every connection.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInitialState {
     /// Complete current device inventory.
@@ -125,7 +124,7 @@ pub struct TrustedInitialState {
     pub peer_state: proto::PeerState,
 }
 
-/// Embedder-owned provider for state that has no dependency on OpenLogi device types.
+/// The state has no dependency on OpenLogi device types.
 pub trait TrustedStateProvider: Send + Sync {
     /// Returns the current whole-state notifications for `peer_key`.
     fn initial_state(&self, peer_key: PublicKey) -> TrustedInitialState;
@@ -158,8 +157,6 @@ impl PeerSessionHandle {
         self.state.clone()
     }
 
-    /// Returns the current live connection, if one exists.
-    ///
     /// The manager retains authority to close and replace this connection.
     #[must_use]
     pub fn connection(&self) -> Option<Arc<FlowConnection>> {
@@ -179,7 +176,6 @@ pub struct SessionManager {
     accept_task: Option<JoinHandle<()>>,
     peer_tasks: Vec<JoinHandle<()>>,
     peers: BTreeMap<PublicKey, PeerSessionHandle>,
-    _provider: Arc<dyn TrustedStateProvider>,
 }
 
 impl fmt::Debug for SessionManager {
@@ -192,10 +188,9 @@ impl fmt::Debug for SessionManager {
 }
 
 impl SessionManager {
-    /// Starts accepting and dialing sessions on `endpoint`.
-    ///
     /// The endpoint's TLS trust policy remains the source of peer identity;
-    /// configured candidate addresses never grant trust.
+    /// configured candidate addresses never grant trust. Every configured peer
+    /// must be pinned there: a connection that still needs pairing is closed.
     pub fn start(
         endpoint: Arc<FlowEndpoint>,
         peers: impl IntoIterator<Item = PeerConfig>,
@@ -248,13 +243,13 @@ impl SessionManager {
                 shutdown_rx.clone(),
             )));
         }
+        drop(provider);
         let accept_task = runtime.spawn(accept_connections(endpoint, routes, shutdown_rx));
         Ok(Self {
             shutdown,
             accept_task: Some(accept_task),
             peer_tasks,
             peers: handles,
-            _provider: provider,
         })
     }
 
@@ -264,12 +259,7 @@ impl SessionManager {
         self.peers.get(&public_key)
     }
 
-    /// Iterates all configured peer handles in public-key order.
-    pub fn peers(&self) -> impl ExactSizeIterator<Item = &PeerSessionHandle> {
-        self.peers.values()
-    }
-
-    /// Stops all workers and closes their live connections without closing the shared endpoint.
+    /// Does not close the shared endpoint.
     pub async fn shutdown(mut self) {
         self.signal_shutdown();
         if let Some(task) = self.accept_task.take() {
@@ -497,12 +487,10 @@ async fn acquire_connection(
     }
 }
 
-/// Dials every candidate address as soon as its source answers, and
-/// establishes the first dial that authenticates as `peer`.
-///
-/// Only that dial exchanges `Hello`; the others are dropped first. The peer
-/// counts a connection only after its `Hello`, so both ends keep this one
-/// instead of each keeping whichever address finished first for it.
+/// Only the first dial that authenticates as `peer` exchanges `Hello`; the
+/// others are dropped first. The peer counts a connection only after its
+/// `Hello`, so both ends keep this one instead of each keeping whichever
+/// address finished first for it.
 async fn dial_candidates(
     endpoint: &Arc<FlowEndpoint>,
     peer: &PeerConfig,
@@ -578,18 +566,12 @@ async fn run_connection(
     let mut last_pong = now;
     let mut highest_sent = 0_u64;
     let mut highest_pong = 0_u64;
-    let mut announced = false;
-    if send_initial_state(connection, provider, &mut announced)
-        .await
-        .is_err()
-    {
+    if send_initial_state(connection, provider).await.is_err() {
         return LiveOutcome::Closed;
     }
 
     let mut heartbeat = tokio::time::interval_at(now + policy.ping_interval, policy.ping_interval);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut trust = tokio::time::interval(TRUST_POLL_INTERVAL);
-    trust.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             datagram = connection.read_datagram() => {
@@ -628,6 +610,18 @@ async fn run_connection(
                 let Some(candidate) = candidate else {
                     return LiveOutcome::Closed;
                 };
+                let old_instance = &connection.peer_hello().endpoint_instance;
+                let new_instance = &candidate.peer_hello().endpoint_instance;
+                // A restarted pinned peer cannot close its old connection.
+                // Repeated dials from the same endpoint still use the key tie.
+                if candidate.trust() == SessionTrust::Trusted
+                    && old_instance.len() == 16
+                    && new_instance.len() == 16
+                    && new_instance != old_instance
+                {
+                    connection.close();
+                    return LiveOutcome::Replace(Arc::new(candidate));
+                }
                 if connection.direction() == ConnectionDirection::Outgoing
                     && connection.close_if_outgoing_loses_tie()
                 {
@@ -650,11 +644,6 @@ async fn run_connection(
                     return LiveOutcome::Closed;
                 }
             }
-            _ = trust.tick() => {
-                if send_initial_state(connection, provider, &mut announced).await.is_err() {
-                    return LiveOutcome::Closed;
-                }
-            }
             () = connection.wait_closed() => return LiveOutcome::Closed,
             _ = shutdown.changed() => return LiveOutcome::Shutdown,
         }
@@ -664,19 +653,13 @@ async fn run_connection(
 async fn send_initial_state(
     connection: &FlowConnection,
     provider: &dyn TrustedStateProvider,
-    announced: &mut bool,
 ) -> Result<(), ()> {
-    if *announced || connection.trust() != SessionTrust::Trusted {
-        return Ok(());
-    }
     let initial = provider.initial_state(connection.peer_key());
     let announce =
         message_envelope(FrameKind::AnnounceDevices, &initial.announce_devices).map_err(|_| ())?;
     connection.notify(announce).await.map_err(|_| ())?;
     let peer_state = message_envelope(FrameKind::PeerState, &initial.peer_state).map_err(|_| ())?;
-    connection.notify(peer_state).await.map_err(|_| ())?;
-    *announced = true;
-    Ok(())
+    connection.notify(peer_state).await.map_err(|_| ())
 }
 
 fn retry_delay(policy: SessionPolicy, peer_key: PublicKey, attempt: u32) -> Duration {

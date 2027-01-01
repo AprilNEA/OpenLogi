@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use openlogi_core::config::AppSettings;
 use openlogi_core::device::{BatteryInfo, BatteryStatus, LockKey};
+use openlogi_core::hid::BacklightLevel;
 use openlogi_hid::{DeviceRoute, WriteError};
 use openlogi_ipc::{LockKeyChange, NoticeKind};
 use tokio::sync::mpsc;
@@ -17,7 +18,6 @@ use tracing::{info, warn};
 use super::flow::{self, FlowCommand};
 use super::{MockAgent, State, Target, battery_at};
 
-/// What `help` prints.
 const HELP: &str = "\
 devices                          number the devices the commands below address
 battery <n> <0-100> [charging]   report a paired device's battery
@@ -30,6 +30,8 @@ backlight <level> <levels>       a keyboard reports its backlight level
 advance <seconds>                move frozen test time (--fixture runs only)
 flow link <peer> connected|unstable|lost
                                  report a Flow peer's link state
+flow edge on|no-pointer|capture-off|no-hook
+                                 say why this computer cannot switch at an edge
 flow incoming                    a nearby computer starts Flow pairing with this one
 flow confirm                     the other computer's user confirms the code
 flow fail <reason>               fail the Flow pairing attempt; reasons:
@@ -38,57 +40,46 @@ flow fail <reason>               fail the Flow pairing attempt; reasons:
 disconnect                       close every client connection
 help                             show this list";
 
-/// One console command.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Command {
-    /// List the commands.
     Help,
-    /// Number the devices the other commands address.
     Devices,
-    /// Report `reading` for a paired device, or its profile's battery again
-    /// when `None`.
+    /// `None` reports its profile's battery again.
     Battery {
         /// Position in the [`Command::Devices`] listing, from 0.
         device: usize,
         reading: Option<BatteryInfo>,
     },
-    /// Bring a device online or take it offline.
     Link {
         /// Position in the [`Command::Devices`] listing, from 0.
         device: usize,
         online: bool,
     },
-    /// Make every read and write to an online device fail with `fault`, or
-    /// answer again when `None`.
+    /// `None` makes the device answer again.
     Fault {
         /// Position in the [`Command::Devices`] listing, from 0.
         device: usize,
         fault: Option<Fault>,
     },
-    /// A keyboard reports a lock key turning on or off.
     LockKey(LockKeyChange),
-    /// A keyboard reports its backlight `level` of `levels`, level zero
-    /// included.
-    Backlight { level: u8, levels: u8 },
-    /// Move frozen test time forward.
+    /// `levels` includes level zero.
+    Backlight {
+        level: BacklightLevel,
+        levels: u8,
+    },
     Advance(Duration),
-    /// Script a Flow peer's link or the other side of Flow pairing.
     Flow(FlowCommand),
-    /// Close every client connection, as an agent restart does.
     Disconnect,
 }
 
-/// How a device the console made fail answers a read or write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fault {
-    /// It stops answering, as a device asleep or out of range does.
+    /// Stands for a device asleep or out of range.
     Unreachable,
-    /// It answers every request with an HID++ error.
     Error,
 }
 
 impl Fault {
-    /// The error a read or write to `route` fails with.
     pub(super) fn error(self, route: &DeviceRoute) -> WriteError {
         match self {
             Self::Unreachable => WriteError::DeviceUnreachable {
@@ -99,7 +90,6 @@ impl Fault {
     }
 }
 
-/// Parse one console line. A blank line is no command.
 pub(super) fn parse(line: &str) -> Result<Option<Command>, String> {
     let mut words = line.split_whitespace();
     let Some(verb) = words.next() else {
@@ -133,7 +123,7 @@ pub(super) fn parse(line: &str) -> Result<Option<Command>, String> {
     Ok(Some(command))
 }
 
-/// A device number as `devices` lists it, from 1, as a position from 0.
+/// `devices` numbers from 1; a position counts from 0.
 fn parse_device(word: Option<&str>) -> Result<usize, String> {
     word.and_then(|word| word.parse::<usize>().ok())
         .and_then(|number| number.checked_sub(1))
@@ -200,12 +190,13 @@ fn parse_backlight<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Comm
             "level {level} is not one of {levels} levels, which count from 0"
         ));
     }
-    Ok(Command::Backlight { level, levels })
+    Ok(Command::Backlight {
+        level: BacklightLevel::new(level),
+        levels,
+    })
 }
 
 impl MockAgent {
-    /// Apply `command` under the user's `settings`, as the agent would apply
-    /// the event it stands for. Answers what to tell the developer.
     pub(super) async fn apply(
         &self,
         command: Command,
@@ -281,9 +272,6 @@ impl MockAgent {
         }
     }
 
-    /// Post a notice for each online device whose battery has just come to
-    /// need attention, as the agent does after an inventory change. Answers a
-    /// note for the reply when it posted any.
     async fn announce_low_batteries(&self, settings: &AppSettings) -> String {
         let due = self.state.lock().await.low_battery_notices(settings);
         let count = due.len();
@@ -299,8 +287,6 @@ impl MockAgent {
 }
 
 impl State {
-    /// Report `reading` for the paired device `route`, or its profile's
-    /// battery again when `None`.
     fn set_battery(&mut self, route: DeviceRoute, reading: Option<BatteryInfo>) {
         self.battery_overrides
             .retain(|(overridden, _)| *overridden != route);
@@ -309,8 +295,6 @@ impl State {
         }
     }
 
-    /// Take in every online device's battery as the agent's watch does, and
-    /// answer the notices now due.
     fn low_battery_notices(&mut self, settings: &AppSettings) -> Vec<NoticeKind> {
         let mut due = Vec::new();
         for target in self.targets() {
@@ -332,7 +316,6 @@ impl State {
     }
 }
 
-/// The device at `position` in the `devices` listing.
 fn target(state: &State, position: usize) -> Result<Target, String> {
     state
         .targets()
@@ -341,7 +324,6 @@ fn target(state: &State, position: usize) -> Result<Target, String> {
         .ok_or_else(|| format!("no device {}; type `devices`", position + 1))
 }
 
-/// The `devices` listing, numbered from 1.
 fn listing(targets: &[Target]) -> String {
     let mut lines = Vec::with_capacity(targets.len());
     for (position, target) in targets.iter().enumerate() {
@@ -364,12 +346,11 @@ fn listing(targets: &[Target]) -> String {
     lines.join("\n")
 }
 
-/// Read console commands from stdin and apply them in order, replying on
-/// stdout. Call it inside the Tokio runtime.
+/// Call it inside the Tokio runtime.
 ///
 /// The read runs on a thread of its own: a blocking stdin read cannot be
-/// cancelled, so on the runtime's blocking pool it would hold up shutdown.
-/// When stdin closes, the console stops and the mock keeps serving.
+/// cancelled, so on the runtime's blocking pool it would hold up shutdown. When
+/// stdin closes, the console stops and the mock keeps serving.
 pub(super) fn spawn_console(agent: MockAgent) {
     let (sender, mut lines) = mpsc::unbounded_channel::<String>();
     let reader = std::thread::Builder::new()

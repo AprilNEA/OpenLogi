@@ -2,49 +2,40 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hid::HostSlot;
+
 use super::application_target::ApplicationTarget;
 use super::category::Category;
 use super::flash::MouseButtonNumber;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
 
-/// What pressing a [`ButtonId`](crate::binding::ButtonId) should do.
-///
 /// Serialization uses serde's default external tagging: unit variants
 /// serialize as a bare string (`"BrowserBack"`) and the tuple variant
 /// serializes as a single-key table (`{ CustomShortcut = "my chord" }`).
 ///
 /// **Stability contract:** existing variant *names* are frozen — they form the
-/// on-disk `config.toml` schema. New variants may be appended freely; removing
-/// or renaming a variant requires a `schema_version` bump and a migration.
-///
-/// This type is pure config data: OS-level event synthesis for each variant
-/// lives in the `openlogi-inject` crate (`openlogi_inject::execute`), keeping
-/// this crate platform- and IO-free.
+/// on-disk `config.toml` schema — and the serde variant index is the IPC wire
+/// format, so new variants only ever go at the end. Removing or renaming a
+/// variant requires a `schema_version` bump and a migration.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {
-    // ── System ───────────────────────────────────────────────────────────────
-    /// Suppress the input entirely — the button or wheel direction is captured
-    /// but no OS event is synthesised, so the physical input does nothing.
+    /// The input is captured but no OS event is synthesised, so it does nothing.
     None,
 
-    // ── Mouse ────────────────────────────────────────────────────────────────
     /// Primary mouse button.
     LeftClick,
     /// Secondary mouse button.
     RightClick,
     /// Middle mouse button (wheel click).
     MiddleClick,
-    /// Mouse "back" side button (extra button 4). Synthesizes the real mouse
-    /// button event, which browsers and most apps interpret as "navigate back"
-    /// natively — unlike [`Action::BrowserBack`], which sends ⌘[ and is ignored
-    /// by many apps.
+    /// Mouse "back" side button (extra button 4). Browsers and most apps
+    /// interpret the real button event as "navigate back" natively — unlike
+    /// [`Action::BrowserBack`], which sends ⌘[ and is ignored by many apps.
     MouseBack,
-    /// Mouse "forward" side button (extra button 5). Native counterpart to
-    /// [`Action::MouseBack`]; see [`Action::BrowserForward`] for the ⌘] form.
+    /// Mouse "forward" side button (extra button 5).
     MouseForward,
 
-    // ── Editing ──────────────────────────────────────────────────────────────
     /// Copy the current selection (⌘C / Ctrl+C).
     Copy,
     /// Paste from the clipboard (⌘V / Ctrl+V).
@@ -67,7 +58,6 @@ pub enum Action {
     /// Save the current document (⌘S / Ctrl+S).
     Save,
 
-    // ── Browser / Navigation ──────────────────────────────────────────────────
     /// Navigate backward in browser history.
     BrowserBack,
     /// Navigate forward in browser history.
@@ -85,7 +75,6 @@ pub enum Action {
     /// Reload the current page (⌘R / Ctrl+R).
     ReloadPage,
 
-    // ── Navigation / Window ───────────────────────────────────────────────────
     /// macOS Mission Control (⌃↑).
     MissionControl,
     /// macOS App Exposé — all windows for the current app (⌃↓).
@@ -99,7 +88,6 @@ pub enum Action {
     /// Open Launchpad.
     LaunchpadShow,
 
-    // ── System ────────────────────────────────────────────────────────────────
     /// Lock the screen (⌘⌃Q on macOS).
     ///
     /// On Linux, calls `org.freedesktop.login1.Manager.LockSession($XDG_SESSION_ID)`
@@ -114,7 +102,6 @@ pub enum Action {
     /// to the desktop environment's screenshot handler via Print Screen.
     CaptureRegion,
 
-    // ── Media ────────────────────────────────────────────────────────────────
     /// Toggle media play/pause.
     PlayPause,
     /// Skip to the next track.
@@ -128,7 +115,6 @@ pub enum Action {
     /// Toggle system mute.
     MuteVolume,
 
-    // ── DPI ──────────────────────────────────────────────────────────────────
     /// Step through the configured DPI preset list (P1.7).
     CycleDpiPresets,
     /// Jump to a specific zero-based preset in the device's DPI preset list.
@@ -137,7 +123,6 @@ pub enum Action {
     /// Toggle the HID++ SmartShift ratchet/free-spin wheel mode (P1.1).
     ToggleSmartShift,
 
-    // ── Scroll ───────────────────────────────────────────────────────────────
     /// Synthesise a vertical scroll-up tick.
     ScrollUp,
     /// Synthesise a vertical scroll-down tick.
@@ -147,51 +132,37 @@ pub enum Action {
     /// Synthesise a horizontal scroll-right tick.
     HorizontalScrollRight,
 
-    // ── Custom ───────────────────────────────────────────────────────────────
     /// Replay an arbitrary recorded key chord (P1.3).
-    ///
-    /// Holds the structured chord data so `openlogi_inject::execute` can post the
-    /// real keystroke (macOS: CGEventPost with the encoded modifier flags).
-    /// The `display` field is used by [`Action::label`] so the popover
-    /// shows the user-friendly chord name.
     CustomShortcut(KeyCombo),
 
-    // ── System (appended) ────────────────────────────────────────────────────
-    /// Put the computer to sleep. Appended after `CustomShortcut` because the
-    /// serde variant index is the wire format (see the stability contract
-    /// above) — new variants only ever go at the end.
+    /// Put the computer to sleep.
     Sleep,
     /// Type an arbitrary string by emitting unicode characters (macOS
-    /// `CGEventKeyboardSetUnicodeString`). Used for macro text. Power-user
-    /// escape hatch — excluded from the default catalog.
+    /// `CGEventKeyboardSetUnicodeString`). Power-user escape hatch — excluded
+    /// from the default catalog.
     TypeText(String),
     /// Run an AppleScript via `osascript -e <source>`. Power-user escape hatch.
     RunAppleScript(String),
-    /// Run a shell command via `/bin/sh -c <command>`. Power-user escape hatch.
+    /// Run a shell command via `/bin/sh -c`, or `cmd /C` on Windows. Power-user
+    /// escape hatch.
     RunShellCommand(String),
-    /// Run a timed, ordered sequence of steps — the native, no-code version of
-    /// "type 'bite me', wait 5s, press Enter, wait 5s, type more, Escape". Each
-    /// step is one of the power-user actions or a `Delay`. The sequencer
-    /// (`openlogi-inject`) runs them in order, awaiting `Delay`s. Power-user
-    /// escape hatch — excluded from the default catalog.
+    /// Run a timed, ordered sequence of steps. Power-user escape hatch —
+    /// excluded from the default catalog.
     Workflow(Vec<WorkflowStep>),
     /// Open the configured Actions Ring at the current pointer position.
-    /// The agent handles the ring session rather than the OS injector.
     ShowActionsRing,
     /// Open an application, folder, filesystem path, or platform URL.
     OpenApplication(ApplicationTarget),
-    /// Hold an arbitrary recorded key chord for the lifetime of its physical
-    /// button press. This is the push-to-talk counterpart to
-    /// [`Action::CustomShortcut`], which emits an immediate down/up pair.
+    /// The push-to-talk counterpart to [`Action::CustomShortcut`], which emits
+    /// an immediate down/up pair.
     ///
-    /// Lifecycle-aware runtimes emit the chord's down edge when the press
-    /// starts and its up edge for every terminal outcome, including capture
-    /// cancellation and shutdown. Dispatchers without a release context must
-    /// degrade this action to a balanced tap rather than leave keys held.
+    /// Lifecycle-aware runtimes emit the chord's up edge for every terminal
+    /// outcome, including capture cancellation and shutdown. Dispatchers without
+    /// a release context must degrade this action to a balanced tap rather than
+    /// leave keys held.
     HoldShortcut(KeyCombo),
     /// Hold the chord's modifiers for the lifetime of the physical press while
-    /// tapping its ordinary key exactly once, the way a hand does on a
-    /// keyboard.
+    /// tapping its ordinary key exactly once.
     ///
     /// This is the shape an application switcher needs. Cmd+Tab steps one
     /// window forward and leaves the switcher on screen for as long as Cmd is
@@ -200,13 +171,10 @@ pub enum Action {
     /// closes again at once, and [`Action::HoldShortcut`] holds Tab down too,
     /// so key repeat walks the switcher to its last window and parks there.
     ///
-    /// Lifecycle-aware runtimes emit the modifier down edges plus one tap of
-    /// the ordinary key when the press starts, and the modifier up edges for
-    /// every terminal outcome. The tap is skipped while another held chord
-    /// keeps that same key down, so the other hold is never released early.
-    /// Dispatchers without a release context degrade
-    /// this to a balanced tap of the whole chord, exactly as they do for
-    /// [`Action::HoldShortcut`].
+    /// The modifier up edges are emitted for every terminal outcome. The tap is
+    /// skipped while another held chord keeps that same key down, so the other
+    /// hold is never released early. Dispatchers without a release context
+    /// degrade this to a balanced tap of the whole chord.
     TapKeyHoldingModifiers(KeyCombo),
     /// Turn precision mode on or off, as the precision button of an MX Ergo
     /// does in Logi Options+: on, the mouse moves at its slowest speed; off,
@@ -229,31 +197,24 @@ pub enum Action {
     DpiShift,
     /// G-Shift bindings for the other buttons while held.
     GShift,
-    /// Move the pressing keypad to its previous binding page, wrapping from
-    /// page 1 to the last. The agent owns the keypad's current page; on any
-    /// other device this does nothing. Appended — variant order is wire format.
+    /// Previous binding page of the pressing keypad; does nothing on any other
+    /// device.
     PreviousKeypadPage,
-    /// Move the pressing keypad to its next binding page, wrapping from the
-    /// last page to page 1. Appended — variant order is wire format.
+    /// Next binding page of the pressing keypad.
     NextKeypadPage,
-    /// Hold one or more bare modifiers (Ctrl, Shift, Alt, Cmd, Super, or any
-    /// combination) for the lifetime of the physical button press, with no
-    /// ordinary key. The held state composes with input from other devices:
-    /// a keystroke typed on the keyboard meanwhile arrives modified. On macOS
-    /// that needs the virtual HID keyboard that release builds use.
+    /// The held state composes with input from other devices: a keystroke typed
+    /// on the keyboard meanwhile arrives modified. On macOS that needs the
+    /// virtual HID keyboard that release builds use.
     ///
-    /// [`BareModifiers`] names modifiers exactly as [`KeyCombo`] does.
-    ///
-    /// Lifecycle: modifiers down on press start, up on every terminal outcome
-    /// (release, capture cancellation, invalid binding, shutdown). A one-shot
-    /// dispatcher with no release context degrades to a no-op rather than a
-    /// balanced tap: a lone modifier tap is never what the binding means, and
-    /// on its own Alt focuses the menu bar on Windows and Super opens the
-    /// Start menu or the desktop's launcher.
+    /// The modifiers go up on every terminal outcome: release, capture
+    /// cancellation, invalid binding, shutdown. A one-shot dispatcher with no
+    /// release context degrades to a no-op rather than a balanced tap: a lone
+    /// modifier tap is never what the binding means, and on its own Alt focuses
+    /// the menu bar on Windows and Super opens the Start menu or the desktop's
+    /// launcher.
     HoldModifier(BareModifiers),
-    /// Move the device that fired the action to its first Easy-Switch
-    /// channel, as its own channel key would (HID++ `0x1814`). See
-    /// [`Action::easy_switch_host`].
+    /// Move the device that fired the action to its first Easy-Switch channel,
+    /// as its own channel key would (HID++ `0x1814`).
     ///
     /// A channel that has no paired computer is refused before anything is
     /// sent, but only on a device that reports its channels (`0x1815`
@@ -265,6 +226,18 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Toggle mute on the default microphone.
+    MuteMicrophone,
+    /// Emitted as the real button event for apps that bind it (CAD, games,
+    /// Blender). macOS and Linux only: Windows `SendInput` has no flag for a
+    /// button past 5, so the picker hides these there.
+    MouseButton6,
+    /// Extra mouse button 7; see [`Action::MouseButton6`].
+    MouseButton7,
+    /// Extra mouse button 8; see [`Action::MouseButton6`].
+    MouseButton8,
+    /// Extra mouse button 9; see [`Action::MouseButton6`].
+    MouseButton9,
     /// Show the battery level on the mouse's own DPI LEDs. A firmware
     /// function of mice that keep their bindings in onboard flash (see
     /// [`FlashBinding`](super::FlashBinding)); nothing on the host can run
@@ -280,35 +253,24 @@ pub enum Action {
     /// flash-only firmware function, like [`Action::ShowBatteryLevel`].
     CycleOnboardProfiles,
     /// Press the mouse button the HID report numbers `n`, as the mouse itself
-    /// reports it. Buttons 1 to 5 have actions of their own
-    /// ([`Action::LeftClick`] … [`Action::MouseForward`]), which a flash
+    /// reports it. Buttons 1 to 9 have actions of their own
+    /// ([`Action::LeftClick`] … [`Action::MouseButton9`]), which a flash
     /// binding of those buttons reads back as. Written to a mouse's onboard
     /// flash only; the host injects nothing for it elsewhere.
     MouseButton(MouseButtonNumber),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
-///
-/// Both shapes hold the chord's modifiers; they differ in the ordinary key.
-/// See [`Action::held_chord`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldKeys {
-    /// Modifiers and ordinary key alike stay down
-    /// ([`Action::HoldShortcut`]).
+    /// Modifiers and ordinary key alike stay down.
     WholeChord,
-    /// The modifiers stay down and the ordinary key is tapped once as the
-    /// hold starts, unless another hold already keeps that key down
-    /// ([`Action::TapKeyHoldingModifiers`]).
+    /// The modifiers stay down and the ordinary key is tapped once, unless
+    /// another hold already keeps that key down.
     ModifiersOnly,
 }
 
-/// One step in a [`Action::Workflow`]. A workflow is a `Vec<WorkflowStep>`
-/// executed in order by the inject layer; `Delay` introduces a pause between
-/// the surrounding steps.
-///
-/// `PressKey` reuses [`KeyCombo`] (the same model as [`Action::CustomShortcut`])
-/// so a step can press a key chord. The other variants mirror their standalone
-/// [`Action`] counterparts.
+/// One step in a [`Action::Workflow`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WorkflowStep {
     /// Type a unicode string (see [`Action::TypeText`]).
@@ -326,36 +288,31 @@ pub enum WorkflowStep {
     RunShellCommand(String),
 }
 
-/// X-macro table of every payload-free [`Action`] variant.
-///
 /// Each row is `Variant "Label" "i18n.key" Category Icon`, optionally followed
-/// by `not_pickable` for a row [`Action::catalog`] must omit. This is the single
-/// place a plain action is declared; payload-carrying variants (`SetDpiPreset`,
-/// `CustomShortcut`, …) build their label/category/icon from their payload and
-/// keep hand-written arms alongside the generated ones instead.
+/// by `not_pickable` for a row [`Action::catalog`] must omit, or
+/// `not_on_windows` for a row it omits on Windows only.
 ///
 /// `macro_rules!` can only emit items into the module it is invoked from, so
 /// this table doesn't generate code itself — it forwards its rows verbatim to
-/// a `$callback!` macro chosen by the caller. `action.rs` (below) uses it to
-/// derive [`Action::label`], [`Action::category`], and [`Action::catalog`];
-/// `action_ring::icon` uses it to derive [`ActionRingIcon::for_action`](
-/// super::action_ring::ActionRingIcon::for_action). Row order is
+/// a `$callback!` macro chosen by the caller. Row order is
 /// [`Action::catalog`]'s output order, grouped by category to match the
 /// popover section layout — edit rows here only, never in a callback's match.
 macro_rules! for_each_unit_action {
     ($callback:ident) => {
         $callback! {
-            // Mouse
             LeftClick "Left Click" "actions.left_click" Mouse Pointer,
             RightClick "Right Click" "actions.right_click" Mouse Pointer,
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            MouseButton6 "Button 6" "actions.button_6" Mouse Mouse not_on_windows,
+            MouseButton7 "Button 7" "actions.button_7" Mouse Mouse not_on_windows,
+            MouseButton8 "Button 8" "actions.button_8" Mouse Mouse not_on_windows,
+            MouseButton9 "Button 9" "actions.button_9" Mouse Mouse not_on_windows,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             NextOnboardProfile "Next Onboard Profile" "actions.next_onboard_profile" Mouse ArrowUp not_pickable,
             PreviousOnboardProfile "Previous Onboard Profile" "actions.previous_onboard_profile" Mouse ArrowDown not_pickable,
             CycleOnboardProfiles "Cycle Onboard Profiles" "actions.cycle_onboard_profiles" Mouse Refresh not_pickable,
-            // Editing
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,
             Cut "Cut" "common.cut" Editing Cut,
@@ -364,7 +321,6 @@ macro_rules! for_each_unit_action {
             SelectAll "Select All" "common.select_all" Editing SelectAll,
             Find "Find" "actions.find" Editing Search,
             Save "Save" "common.save" Editing Save,
-            // Browser
             BrowserBack "Browser Back" "actions.browser_back" Browser ArrowLeft,
             BrowserForward "Browser Forward" "actions.browser_forward" Browser ArrowRight,
             NewTab "New Tab" "actions.new_tab" Browser NewTab,
@@ -373,14 +329,12 @@ macro_rules! for_each_unit_action {
             NextTab "Next Tab" "actions.next_tab" Browser NextTab,
             PrevTab "Previous Tab" "actions.previous_tab" Browser PreviousTab,
             ReloadPage "Reload Page" "actions.reload_page" Browser Reload,
-            // Navigation
             MissionControl "Mission Control" "actions.mission_control" Navigation Grid,
             AppExpose "App Exposé" "actions.app_expose" Navigation Layers,
             PreviousDesktop "Previous Desktop" "actions.previous_desktop" Navigation PreviousDesktop,
             NextDesktop "Next Desktop" "actions.next_desktop" Navigation NextDesktop,
             ShowDesktop "Show Desktop" "actions.show_desktop" Navigation Monitor,
             LaunchpadShow "Launchpad" "actions.launchpad" Navigation Applications,
-            // System
             None "Do Nothing" "pointer.do_nothing" System Ban,
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
             Screenshot "Screenshot" "actions.screenshot" System Camera,
@@ -393,21 +347,19 @@ macro_rules! for_each_unit_action {
             EasySwitchChannel2 "Easy-Switch Channel 2" "actions.easy_switch_channel_2" System Channel2,
             EasySwitchChannel3 "Easy-Switch Channel 3" "actions.easy_switch_channel_3" System Channel3,
             ShowBatteryLevel "Show Battery Level" "actions.show_battery_level" System Gauge not_pickable,
-            // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
             PrevTrack "Previous Track" "actions.previous_track" Media PreviousTrack,
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
-            // DPI
+            MuteMicrophone "Microphone Mute" "actions.mute_microphone" Media Mute,
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
             DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
             ToggleSmartShift "Toggle SmartShift" "pointer.toggle_smartshift" Dpi Refresh,
             TogglePrecisionMode "Precision Mode" "pointer.precision_mode" Dpi Gauge,
-            // Scroll
             ScrollUp "Scroll Up" "actions.scroll_up" Scroll ArrowUp,
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
             HorizontalScrollLeft "Scroll Left" "actions.scroll_left" Scroll ScrollLeft,
@@ -417,18 +369,13 @@ macro_rules! for_each_unit_action {
 }
 pub(super) use for_each_unit_action;
 
-/// Builds `label`, `translation_key`, `category`, and `catalog` from
-/// [`for_each_unit_action!`]'s rows, splicing in the hand-written arms for
-/// payload-carrying variants so each generated `match` still covers every
-/// [`Action`] variant exhaustively.
+/// The arms for payload-carrying variants are hand-written so each generated
+/// `match` still covers every [`Action`] variant exhaustively.
 macro_rules! derive_action_core {
     ( $( $variant:ident $label:literal $translation_key:literal $category:ident $icon:ident $( $tag:ident )? ),* $(,)? ) => {
         impl Action {
-            /// Display label for the popover row.
-            ///
-            /// Returns `String` rather than `&str` so parameterized variants (e.g.
-            /// `SetDpiPreset(i)`, `CustomShortcut(s)`) can build a label that
-            /// includes their payload.
+            /// Returns `String` rather than `&str` so parameterized variants can build
+            /// a label that includes their payload.
             #[must_use]
             pub fn label(&self) -> String {
                 match self {
@@ -452,11 +399,9 @@ macro_rules! derive_action_core {
                 }
             }
 
-            /// Stable catalog key for a payload-free action label.
-            ///
-            /// Payload-carrying actions return `None`: their display text needs
-            /// interpolation or contains user data and cannot be represented by
-            /// a key alone.
+            /// `None` for payload-carrying actions: their display text needs
+            /// interpolation or contains user data and cannot be represented by a key
+            /// alone.
             #[must_use]
             pub fn translation_key(&self) -> Option<&'static str> {
                 match self {
@@ -475,11 +420,9 @@ macro_rules! derive_action_core {
                 }
             }
 
-            /// Resolve the stable key for a payload-free English action label.
-            ///
             /// The Actions Ring wire contract carries this English label for
-            /// compatibility with older helpers. The overlay converts it at
-            /// the localization boundary rather than changing the wire value.
+            /// compatibility with older helpers. The overlay converts it at the
+            /// localization boundary rather than changing the wire value.
             #[must_use]
             pub fn translation_key_for_label(label: &str) -> Option<&'static str> {
                 match label {
@@ -512,8 +455,7 @@ macro_rules! derive_action_core {
             /// All pickable actions in a deterministic order.
             ///
             /// [`Action::CustomShortcut`] is intentionally excluded — it is opened via
-            /// "Record shortcut…" (P1.3), not selected from the catalog. Table rows
-            /// tagged `not_pickable` are excluded from the catalog the same way.
+            /// "Record shortcut…" (P1.3), not selected from the catalog.
             #[must_use]
             pub fn catalog() -> Vec<Action> {
                 [ $( derive_action_core!(@item $variant $( $tag )?) ),* ]
@@ -529,27 +471,28 @@ macro_rules! derive_action_core {
     (@item $variant:ident not_pickable) => {
         None
     };
+    (@item $variant:ident not_on_windows) => {
+        (!cfg!(target_os = "windows")).then_some(Action::$variant)
+    };
 }
 
 for_each_unit_action!(derive_action_core);
 
 impl Action {
-    /// The zero-based Easy-Switch channel this action moves its device to,
-    /// or `None` for any other action.
+    /// The zero-based Easy-Switch channel this action moves its device to.
     #[must_use]
-    pub fn easy_switch_host(&self) -> Option<u8> {
+    pub fn easy_switch_host(&self) -> Option<HostSlot> {
         match self {
-            Self::EasySwitchChannel1 => Some(0),
-            Self::EasySwitchChannel2 => Some(1),
-            Self::EasySwitchChannel3 => Some(2),
+            Self::EasySwitchChannel1 => HostSlot::new(0),
+            Self::EasySwitchChannel2 => HostSlot::new(1),
+            Self::EasySwitchChannel3 => HostSlot::new(2),
             _ => None,
         }
     }
 
-    /// Whether this action acts on the device that fired it, so a trigger
-    /// that cannot name its device — a global function-key binding, which
-    /// any keyboard may send — must not bind it: the selected device would
-    /// stand in for the keyboard that was pressed.
+    /// A trigger that cannot name its device — a global function-key binding,
+    /// which any keyboard may send — must not bind such an action: the selected
+    /// device would stand in for the keyboard that was pressed.
     #[must_use]
     pub fn needs_firing_device(&self) -> bool {
         Self::NEEDS_FIRING_DEVICE.contains(self)
@@ -562,9 +505,7 @@ impl Action {
         Self::EasySwitchChannel3,
     ];
 
-    /// The chord whose output must remain down until the originating press
-    /// ends, together with which of its keys stay down. `None` for an
-    /// instantaneous action.
+    /// The chord whose output must remain down until the originating press ends.
     #[must_use]
     pub fn held_chord(&self) -> Option<(&KeyCombo, HeldKeys)> {
         match self {
@@ -574,8 +515,7 @@ impl Action {
         }
     }
 
-    /// The bare modifiers whose output must remain down until the originating
-    /// press ends, or `None` for actions that hold a chord or nothing.
+    /// The bare modifiers that must stay down until the originating press ends.
     #[must_use]
     pub fn held_modifier(&self) -> Option<BareModifiers> {
         match self {
@@ -584,8 +524,8 @@ impl Action {
         }
     }
 
-    /// Whether the action lasts as long as its press. Only a source that
-    /// delivers both edges can run it, so the catalog leaves these out.
+    /// Only a source that delivers both edges can run such an action, so the
+    /// catalog leaves these out.
     #[must_use]
     pub fn is_held(&self) -> bool {
         self.held_chord().is_some()

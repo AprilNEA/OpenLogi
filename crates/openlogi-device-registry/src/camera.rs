@@ -1,99 +1,169 @@
-//! Logitech UVC camera identities the hardware does not name itself.
+//! Per-model facts about Logitech UVC cameras that the hardware does not report.
 //!
 //! Camera detection needs no model table: every Logitech webcam is a standard
-//! UVC device and is recognized by vendor ID alone. A camera's *name* normally
-//! comes from the same place, the product string in its USB device descriptor.
-//! Some older models ship without one (`iProduct = 0`), so each OS invents a
-//! placeholder from the raw IDs instead — `USB Camera VID:1133 PID:2077` on
-//! macOS, `UVC Camera (046d:081d)` on Linux. This table names those models.
+//! UVC device and is recognized by vendor ID alone. Two facts do need one.
 //!
-//! List a camera here only when its descriptor carries no product string. A
-//! camera that names itself is already reported correctly by the OS.
+//! **Names.** A camera's name normally comes from the product string in its USB
+//! device descriptor. Some older models ship without one (`iProduct = 0`), so
+//! each OS invents a placeholder from the raw IDs instead — `USB Camera
+//! VID:1133 PID:2077` on macOS, `UVC Camera (046d:081d)` on Linux. List a
+//! camera in [`UNNAMED_CAMERAS`] only when its descriptor carries no product
+//! string. A camera that names itself is already reported correctly by the OS.
+//!
+//! **How pan and tilt move the picture.** UVC reports the pan, tilt and zoom
+//! controls the same way whether a motor turns the lens or the firmware moves a
+//! crop window over a fixed sensor. Only the crop has nothing to move at
+//! minimum zoom, where the window already fills the sensor.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
-/// A UVC camera whose USB device descriptor carries no product string.
+/// One camera model's USB identity and marketed name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnnamedCameraDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// USB product ID.
-    pub product_id: u16,
+pub struct CameraModel {
+    /// USB vendor and product identity.
+    pub usb: UsbId,
     /// Marketed product name.
     pub name: &'static str,
 }
 
-impl UnnamedCameraDescriptor {
+impl CameraModel {
     const fn logitech(product_id: u16, name: &'static str) -> Self {
         Self {
-            vendor_id: LOGITECH_VENDOR_ID,
-            product_id,
+            usb: UsbId::logitech(product_id),
             name,
         }
     }
 }
 
 /// All UVC cameras OpenLogi names because their firmware does not.
-pub const UNNAMED_CAMERAS: &[UnnamedCameraDescriptor] = &[
+pub const UNNAMED_CAMERAS: &[CameraModel] = &[
     // HD Webcam C510 (720p). Its device descriptor reports `iManufacturer = 0`
     // and `iProduct = 0`; only the serial number string is present.
-    UnnamedCameraDescriptor::logitech(0x081d, "Logitech HD Webcam C510"),
+    CameraModel::logitech(0x081d, "Logitech HD Webcam C510"),
 ];
 
-/// Finds the descriptor of a camera that reports no product string of its own.
+/// Finds the model of a camera that reports no product string of its own.
 #[must_use]
-pub fn find_unnamed_camera(
-    vendor_id: u16,
-    product_id: u16,
-) -> Option<&'static UnnamedCameraDescriptor> {
-    UNNAMED_CAMERAS
+pub fn find_unnamed_camera(usb: UsbId) -> Option<&'static CameraModel> {
+    UNNAMED_CAMERAS.iter().find(|camera| camera.usb == usb)
+}
+
+/// How a camera's pan and tilt controls move its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanTilt {
+    /// They move a crop window over a fixed sensor. At minimum zoom the window
+    /// fills the sensor, so a pan or tilt there is stored without moving the
+    /// picture, which jumps once zoom goes up.
+    Digital,
+    /// Not confirmed to be digital: a motorised head (PTZ Pro, Rally) that
+    /// moves at every zoom, or a model nobody has checked. Treat pan and tilt
+    /// as working at every zoom.
+    Unconfirmed,
+}
+
+/// List a model only after watching it on real hardware: at minimum zoom a
+/// pan change must leave the picture still. Guessing a motorised camera into
+/// this list would lock pan and tilt it can use, so a model nobody has checked
+/// stays out and reads as [`PanTilt::Unconfirmed`].
+pub const DIGITAL_PAN_TILT_CAMERAS: &[CameraModel] = &[
+    // At minimum zoom the StreamCam accepts pan and tilt and reads them back,
+    // but the picture does not move until zoom goes up.
+    CameraModel::logitech(0x0893, "Logitech StreamCam"),
+];
+
+/// How the camera `usb` moves its picture for pan and tilt.
+#[must_use]
+pub fn camera_pan_tilt(usb: UsbId) -> PanTilt {
+    if DIGITAL_PAN_TILT_CAMERAS
         .iter()
-        .find(|camera| camera.vendor_id == vendor_id && camera.product_id == product_id)
+        .any(|camera| camera.usb == usb)
+    {
+        PanTilt::Digital
+    } else {
+        PanTilt::Unconfirmed
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{UNNAMED_CAMERAS, find_unnamed_camera};
-    use crate::LOGITECH_VENDOR_ID;
+    use super::{
+        CameraModel, DIGITAL_PAN_TILT_CAMERAS, PanTilt, UNNAMED_CAMERAS, camera_pan_tilt,
+        find_unnamed_camera,
+    };
+    use crate::UsbId;
+
+    const TABLES: [(&str, &[CameraModel]); 2] = [
+        ("UNNAMED_CAMERAS", UNNAMED_CAMERAS),
+        ("DIGITAL_PAN_TILT_CAMERAS", DIGITAL_PAN_TILT_CAMERAS),
+    ];
 
     #[test]
-    fn unnamed_camera_identities_are_unique() {
-        for (index, camera) in UNNAMED_CAMERAS.iter().enumerate() {
-            assert!(
-                UNNAMED_CAMERAS[..index].iter().all(|other| {
-                    (other.vendor_id, other.product_id) != (camera.vendor_id, camera.product_id)
-                }),
-                "duplicate camera identity {:04x}:{:04x}",
-                camera.vendor_id,
-                camera.product_id
-            );
+    fn camera_identities_are_unique_within_each_table() {
+        for (table, cameras) in TABLES {
+            for (index, camera) in cameras.iter().enumerate() {
+                assert!(
+                    !cameras[..index].iter().any(|other| other.usb == camera.usb),
+                    "duplicate camera identity {:04x}:{:04x} in {table}",
+                    camera.usb.vendor,
+                    camera.usb.product
+                );
+            }
         }
     }
 
     #[test]
-    fn unnamed_cameras_carry_a_name() {
-        for camera in UNNAMED_CAMERAS {
-            assert!(
-                !camera.name.trim().is_empty(),
-                "camera {:04x}:{:04x} has no name",
-                camera.vendor_id,
-                camera.product_id
-            );
+    fn listed_cameras_carry_a_name() {
+        for (table, cameras) in TABLES {
+            for camera in cameras {
+                assert!(
+                    !camera.name.trim().is_empty(),
+                    "camera {:04x}:{:04x} in {table} has no name",
+                    camera.usb.vendor,
+                    camera.usb.product
+                );
+            }
         }
     }
 
     #[test]
     fn product_id_selects_the_c510() {
-        let c510 = find_unnamed_camera(LOGITECH_VENDOR_ID, 0x081d).expect("C510 identity");
+        let c510 = find_unnamed_camera(UsbId::logitech(0x081d)).expect("C510 identity");
 
         assert_eq!(c510.name, "Logitech HD Webcam C510");
     }
 
     #[test]
     fn lookup_requires_the_complete_identity() {
-        // A camera that names itself (the StreamCam) is not in the table.
-        assert!(find_unnamed_camera(LOGITECH_VENDOR_ID, 0x0893).is_none());
+        assert!(find_unnamed_camera(UsbId::logitech(0x0893)).is_none());
         // Product IDs are only unique within a vendor.
-        assert!(find_unnamed_camera(0x1234, 0x081d).is_none());
+        assert!(
+            find_unnamed_camera(UsbId {
+                vendor: 0x1234,
+                product: 0x081d
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn only_a_confirmed_camera_pans_digitally() {
+        assert_eq!(
+            camera_pan_tilt(UsbId::logitech(0x0893)),
+            PanTilt::Digital,
+            "the StreamCam"
+        );
+        // The C510 has no pan or tilt anybody has checked.
+        assert_eq!(
+            camera_pan_tilt(UsbId::logitech(0x081d)),
+            PanTilt::Unconfirmed
+        );
+        // Product IDs are only unique within a vendor.
+        assert_eq!(
+            camera_pan_tilt(UsbId {
+                vendor: 0x1234,
+                product: 0x0893
+            }),
+            PanTilt::Unconfirmed
+        );
     }
 }

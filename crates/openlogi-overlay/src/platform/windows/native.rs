@@ -5,7 +5,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, size};
-use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -19,8 +19,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE,
-    WS_POPUP, WS_THICKFRAME,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::{NoticePlacement, RingPlacement};
@@ -63,14 +63,13 @@ impl NoticePlacement {
     }
 }
 
-/// One reading of the cursor and the monitor under it.
 struct MonitorSample {
     display_id: DisplayId,
-    /// The cursor, or the monitor's centre when it could not be read.
+    /// The monitor's centre when the cursor could not be read.
     cursor: Point<DevicePixels>,
-    /// The whole monitor (`rcMonitor`).
+    /// `rcMonitor`.
     display: Bounds<DevicePixels>,
-    /// The monitor without the taskbar (`rcWork`).
+    /// Without the taskbar (`rcWork`).
     work: Bounds<DevicePixels>,
     dpi: u32,
 }
@@ -134,20 +133,9 @@ fn device_bounds(rect: RECT) -> Bounds<DevicePixels> {
     )
 }
 
-/// Move a bootstrap window onto its monitor, then to `bounds` at the DPI it
-/// ends up with.
-#[expect(
-    unsafe_code,
-    reason = "borrow the live GPUI HWND on its owning UI thread"
-)]
-fn place(
-    window: &mut Window,
-    display_id: DisplayId,
-    display: Bounds<DevicePixels>,
-    bounds: impl FnOnce(u32) -> Bounds<DevicePixels>,
-) -> Result<()> {
-    let RawWindowHandle::Win32(handle) = window
-        .window_handle()
+fn configure_window(window: &Window) -> Result<HWND> {
+    // GPUI's inherent `Window::window_handle` returns its own handle type.
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("get overlay HWND: {error}"))?
         .as_raw()
     else {
@@ -159,12 +147,34 @@ fn place(
     if let Err(error) = make_frameless(hwnd) {
         warn!(%error, "could not remove the overlay window frame");
     }
-    // Without this, the click that picks a ring slot takes the foreground
-    // from the application the slot's shortcut is meant for. The ring still
-    // opens if it fails: actions that press no keys keep working.
+    // The ring still opens if this fails: actions that press no keys keep working.
     if let Err(error) = make_nonactivating(hwnd) {
         warn!(%error, "could not keep the overlay window from taking the foreground");
     }
+    Ok(hwnd)
+}
+
+/// Apply the same native popup policy without changing the indicator's bounds.
+pub(crate) fn configure_indicator(window: &Window) -> Result<()> {
+    let hwnd = configure_window(window)?;
+    set_bounds(
+        hwnd,
+        Bounds::default(),
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+}
+
+#[expect(
+    unsafe_code,
+    reason = "read DPI and monitor identity from the live GPUI HWND"
+)]
+fn place(
+    window: &mut Window,
+    display_id: DisplayId,
+    display: Bounds<DevicePixels>,
+    bounds: impl FnOnce(u32) -> Bounds<DevicePixels>,
+) -> Result<()> {
+    let hwnd = configure_window(window)?;
     // Pin the 1px bootstrap well inside the selected monitor (GPUI should
     // already have opened it there). If that crosses a DPI boundary,
     // SetWindowPos synchronously delivers WM_DPICHANGED; GPUI applies its
@@ -194,9 +204,6 @@ fn place(
     )
 }
 
-/// Strip the frame GPUI leaves on a pop-up window, so only the overlay's own
-/// transparent pixels are drawn.
-///
 /// GPUI creates `WindowKind::PopUp` with a zero window style, which is
 /// `WS_OVERLAPPED`, and `CreateWindowExW` gives every overlapped window a
 /// caption. Windows 11 then draws that frame — an opaque backdrop, a border
@@ -245,9 +252,6 @@ fn make_frameless(hwnd: HWND) -> Result<()> {
     Ok(())
 }
 
-/// Keep a click on the overlay from taking the foreground away from the
-/// application it opened over.
-///
 /// A ring action presses its shortcut into the window with keyboard focus,
 /// so the application under the ring has to keep that focus through the
 /// click that picks a slot, as it does under the macOS non-activating panel
@@ -308,8 +312,7 @@ mod tests {
 
     use super::*;
 
-    /// A bare Win32 pop-up with the extended style GPUI gives a
-    /// `WindowKind::PopUp`, destroyed on drop.
+    /// With the extended style GPUI gives a `WindowKind::PopUp`.
     struct PopUp(HWND);
 
     impl PopUp {

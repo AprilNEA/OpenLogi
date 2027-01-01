@@ -19,41 +19,31 @@ use crate::windows;
 #[cfg(test)]
 mod tests;
 
-/// Runs `openlogi://` commands, and holds the one link that names a page the
-/// device list cannot show yet.
 #[derive(Default)]
 pub(crate) struct Deeplinks {
-    /// A device or profile link that arrived before the device it names: a
-    /// cold launch delivers its URL before the agent's first complete
-    /// inventory. Any later command replaces it, so a late inventory never
-    /// pulls the window away from what the user opened since.
+    /// A cold launch delivers its URL before the agent's first complete inventory.
+    /// Any later command replaces it, so a late inventory never pulls the window
+    /// away from what the user opened since.
     pending: Option<Page>,
 }
 
-/// A main-window page that a link names through the device list.
 #[derive(Debug)]
 enum Page {
-    /// A device's detail page.
     Device(DeviceLink),
-    /// The selected device's profile for an application, by
-    /// [`ForegroundApp::id`](openlogi_core::app::ForegroundApp::id).
-    AppProfile(String),
-    /// A camera's page on `tab`, by the camera's settings key.
-    Camera { key: String, tab: DetailTab },
+    /// Holds a [`ForegroundApp::id`](openlogi_core::app::ForegroundApp::id).
+    AppProfile(openlogi_core::app::AppId),
+    /// `key` is the camera's settings key.
+    Camera {
+        key: String,
+        tab: DetailTab,
+    },
 }
 
 impl Deeplinks {
-    /// Run one `openlogi://` command.
     pub(crate) fn dispatch(&mut self, command: DeeplinkCommand, cx: &mut App) {
         use DeeplinkCommand as Cmd;
         self.pending = None;
         match command {
-            // Flag the IPC client before quitting, or its unreachable→spawn
-            // reflex can resurrect the agent mid-teardown (observed live).
-            Cmd::Quit => {
-                crate::services::ipc::mark_suite_quitting();
-                cx.quit();
-            }
             // Always route Show through `main_window::open`: it re-focuses (and
             // deminiaturizes) an existing window or opens a fresh one, so the tray's
             // "Show Main Window" works whether or not a window is already up.
@@ -100,8 +90,6 @@ impl Deeplinks {
         }
     }
 
-    /// Try the waiting link again against a device list a snapshot has just
-    /// refreshed. Once the agent's inventory is complete this is its last try.
     pub(crate) fn retry(&mut self, cx: &mut App) {
         if let Some(page) = self.pending.take()
             && !page.show(cx)
@@ -129,8 +117,11 @@ impl Deeplinks {
 }
 
 impl Page {
-    /// Show this page in the main window, or return `false` without touching
-    /// any window while the device list has nothing it names.
+    /// `false` leaves every window untouched: the device list has nothing this page
+    /// names.
+    ///
+    /// The device becomes active at once, while its page waits for a window that is
+    /// still opening: the next link may be about the active device.
     fn show(&self, cx: &mut App) -> bool {
         let Some(state) = AppState::try_read(cx) else {
             return false;
@@ -145,14 +136,16 @@ impl Page {
                 else {
                     return false;
                 };
-                windows::main_window::navigate(cx, |view, cx| view.open_device(record_key, cx));
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, |view, cx| view.show_device(record_key, cx));
             }
             Self::AppProfile(app) => {
                 let Some((record_key, tab)) = profile_page(state) else {
                     return false;
                 };
-                windows::main_window::navigate(cx, |view, cx| {
-                    view.open_device(record_key, cx);
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, move |view, cx| {
+                    view.show_device(record_key, cx);
                     view.active_tab = tab;
                 });
                 AppState::apply(cx, |state| state.open_app_profile(app));
@@ -163,14 +156,17 @@ impl Page {
                 let Some(record_key) = state
                     .devices()
                     .iter()
-                    .find(|record| record.kind == DeviceKind::Camera && record.config_key == *key)
+                    .find(|record| {
+                        record.kind == DeviceKind::Camera && record.config_key.as_str() == key
+                    })
                     .map(DeviceRecord::record_key)
                 else {
                     return false;
                 };
                 let tab = *tab;
-                windows::main_window::navigate(cx, |view, cx| {
-                    view.open_device(record_key, cx);
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, move |view, cx| {
+                    view.show_device(record_key, cx);
                     view.active_tab = tab;
                 });
             }
@@ -179,15 +175,13 @@ impl Page {
     }
 }
 
-/// Whether `record` is the device `link` names: under the key its settings
-/// live under, or under the identity key they move to once the GUI adopts the
-/// route they were saved under.
+/// Settings move to the identity key once the GUI adopts the route they were
+/// saved under.
 fn names(record: &DeviceRecord, link: &DeviceLink) -> bool {
-    record.config_key == link.as_str() || record.canonical_key.as_deref() == Some(link.as_str())
+    record.config_key.as_str() == link.as_str()
+        || record.canonical_key.as_deref() == Some(link.as_str())
 }
 
-/// The selected device's page and its first tab that edits per-application
-/// profiles, or `None` when it cannot carry profiles.
 fn profile_page(state: &AppState) -> Option<(String, DetailTab)> {
     let record = state
         .current_record()
@@ -198,8 +192,7 @@ fn profile_page(state: &AppState) -> Option<(String, DetailTab)> {
     Some((record.record_key(), tab))
 }
 
-/// Whether the device list holds the agent's complete inventory, so a link
-/// that names nothing in it never will.
+/// A link that names nothing in a complete inventory never will.
 fn inventory_complete(cx: &App) -> bool {
     AppState::try_read(cx)
         .and_then(AppState::agent_status)

@@ -1,9 +1,7 @@
-//! Native Linux suspend/resume notifications from systemd-logind.
-//!
-//! `PrepareForSleep(true)` closes the device-I/O gate before suspend and
-//! `PrepareForSleep(false)` reopens it after resume. The process-lifetime
-//! listener reconnects only after D-Bus failure; steady state blocks on the
-//! native signal and performs no timed inventory work.
+//! logind sends `PrepareForSleep(true)` before suspend and
+//! `PrepareForSleep(false)` after resume. The process-lifetime listener
+//! reconnects only after D-Bus failure; steady state blocks on the native
+//! signal and performs no timed inventory work.
 
 use std::thread;
 use std::time::Duration;
@@ -27,8 +25,8 @@ trait LoginManager {
     fn prepare_for_sleep(&self, sleeping: bool) -> zbus::Result<()>;
 }
 
-/// Start a process-lifetime logind listener. Failure is non-fatal: the
-/// inventory recovery scan still detects long suspend gaps from the clocks.
+/// Failure is non-fatal: the inventory recovery scan still detects long suspend
+/// gaps from the clocks.
 pub fn register(signal: DeviceIoSignal) {
     let spawned = thread::Builder::new()
         .name("openlogi-linux-resume".into())

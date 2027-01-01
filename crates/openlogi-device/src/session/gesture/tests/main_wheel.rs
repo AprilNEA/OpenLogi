@@ -4,12 +4,12 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 use openlogi_core::config::ScrollResolution;
 
 use super::*;
 use crate::replay::ReplayChannelHandle;
 
-/// Feature index [`wheel_device`] answers for `0x2121`.
 const HIRES: u8 = 3;
 /// `getWheelCapabilities` flag: the wheel can invert natively.
 const HAS_INVERT: u8 = 0x08;
@@ -21,31 +21,24 @@ const INVERTED: u8 = 0x04;
 const PRIORITY: u8 = 0x05;
 const RATE: u8 = 0x07;
 
-/// How the scripted wheel answers its `0x2121` requests.
 #[derive(Clone, Copy)]
 enum SetReply {
-    /// Apply the requested mode and echo it.
     Apply,
-    /// Apply it without the high-resolution bit and echo what it kept.
     DropHighRes,
     /// Apply a divert, but answer a hand-back to native by echoing the wheel
     /// still diverted.
     IgnoreHandBack,
-    /// Answer every write with `InvalidArgument`, changing nothing.
     Refuse,
-    /// Answer every request, the capability read included, with
-    /// `InvalidArgument`.
+    /// Every request, the capability read included.
     RefuseReads,
-    /// Fail every `setWheelMode` at the transport, before the wheel sees it.
+    /// At the transport, before the wheel sees it.
     FailWrites,
 }
 
-/// Whether `report` is a `setWheelMode` request.
 fn is_mode_write(report: &[u8]) -> bool {
     report[2] == HIRES && report[3] >> 4 == 2
 }
 
-/// Answer `request` with the HID++ 2.0 `InvalidArgument` error.
 fn invalid_argument(request: &[u8], response: &mut [u8]) {
     response[2] = 0xff;
     response[3] = request[2];
@@ -53,9 +46,8 @@ fn invalid_argument(request: &[u8], response: &mut [u8]) {
     response[5] = 0x02;
 }
 
-/// A mouse whose only capturable feature is a `0x2121` wheel with multiplier
-/// 8, `flags` capabilities and mode byte 0 starting at `mode`. The returned
-/// cell is the wheel's live mode.
+/// `mode` is where mode byte 0 starts. The returned cell is the wheel's live
+/// mode.
 fn wheel_device(
     flags: u8,
     mode: u8,
@@ -117,7 +109,6 @@ fn wheel_device(
     (raw, handle, state)
 }
 
-/// Every `setWheelMode` request's three mode bytes.
 fn mode_writes(handle: &ReplayChannelHandle) -> Vec<[u8; 3]> {
     handle
         .written_reports()
@@ -149,7 +140,9 @@ struct Armed {
 async fn arm(flags: u8, mode: u8, reply: SetReply, spec: &CaptureSpec) -> Armed {
     let (raw, handle, mode) = wheel_device(flags, mode, reply);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     let result = arm_controls_into(&device, &channel, 0xff, spec, &mut armed).await;
     Armed {
@@ -171,7 +164,6 @@ async fn arming_diverts_the_wheel_in_the_configured_mode() {
     )
     .await;
     armed.result.unwrap();
-    // Firmware-owned priority and rate go back as they were read.
     assert_eq!(
         mode_writes(&armed.handle),
         [[DIVERTED | HIGH_RES | INVERTED, PRIORITY, RATE]]
@@ -184,8 +176,6 @@ async fn arming_diverts_the_wheel_in_the_configured_mode() {
     assert_eq!(wheel.per_notch.get(), 8);
 }
 
-/// Unset fields keep the wheel's own values, and a wheel that cannot invert
-/// natively keeps its flag whatever the configuration says.
 #[tokio::test]
 async fn arming_keeps_what_the_configuration_or_the_wheel_leaves_alone() {
     let armed = arm(0, HIGH_RES, SetReply::Apply, &spec(None, Some(true))).await;
@@ -210,8 +200,7 @@ async fn a_wheel_already_diverted_in_that_mode_is_not_written_but_still_owned() 
     assert!(armed.controls.main_wheel.is_some());
 }
 
-/// A diverted wheel that differs only in its native inversion is written:
-/// the inversion is one of the fields the divert sets.
+/// The inversion is one of the fields the divert sets.
 #[tokio::test]
 async fn a_wheel_diverted_with_another_inversion_is_written() {
     let armed = arm(
@@ -243,8 +232,6 @@ async fn without_a_requested_divert_the_wheel_is_not_touched() {
     );
 }
 
-/// A wheel that refuses the divert keeps scrolling natively, and the session
-/// arms without it rather than failing every other capture.
 #[tokio::test]
 async fn a_refused_divert_leaves_the_wheel_native_and_unowned() {
     let armed = arm(
@@ -256,7 +243,7 @@ async fn a_refused_divert_leaves_the_wheel_native_and_unowned() {
     .await;
     armed.result.unwrap();
     assert!(armed.controls.main_wheel.is_none());
-    // The refused request, and no hand-back: the wheel never left native.
+    // No hand-back: the wheel never left native.
     assert_eq!(
         mode_writes(&armed.handle),
         [[DIVERTED | HIGH_RES, PRIORITY, RATE]]
@@ -264,8 +251,7 @@ async fn a_refused_divert_leaves_the_wheel_native_and_unowned() {
     assert_eq!(*armed.mode.lock().unwrap(), [0, PRIORITY, RATE]);
 }
 
-/// An echo showing another mode means the wheel did something else: it is
-/// handed back to native before arming goes on without it.
+/// An echo showing another mode means the wheel did something else.
 #[tokio::test]
 async fn a_divert_echoing_another_mode_is_handed_back() {
     let armed = arm(
@@ -284,8 +270,7 @@ async fn a_divert_echoing_another_mode_is_handed_back() {
     assert_eq!(*armed.mode.lock().unwrap(), [0, PRIORITY, RATE]);
 }
 
-/// A wheel left diverted that refuses both the new mode and the hand-back
-/// fails arming, still owned so the rollback keeps trying to restore it.
+/// Still owned so the rollback keeps trying to restore it.
 #[tokio::test]
 async fn a_wheel_refusing_the_hand_back_fails_arming_still_owned() {
     let armed = arm(
@@ -299,8 +284,6 @@ async fn a_wheel_refusing_the_hand_back_fails_arming_still_owned() {
     assert!(armed.controls.main_wheel.is_some());
 }
 
-/// A wheel whose capabilities cannot be read is left native, unowned, and
-/// the session arms without it.
 #[tokio::test]
 async fn a_wheel_that_refuses_its_capability_read_is_left_alone() {
     let armed = arm(
@@ -315,8 +298,7 @@ async fn a_wheel_that_refuses_its_capability_read_is_left_alone() {
     assert_eq!(mode_writes(&armed.handle), Vec::<[u8; 3]>::new());
 }
 
-/// A transport failure cannot tell whether the wheel took the divert, so
-/// arming fails with the wheel still owned, for the rollback to hand back.
+/// A transport failure cannot tell whether the wheel took the divert.
 #[tokio::test]
 async fn a_transport_failure_while_diverting_fails_arming_still_owned() {
     let armed = arm(
@@ -335,8 +317,8 @@ fn wheel_event(function: u8, payload_head: &[u8]) -> v20::Message {
     payload[..payload_head.len()].copy_from_slice(payload_head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: HIRES,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(HIRES),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0),
         },
@@ -344,8 +326,7 @@ fn wheel_event(function: u8, payload_head: &[u8]) -> v20::Message {
     )
 }
 
-/// `0x2121` movement: `high_res` resolution, one period, `vertical` and
-/// `horizontal` deltas.
+/// `0x2121` movement over one period.
 fn movement(high_res: bool, vertical: i16, horizontal: i16) -> v20::Message {
     let [v_high, v_low] = vertical.to_be_bytes();
     let [h_high, h_low] = horizontal.to_be_bytes();
@@ -353,16 +334,13 @@ fn movement(high_res: bool, vertical: i16, horizontal: i16) -> v20::Message {
     wheel_event(0, &[head, v_high, v_low, h_high, h_low])
 }
 
-/// Through the session's handler: a high-resolution report counts the
-/// wheel's multiplier per notch, a low-resolution one a single unit. A
-/// report that turns nothing vertically, and a ratchet switch, are dropped.
 #[tokio::test]
 async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     let armed = arm(0, 0, SetReply::Apply, &spec(None, None)).await;
     armed.result.unwrap();
     let capture = GestureCapture::new(armed.controls);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&movement(true, 16, 0));
     handler(&movement(false, -1, 0));
     handler(&movement(true, 0, 3));
@@ -409,8 +387,7 @@ async fn restore(armed: Armed) -> ReplayChannelHandle {
     handle
 }
 
-/// The restore flips only the target, so the resolution and inversion
-/// arming wrote stay for native scrolling.
+/// The resolution and inversion arming wrote stay for native scrolling.
 #[tokio::test]
 async fn restore_hands_the_wheel_back_with_only_the_target_changed() {
     let armed = arm(
@@ -441,8 +418,6 @@ async fn restore_of_a_wheel_already_native_writes_nothing() {
     assert_eq!(mode_writes(&handle), [[DIVERTED, PRIORITY, RATE]]);
 }
 
-/// A hand-back the wheel does not echo as native is not a restore: it stays
-/// owed, so the session keeps retrying it.
 #[tokio::test]
 async fn a_hand_back_the_wheel_does_not_take_stays_owed() {
     let armed = arm(0, 0, SetReply::IgnoreHandBack, &spec(None, None)).await;
@@ -457,7 +432,20 @@ async fn a_hand_back_the_wheel_does_not_take_stays_owed() {
     assert_eq!(*mode.lock().unwrap(), [DIVERTED, PRIORITY, RATE]);
 }
 
-/// A wake re-arm diverts again a wheel that came back native.
+/// The wheel starts diverted but refuses the write after a power cycle.
+#[tokio::test]
+async fn a_failed_main_wheel_wake_write_ends_capture() {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let armed = arm(0, DIVERTED, SetReply::Refuse, &spec(None, None)).await;
+        armed.result.as_ref().unwrap();
+        *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
+        std::assert_matches!(armed.controls.rearm(std::future::pending()).await, Err(_));
+        assert_eq!(mode_writes(&armed.handle), [[DIVERTED, PRIORITY, RATE]]);
+    })
+    .await
+    .expect("timed out checking capture after a refused main wheel wake write");
+}
+
 #[tokio::test]
 async fn rearm_after_wake_diverts_the_wheel_again() {
     let armed = arm(
@@ -469,7 +457,11 @@ async fn rearm_after_wake_diverts_the_wheel_again() {
     .await;
     armed.result.as_ref().unwrap();
     *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
-    armed.controls.rearm().await;
+    armed
+        .controls
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     assert_eq!(
         mode_writes(&armed.handle),
         [
@@ -483,9 +475,8 @@ async fn rearm_after_wake_diverts_the_wheel_again() {
     );
 }
 
-/// Diverted for smoothing, the wheel reports fractions of a notch; handed
-/// back, it gets its native resolution again, so the OS never sees
-/// high-resolution reports it would read as whole notches.
+/// Handed back, the wheel gets its native resolution again, so the OS never
+/// sees high-resolution reports it would read as whole notches.
 #[tokio::test]
 async fn a_high_resolution_divert_restores_the_native_resolution() {
     let mut spec = spec(None, None);
@@ -503,8 +494,7 @@ async fn a_high_resolution_divert_restores_the_native_resolution() {
     );
 }
 
-/// A wheel an earlier agent left diverted in high resolution is handed back
-/// in low resolution: its leftover resolution is not its native one.
+/// The leftover resolution is not the wheel's native one.
 #[tokio::test]
 async fn a_wheel_left_diverted_in_high_resolution_is_handed_back_low() {
     let mut spec = spec(None, None);
@@ -518,7 +508,6 @@ async fn a_wheel_left_diverted_in_high_resolution_is_handed_back_low() {
     assert_eq!(mode_writes(&handle), [[0, PRIORITY, RATE]]);
 }
 
-/// A configured native resolution wins over the device's own on hand-back.
 #[tokio::test]
 async fn a_high_resolution_divert_hands_back_the_configured_resolution() {
     let mut spec = spec(Some(ScrollResolution::Low), None);

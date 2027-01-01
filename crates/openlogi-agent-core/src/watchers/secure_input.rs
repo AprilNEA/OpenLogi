@@ -1,5 +1,3 @@
-//! The macOS Secure Event Input watcher.
-//!
 //! While any process holds Secure Event Input — a focused password field,
 //! Terminal's Secure Keyboard Entry, some password managers — macOS delivers
 //! no key presses to the event tap, so key bindings made through the OS hook
@@ -14,13 +12,10 @@ use openlogi_ipc::SecureInput;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-/// How often the watcher samples Secure Event Input. Logi Options+ 2.8 polls
-/// it every 2 s as well.
+/// Logi Options+ 2.8 polls every 2 s as well.
 pub const PERIOD: Duration = Duration::from_secs(2);
 
-/// Start the watcher: one sample now and one every `period`. It sends the
-/// settled state at the first sample and at each change after it, and stops
-/// within one period once the receiver is dropped.
+/// Stops within one period once the receiver is dropped.
 ///
 /// Off macOS there is no Secure Event Input: the receiver closes without a
 /// value, and the status keeps its default, [`SecureInput::Off`].
@@ -55,8 +50,8 @@ pub fn spawn(period: Duration) -> mpsc::UnboundedReceiver<SecureInput> {
     rx
 }
 
-/// Read the current state. The app is read only while it is on: the window
-/// server publishes the pid only then.
+/// The app is read only while Secure Event Input is on: the window server
+/// publishes the pid only then.
 fn sample(
     enabled: impl FnOnce() -> bool,
     app: impl FnOnce() -> Option<ForegroundApp>,
@@ -78,23 +73,19 @@ fn log_change(state: &SecureInput) {
     }
 }
 
-/// Turns samples into the state to report.
-///
 /// "On" waits until two consecutive samples see it, so focusing a password
 /// field for a moment does not flash a notice; Options+ likewise waits 2 s
 /// before it shows its toast. "Off", and a change of app while on, report at
 /// once.
 #[derive(Debug, Default)]
 struct Settle {
-    /// Whether the previous sample saw Secure Event Input on.
     was_on: bool,
-    /// The state last reported; `None` before the first report.
+    /// `None` before the first report.
     reported: Option<SecureInput>,
 }
 
 impl Settle {
-    /// Fold in one sample. `Some` when the settled state changed, and always
-    /// at the first sample.
+    /// `Some` when the settled state changed, and always at the first sample.
     fn observe(&mut self, sample: SecureInput) -> Option<SecureInput> {
         let on = matches!(sample, SecureInput::On(_));
         let settled = if on && !self.was_on {
@@ -118,7 +109,7 @@ mod tests {
     use openlogi_ipc::SecureInput;
 
     fn on(id: &str) -> SecureInput {
-        SecureInput::On(Some(ForegroundApp::unnamed(id.to_string())))
+        SecureInput::On(Some(ForegroundApp::unnamed(id.into())))
     }
 
     #[test]
@@ -181,7 +172,7 @@ mod tests {
         let app = || -> Option<ForegroundApp> { panic!("read the app while off") };
         assert_eq!(sample(|| false, app), SecureInput::Off);
         assert_eq!(
-            sample(|| true, || Some(ForegroundApp::unnamed("x".to_string()))),
+            sample(|| true, || Some(ForegroundApp::unnamed("x".into()))),
             on("x")
         );
         assert_eq!(sample(|| true, || None), SecureInput::On(None));

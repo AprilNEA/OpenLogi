@@ -1,0 +1,13 @@
+id: core-brightness-percent-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::Percent for normalized brightness fields and commands.
+note: Percent owns the 0..=100 invariant. Raw light brightness remains in the device's advertised native unit.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - kind: field_declaration
+      regex: '\bbrightness_percent\s*:\s*(u8\b|Option\s*<\s*u8\s*>)'
+    - kind: enum_variant
+      regex: '^BrightnessPercent\s*\(\s*u8\s*\)'

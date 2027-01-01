@@ -7,12 +7,14 @@ use openlogi_core::config::{
     FlowLayout, FlowPeer, FlowPeerName, FlowPublicKey,
 };
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_ipc::{FlowLinkState, FlowPairingPeer, FlowPairingPhase, FlowPlatform, FlowStatus};
+use openlogi_ipc::{
+    FlowEdgeOff, FlowLinkState, FlowPairingPeer, FlowPairingPhase, FlowPlatform, FlowStatus,
+};
 
 use crate::services::assets::AssetResolver;
 use crate::services::ipc::Command;
 use crate::state::flow::{forgotten, placed, readiness, with_channel};
-use crate::state::tests::direct_inventory;
+use crate::state::tests::{direct_inventory, state_with_inventory};
 use crate::state::{
     AppState, ConfigPersistence, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, Sources,
 };
@@ -41,11 +43,11 @@ fn device(device: &str, this: u8, peers: &[(&str, u8)]) -> FlowDevice {
     .unwrap()
 }
 
-/// Peers `work`, `lab` and `den`; `work` on the right and `lab` on top.
 fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard: true,
         peers: ["work", "lab", "den"]
             .into_iter()
             .zip(1u8..)
@@ -70,7 +72,6 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     .unwrap()
 }
 
-/// How the window sees one device, for [`readiness`].
 fn row(device: &str, name: &str, online: bool, switchable: bool) -> FlowDeviceRow {
     FlowDeviceRow {
         key: key(device),
@@ -179,7 +180,6 @@ fn clearing_a_peer_keeps_the_device_and_clearing_this_computer_drops_it() {
     let left = with_channel(&both, &mouse, &FlowHost::This, None, None).unwrap();
     assert!(left.devices().is_empty());
 
-    // A channel another computer holds is refused, and nothing changes.
     assert!(
         with_channel(
             &both,
@@ -222,7 +222,7 @@ fn readiness_names_what_keeps_each_peer_from_working() {
         row("unit:0000beef", "MX Keys", true, true),
     ];
 
-    let ready = readiness(&flow, link, &devices);
+    let ready = readiness(&flow, None, link, &devices);
     assert_eq!(ready.health, FlowHealth::Ready);
     assert_eq!(
         ready.routes,
@@ -246,18 +246,17 @@ fn readiness_names_what_keeps_each_peer_from_working() {
         ]
     );
 
-    // With `work` lost, nothing is reachable: Flow is blocked, not ready.
     let blocked = readiness(
         &flow,
+        None,
         |peer| (peer == "work").then_some(FlowLinkState::Lost),
         &devices,
     );
     assert_eq!(blocked.health, FlowHealth::Blocked);
     assert!(blocked.routes.is_empty());
 
-    // A placed peer no device follows is named before its link.
     assert_eq!(
-        readiness(&config(Vec::new()), link, &devices).issues,
+        readiness(&config(Vec::new()), None, link, &devices).issues,
         [
             FlowIssue::NoDevice(name("work")),
             FlowIssue::NoDevice(name("lab")),
@@ -268,12 +267,43 @@ fn readiness_names_what_keeps_each_peer_from_working() {
     let mut off = flow.into_parts();
     off.enabled = false;
     let off = FlowConfig::try_from(off).unwrap();
-    assert_eq!(readiness(&off, link, &devices).health, FlowHealth::Off);
+    assert_eq!(
+        readiness(&off, None, link, &devices).health,
+        FlowHealth::Off
+    );
 }
 
-/// A crossing hands over only online devices, all or none: a peer whose
-/// devices are all away does nothing, and an online device that cannot
-/// switch keeps every device here.
+#[test]
+fn an_edge_that_cannot_switch_blocks_every_route() {
+    let flow = config(vec![device("unit:a393cae0", 0, &[("work", 1)])]);
+    let connected = |_: &str| Some(FlowLinkState::Connected);
+    let devices = [row("unit:a393cae0", "MX Master 3S", true, true)];
+    assert_eq!(
+        readiness(&flow, None, connected, &devices).health,
+        FlowHealth::Ready
+    );
+
+    let blocked = readiness(&flow, Some(FlowEdgeOff::NoPointer), connected, &devices);
+    assert_eq!(blocked.health, FlowHealth::Blocked);
+    assert!(blocked.routes.is_empty());
+    assert_eq!(
+        blocked.issues,
+        [
+            FlowIssue::EdgeOff(FlowEdgeOff::NoPointer),
+            FlowIssue::NoDevice(name("lab")),
+            FlowIssue::Unplaced(name("den")),
+        ]
+    );
+
+    let mut off = flow.into_parts();
+    off.enabled = false;
+    let off = FlowConfig::try_from(off).unwrap();
+    assert_eq!(
+        readiness(&off, Some(FlowEdgeOff::NoMouseHook), connected, &devices).health,
+        FlowHealth::Off
+    );
+}
+
 #[test]
 fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
     let flow = config(vec![
@@ -281,9 +311,9 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
         device("unit:0000beef", 0, &[("work", 1)]),
     ]);
     let connected = |_: &str| Some(FlowLinkState::Connected);
-    let routes = |devices: &[FlowDeviceRow]| readiness(&flow, connected, devices).routes;
+    let routes = |devices: &[FlowDeviceRow]| readiness(&flow, None, connected, devices).routes;
     let work_issues = |devices: &[FlowDeviceRow]| {
-        readiness(&flow, connected, devices)
+        readiness(&flow, None, connected, devices)
             .issues
             .into_iter()
             .filter(|issue| !matches!(issue, FlowIssue::Unplaced(_) | FlowIssue::NoDevice(_)))
@@ -294,7 +324,6 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
         peer: name("work"),
     }];
 
-    // One device asleep is enough to leave the other to hand over.
     let one_awake = [
         row("unit:a393cae0", "MX Master 3S", true, true),
         row("unit:0000beef", "MX Keys", false, true),
@@ -324,7 +353,6 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
         }]
     );
 
-    // Asleep, it is left out of the handover, but still named.
     let asleep_cannot_switch = [
         row("unit:a393cae0", "MX Master 3S", true, true),
         row("unit:0000beef", "MX Keys", false, false),
@@ -339,11 +367,9 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
     );
 }
 
-/// The fixture mouse on its cable, answering as HID++ 1.0 or not, with or
-/// without a serial, and `flow`. Like the MX Master 3, it has no hosts list
-/// (`0x1815`).
+/// Like the MX Master 3, the mouse has no hosts list (`0x1815`).
 fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppState {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let mouse = &mut inventory.paired[0];
     mouse.hidpp10 = hidpp10;
     mouse
@@ -356,14 +382,11 @@ fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppStat
         .as_mut()
         .expect("the fixture device has model info")
         .serial_number = serial.map(str::to_owned);
-    let mut config = openlogi_core::config::Config::ephemeral();
-    config.flow = flow;
-    let resolver = AssetResolver::new();
-    let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-    AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(config, &resolver, commands)
-    })
+    let config = openlogi_core::config::Config {
+        flow,
+        ..openlogi_core::config::Config::default()
+    };
+    state_with_inventory(config, &[inventory]).0
 }
 
 /// Switching needs host change (`0x1814`), which every HID++ 2.0 device
@@ -399,8 +422,7 @@ fn a_device_that_cannot_switch_is_offered_only_to_be_turned_off() {
     );
 }
 
-/// The inventory keys a device that reports a serial by that serial, but
-/// `[flow.devices]` may name it by its unit id, as the agent accepts.
+/// The inventory keys a device that reports a serial by that serial.
 #[test]
 fn a_device_named_by_its_unit_id_is_found_when_listed_by_its_serial() {
     let state = mouse_state(
@@ -424,9 +446,6 @@ fn a_device_named_by_its_unit_id_is_found_when_listed_by_its_serial() {
     );
 }
 
-/// The agent saves a paired computer into `config.toml` itself. Once its
-/// snapshot says so, the window adopts that file: the computer shows, and the
-/// next save from here does not find the file changed under it.
 #[test]
 fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
     let dir = tempfile::tempdir().unwrap();
@@ -443,6 +462,7 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
     saved.flow = FlowConfig::try_from(FlowConfigParts {
         enabled: false,
         require_modifier: false,
+        clipboard: true,
         peers: vec![FlowPeer {
             name: name("devbox"),
             public_key: FlowPublicKey::from_bytes([9; 32]),
@@ -466,6 +486,7 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
             },
             name: name("devbox"),
         }),
+        edge_off: None,
     });
     assert!(state.flow_config().peer("devbox").is_some());
     assert!(

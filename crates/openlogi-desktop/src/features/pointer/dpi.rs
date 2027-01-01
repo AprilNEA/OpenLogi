@@ -25,7 +25,7 @@ use tracing::debug;
 
 use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
 use super::report_rate::{ReportRateFacts, report_rate_section};
-use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
+use crate::state::{AppState, ConfigKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::PresetChip;
 use crate::ui::slider_row::SliderRow;
@@ -36,14 +36,13 @@ pub struct DpiPanel {
     /// Rebuilt whenever the selected device or its reported range changes,
     /// because a slider's range is fixed when it is built.
     slider: Option<DpiSlider>,
-    /// The pointer-speed slider of a mouse without adjustable DPI.
+    /// For a mouse without adjustable DPI.
     pointer_speed: Option<PointerSpeedSlider>,
     _state_obs: Subscription,
 }
 
-/// The slider together with what it was built for.
 struct DpiSlider {
-    key: DeviceKey,
+    key: ConfigKey,
     shape: SliderShape,
     slider: CommitSlider<Dpi>,
 }
@@ -56,13 +55,11 @@ struct SliderShape {
 }
 
 struct DpiPanelSnapshot {
-    /// The active device, or `None` when nothing is selected.
-    device_key: Option<DeviceKey>,
+    device_key: Option<ConfigKey>,
     dpi: Dpi,
     presets: Vec<Dpi>,
-    status: DpiLoad,
-    /// Whether the active device currently has a usable route. An offline
-    /// device sits in `Unknown` forever (discovery can't start without a
+    status: Option<DpiLoad>,
+    /// An offline device sits in `Unknown` forever (discovery can't start without a
     /// route), so the UI must say "offline" rather than "reading…".
     reachable: bool,
     /// How many presets the active device can hold: the DPI modes of a
@@ -90,11 +87,6 @@ impl DpiPanelSnapshot {
 
 impl DpiPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // Repaint when the active device changes, DPI discovery completes,
-        // the report-rate read lands, or a flash mouse's profiles (which
-        // hold its presets) are read again. The slider entity is rebuilt in
-        // `render` whenever the selected device or reported range changes,
-        // because SliderState's range is builder-only.
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -114,7 +106,7 @@ impl DpiPanel {
 
     fn ensure_slider(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         capabilities: &DpiCapabilities,
         dpi: Dpi,
         window: &mut Window,
@@ -130,12 +122,10 @@ impl DpiPanel {
             .as_ref()
             .filter(|current| current.key == *key && current.shape == shape)
         {
-            // Only re-seat the thumb when `dpi` resolves to a *different
-            // supported value* than the thumb currently rests on. Comparing in
-            // the device's supported space (not raw slider units) keeps a drag
-            // that lands between supported stops — possible because the slider
-            // step is uniform but the supported set may not be — from yanking
-            // the thumb back every frame.
+            // Comparing in the device's supported space (not raw slider units) keeps a drag
+            // that lands between supported stops — possible because the slider step is
+            // uniform but the supported set may not be — from yanking the thumb back every
+            // frame.
             current.slider.sync_snapped(
                 capabilities.nearest(dpi),
                 |thumb| capabilities.nearest(thumb),
@@ -149,9 +139,9 @@ impl DpiPanel {
             SliderRange::new(shape.min, shape.max).step(shape.step.into()),
             capabilities.nearest(dpi),
             cx,
-            // Dragging drives the in-process state so the numeric label tracks
-            // the thumb. The HID write happens once on release to keep us from
-            // spamming the device with intermediate values.
+            // Dragging drives the in-process state so the numeric label tracks the
+            // thumb. The HID write happens once on release to keep us from spamming the
+            // device with intermediate values.
             |_, dpi, cx| {
                 let dpi =
                     AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
@@ -196,12 +186,11 @@ impl Render for DpiPanel {
 }
 
 impl DpiPanel {
-    /// The DPI value, slider, range and presets.
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
 
-        if let (DpiLoad::Ready(info), Some(key)) = (&snapshot.status, &snapshot.device_key) {
+        if let (Some(DpiLoad::Ready(info)), Some(key)) = (&snapshot.status, &snapshot.device_key) {
             self.ensure_slider(key, &info.capabilities, snapshot.dpi, window, cx);
         } else {
             self.slider = None;
@@ -229,18 +218,32 @@ impl DpiPanel {
             })
             .collect();
 
-        let range_label = dpi_range_label(&snapshot.status, snapshot.reachable);
-        let slider = slider_element(
-            &snapshot.status,
-            self.slider.as_ref().map(|current| current.slider.slider()),
-            snapshot.reachable,
-            snapshot.device_key.clone(),
-            pal,
-        );
+        let (range_label, slider) = if let Some(status) = &snapshot.status {
+            (
+                dpi_range_label(status, snapshot.reachable),
+                slider_element(
+                    status,
+                    self.slider.as_ref().map(|current| current.slider.slider()),
+                    snapshot.reachable,
+                    snapshot.device_key.clone(),
+                    pal,
+                ),
+            )
+        } else {
+            let message = if snapshot.device_key.is_some() {
+                tr!("pointer.adjustable_dpi_unsupported")
+            } else {
+                tr!("device.no_active_device")
+            };
+            (
+                tr!("pointer.dpi_range_unavailable", message => message).into_any_element(),
+                status_line(tr!("pointer.adjustable_dpi_unsupported"), pal).into_any_element(),
+            )
+        };
         // The column holds the device's highest DPI; until the range is read,
         // the value shown is all there is to measure.
         let widest = match &snapshot.status {
-            DpiLoad::Ready(info) => info.capabilities.max(),
+            Some(DpiLoad::Ready(info)) => info.capabilities.max(),
             _ => snapshot.dpi,
         };
 
@@ -290,11 +293,9 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             let device_key = record.device_key();
             // A device without adjustable DPI is never read, so its load
             // stays `Unknown`, which would show "reading…" for good.
-            let status = if s.current_dpi_supported() {
-                s.dpi_load_for(&device_key)
-            } else {
-                DpiLoad::Unsupported(tr!("pointer.adjustable_dpi_unsupported").to_string())
-            };
+            let status = s
+                .current_dpi_supported()
+                .then(|| s.dpi_load_for(&device_key));
             Some(DpiPanelSnapshot {
                 status,
                 device_key: Some(device_key),
@@ -309,7 +310,7 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             device_key: None,
             dpi: crate::state::DEFAULT_DPI,
             presets: Vec::new(),
-            status: DpiLoad::Unsupported(tr!("device.no_active_device").to_string()),
+            status: None,
             reachable: false,
             flash_slots: None,
             presets_locked: false,
@@ -347,11 +348,11 @@ fn slider_element(
     status: &DpiLoad,
     slider_state: Option<&Entity<SliderState>>,
     reachable: bool,
-    key: Option<DeviceKey>,
+    key: Option<ConfigKey>,
     pal: Palette,
 ) -> AnyElement {
     match (status, slider_state) {
-        // A device with one supported DPI has nothing to drag — show the value.
+        // A device with one supported DPI has nothing to drag.
         (DpiLoad::Ready(info), _) if info.capabilities.min() == info.capabilities.max() => {
             status_line(
                 tr!("pointer.fixed_dpi_value", dpi => info.capabilities.min()),
@@ -371,8 +372,8 @@ fn slider_element(
         (DpiLoad::Unknown | DpiLoad::Loading, _) => {
             status_line(tr!("pointer.reading_supported_dpi_values"), pal).into_any_element()
         }
-        // Clickable: reselecting is a no-op for a single-device gallery, so the
-        // retry must work in place.
+        // Reselecting is a no-op for a single-device gallery, so the retry must work in
+        // place.
         (DpiLoad::Failed(_), _) => retry_line(
             "dpi-retry",
             tr!("pointer.couldnt_read_dpi_click_to_retry"),
@@ -442,7 +443,6 @@ fn preset_chip(
         }))
 }
 
-/// "+" chip that snapshots `AppState.dpi` as a new preset.
 fn add_preset_chip() -> impl IntoElement {
     Button::new("dpi-preset-add")
         .compact()
@@ -451,9 +451,8 @@ fn add_preset_chip() -> impl IntoElement {
         .icon(IconName::Plus)
         .label(tr!("common.add"))
         .on_click(|_event, _window, cx| {
-            // Append the current DPI to the active device's preset list.
-            // Duplicates are allowed — the user might want the same value
-            // appearing at multiple cycle positions for muscle-memory reasons.
+            // Duplicates are allowed — the user might want the same value appearing at
+            // multiple cycle positions for muscle-memory reasons.
             let Some(presets) = AppState::try_read(cx).map(|state| {
                 let mut presets = state.dpi_presets();
                 presets.push(state.dpi());

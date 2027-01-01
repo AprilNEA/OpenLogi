@@ -29,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
-use super::{Config, DeviceConfig};
+use super::{Config, ConfigKey, DeviceConfig};
+use crate::app::AppProfileKey;
 use crate::binding::{Action, Binding, ButtonId};
 
 /// The bindings of one onboard profile that is not the one the device entry
@@ -51,7 +52,7 @@ pub struct FlashProfileBindings {
         skip_serializing_if = "BTreeMap::is_empty",
         deserialize_with = "deserialize_button_maps_by_app"
     )]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
 }
 
 impl FlashProfileBindings {
@@ -83,6 +84,28 @@ impl DeviceConfig {
         }
     }
 
+    /// See [`Config::select_flash_profile`].
+    fn select_flash_profile(&mut self, page: u8) -> bool {
+        if self.flash_page == Some(page) {
+            return false;
+        }
+        if let Some(previous) = self.flash_page {
+            let held = self.take_profile(previous);
+            self.park(held);
+            let next = self.unpark(page).unwrap_or_default();
+            self.bindings = next.bindings;
+            self.per_app_bindings = next.per_app_bindings;
+        } else if let Some(next) = self.unpark(page) {
+            // Maps held for no page are the selected profile's only when it
+            // has none of its own: they were never applied to any profile,
+            // its own were.
+            self.bindings = next.bindings;
+            self.per_app_bindings = next.per_app_bindings;
+        }
+        self.flash_page = Some(page);
+        true
+    }
+
     /// The parked profile on `page`, removed.
     fn unpark(&mut self, page: u8) -> Option<FlashProfileBindings> {
         let position = self.flash_profiles.iter().position(|p| p.page == page)?;
@@ -103,7 +126,7 @@ impl Config {
     /// The pages of the flash mouse `key`'s onboard profiles that OpenLogi
     /// holds bindings for.
     #[must_use]
-    pub fn flash_profile_pages(&self, key: &str) -> BTreeSet<u8> {
+    pub fn flash_profile_pages(&self, key: &ConfigKey) -> BTreeSet<u8> {
         let Some(device) = self.devices.get(key) else {
             return BTreeSet::new();
         };
@@ -124,7 +147,7 @@ impl Config {
     /// the hook's bindings — sees one profile and no other. Maps the entry
     /// holds for no page (no [`DeviceConfig::flash_page`]) belong to none.
     #[must_use]
-    pub fn flash_profile_config(&self, key: &str, page: u8) -> Self {
+    pub fn flash_profile_config(&self, key: &ConfigKey, page: u8) -> Self {
         let mut config = self.clone();
         if let Some(device) = config.devices.get_mut(key)
             && device.flash_page != Some(page)
@@ -141,32 +164,14 @@ impl Config {
     /// page and `page`'s comes out. Maps held for no page yet become
     /// `page`'s unless it has bindings of its own. Returns whether anything
     /// moved.
-    pub fn select_flash_profile(&mut self, key: &str, page: u8) -> bool {
-        let device = self.devices.entry(key.to_owned()).or_default();
-        if device.flash_page == Some(page) {
-            return false;
-        }
-        if let Some(previous) = device.flash_page {
-            let held = device.take_profile(previous);
-            device.park(held);
-            let next = device.unpark(page).unwrap_or_default();
-            device.bindings = next.bindings;
-            device.per_app_bindings = next.per_app_bindings;
-        } else if let Some(next) = device.unpark(page) {
-            // Maps held for no page are the selected profile's only when it
-            // has none of its own: they were never applied to any profile,
-            // its own were.
-            device.bindings = next.bindings;
-            device.per_app_bindings = next.per_app_bindings;
-        }
-        device.flash_page = Some(page);
-        true
+    pub fn select_flash_profile(&mut self, key: &ConfigKey, page: u8) -> bool {
+        self.edit_device(key, |device| device.select_flash_profile(page))
     }
 
     /// Give the profile on page `to` — a copy of the one on `from` — a copy
     /// of `from`'s bindings, replacing whatever `to` held. Returns whether
     /// anything changed.
-    pub fn copy_flash_profile(&mut self, key: &str, from: u8, to: u8) -> bool {
+    pub fn copy_flash_profile(&mut self, key: &ConfigKey, from: u8, to: u8) -> bool {
         let Some(device) = self.devices.get_mut(key) else {
             return false;
         };

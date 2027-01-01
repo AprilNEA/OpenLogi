@@ -1,0 +1,13 @@
+id: core-xdg-data-search-owner
+language: rust
+severity: error
+message: Use openlogi_core::paths::xdg_data_dirs for the absolute-only XDG data search policy.
+files:
+  - crates/**/*.rs
+  - xtask/**/*.rs
+ignores:
+  - crates/openlogi-core/src/paths.rs
+rule:
+  any:
+    - pattern: '"XDG_DATA_DIRS"'
+    - pattern: '"/usr/local/share:/usr/share"'

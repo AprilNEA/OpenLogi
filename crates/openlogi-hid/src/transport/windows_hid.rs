@@ -10,9 +10,8 @@ use thiserror::Error;
 use tracing::debug;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
-        HidD_GetAttributes, HidD_GetPreparsedData, HidD_SetFeature, HidD_SetOutputReport,
-        HidP_GetCaps, PHIDP_PREPARSED_DATA,
+        HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetPreparsedData,
+        HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, PHIDP_PREPARSED_DATA,
     },
     Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
@@ -71,9 +70,8 @@ impl NativeHidWriter {
     }
 }
 
-/// The input and output report lengths, in bytes and report id included, that
-/// one HID collection declares. A zero length means the collection declares no
-/// report of that kind.
+/// In bytes, report id included. Zero means the collection declares no report
+/// of that kind.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReportLengths {
     pub(crate) input: u16,
@@ -81,8 +79,7 @@ pub(crate) struct ReportLengths {
 }
 
 impl ReportLengths {
-    /// Read the lengths `info`'s collection declares, over a handle opened
-    /// without read or write access, as enumeration opens it.
+    /// The handle is opened without read or write access, as enumeration opens it.
     pub(crate) fn query(info: &DeviceInfo) -> Result<Self, NativeHidError> {
         let path = nul_terminated_path(info).ok_or(NativeHidError::NotAPath)?;
         let handle =
@@ -95,8 +92,6 @@ impl ReportLengths {
     }
 }
 
-/// `info`'s device path as the NUL-terminated UTF-16 string `CreateFileW`
-/// takes, or `None` for an id that is not a path.
 fn nul_terminated_path(info: &DeviceInfo) -> Option<Vec<u16>> {
     let DeviceId::UncPath(path) = &info.id else {
         return None;
@@ -245,21 +240,6 @@ impl HidHandle {
     }
 
     fn caps(&self) -> Result<HIDP_CAPS, NativeHidError> {
-        let mut attributes = HIDD_ATTRIBUTES {
-            Size: size_of::<HIDD_ATTRIBUTES>().try_into().unwrap_or(u32::MAX),
-            VendorID: 0,
-            ProductID: 0,
-            VersionNumber: 0,
-        };
-        // SAFETY: `self.0` is a live HID handle; `attributes` is a valid,
-        // Size-initialized HIDD_ATTRIBUTES the call fills in.
-        if !unsafe { HidD_GetAttributes(self.0, &raw mut attributes) } {
-            return Err(NativeHidError::LastOsError(
-                "HidD_GetAttributes",
-                io::Error::last_os_error(),
-            ));
-        }
-
         let mut preparsed: PHIDP_PREPARSED_DATA = 0;
         // SAFETY: `self.0` is a live HID handle; `preparsed` is a valid
         // out-pointer. On success the OS allocates a blob that must be released

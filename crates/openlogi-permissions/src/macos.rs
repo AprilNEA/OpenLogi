@@ -1,5 +1,3 @@
-//! macOS permission reads and the System-Settings deep links.
-//!
 //! Every query is the *non-prompting* variant of its API pair
 //! (`IOHIDCheckAccess`, not `IOHIDRequestAccess`); whoever owns the resource
 //! raises the prompt.
@@ -10,7 +8,6 @@
 
 use objc2::msg_send;
 use objc2::runtime::AnyClass;
-use objc2_io_kit::{IOHIDAccessType, IOHIDCheckAccess, IOHIDRequestType};
 
 use crate::{Permission, PermissionStatus};
 
@@ -18,16 +15,6 @@ use crate::{Permission, PermissionStatus};
 // in `bluetooth()`.
 #[link(name = "CoreBluetooth", kind = "framework")]
 unsafe extern "C" {}
-
-/// Current Input Monitoring ("listen event") status.
-#[must_use]
-pub fn input_monitoring() -> PermissionStatus {
-    match IOHIDCheckAccess(IOHIDRequestType::ListenEvent) {
-        IOHIDAccessType::Granted => PermissionStatus::Granted,
-        IOHIDAccessType::Denied => PermissionStatus::Denied,
-        _ => PermissionStatus::Unknown,
-    }
-}
 
 /// Current CoreBluetooth authorization status.
 #[must_use]
@@ -59,12 +46,10 @@ pub fn camera() -> PermissionStatus {
     }
 }
 
-/// Open the System Settings privacy pane for `permission`.
-///
 /// For Accessibility the pane is all this offers — the agent owns the
 /// CGEventTap, so the prompt must run there. When the row is missing from the
 /// list entirely, see the TCC rules in
-/// `.claude/skills/openlogi-macos-permissions/SKILL.md`.
+/// `.agents/skills/openlogi-macos-permissions/SKILL.md`.
 pub fn open_pane(permission: Permission) {
     let anchor = match permission {
         Permission::Accessibility => "Privacy_Accessibility",

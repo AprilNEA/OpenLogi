@@ -2,6 +2,7 @@
 //! agent's launchd service plist, and the check that every Mach-O the bundle
 //! promises is actually there.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -13,23 +14,17 @@ use super::identity::{Channel, Component};
 use crate::support::fs::ensure_file;
 use crate::support::info_plist::{BundleVersions, stamp_bundle_version};
 
-/// A nested login-item helper embedded under `Contents/Library/LoginItems`.
 pub(crate) struct EmbeddedHelper {
-    /// Identity component, which also locates the helper inside the app bundle.
     pub(crate) component: Component,
-    /// Cargo package that builds it.
     pub(crate) package: &'static str,
-    /// Binary name, both in the profile directory and inside the helper bundle.
     pub(crate) binary: &'static str,
-    /// Checked-in `Info.plist` template, relative to the repo root. It carries
-    /// the shipped identity; [`super::identity::stamp`] writes the building channel's
-    /// over it, so the dev bundle needs no template of its own.
+    /// Relative to the repo root. The template carries the shipped identity;
+    /// [`super::identity::stamp`] writes the building channel's over it, so the dev
+    /// bundle needs no template of its own.
     pub(crate) info_plist: &'static str,
-    /// What the build log calls it.
     pub(crate) label: &'static str,
 }
 
-/// Every helper the app bundle ships.
 pub(crate) const HELPERS: [EmbeddedHelper; 2] = [
     EmbeddedHelper {
         component: Component::Agent,
@@ -47,33 +42,41 @@ pub(crate) const HELPERS: [EmbeddedHelper; 2] = [
     },
 ];
 
-/// Build every executable the distribution bundle contains in one Cargo
-/// invocation so their shared dependency features are unified once.
+/// One Cargo invocation, so the executables' shared dependency features are
+/// unified once.
 pub(super) fn build_release_binaries(
     root: &Path,
-    xcode_env: &[(String, String)],
+    xcode_env: &BTreeMap<String, String>,
     target: Option<&str>,
 ) -> Result<()> {
     let sh = Shell::new()?;
     let _repo = sh.push_dir(root);
-    let mut targets = vec!["--package", "openlogi-desktop", "--bin", "openlogi-desktop"];
+    let mut targets = vec![
+        "--package",
+        brand::GUI_EXECUTABLE,
+        "--bin",
+        brand::GUI_EXECUTABLE,
+    ];
     for helper in &HELPERS {
         targets.extend(["--package", helper.package, "--bin", helper.binary]);
     }
-    targets.extend(["--package", "openlogi", "--bin", "openlogi"]);
+    targets.extend([
+        "--package",
+        brand::CLI_EXECUTABLE,
+        "--bin",
+        brand::CLI_EXECUTABLE,
+    ]);
     if let Some(target) = target {
         targets.extend(["--target", target]);
     }
 
     println!("==> release binaries (build)");
     cmd!(sh, "cargo build --locked --release {targets...}")
-        .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+        .envs(xcode_env)
         .run()?;
     Ok(())
 }
 
-/// Embed each helper as a nested login-item bundle.
-///
 /// The agent is the always-on process (hook + device I/O + menu bar); shipping
 /// it inside the GUI bundle keeps one notarized artifact, lets `open -b`
 /// foreground the GUI from the agent's menu, and gives the agent a stable
@@ -135,14 +138,10 @@ fn embed_helper(
     Ok(())
 }
 
-/// The launchd service label `channel`'s bundle carries: the one the profile
-/// it runs under will look for.
 pub(crate) fn agent_service_label(channel: Channel) -> String {
     Profile::from(channel).agent_service_label()
 }
 
-/// The launchd property list `SMAppService` registers the agent from.
-///
 /// `BundleProgram` (not `Program`) so launchd resolves the helper relative to
 /// wherever the app bundle lives — the registration survives the user moving
 /// the app. The key exists only in the `SMAppService` layer, which supplies
@@ -187,11 +186,10 @@ fn agent_launch_plist(channel: Channel) -> Result<plist::Dictionary> {
     Ok(root)
 }
 
-/// Write `channel`'s agent service plist into the app bundle at
-/// `Contents/Library/LaunchAgents/<label>.plist` — the location
-/// `SMAppService.agent(plistName:)` resolves against. Must run after the
-/// helpers are embedded (the `BundleProgram` target is verified to exist) and
-/// before signing (the app signature seals `Contents`).
+/// `SMAppService.agent(plistName:)` resolves against
+/// `Contents/Library/LaunchAgents/<label>.plist`. Must run after the helpers
+/// are embedded (the `BundleProgram` target is verified to exist) and before
+/// signing (the app signature seals `Contents`).
 pub(crate) fn write_agent_launch_plist(app: &Path, channel: Channel) -> Result<()> {
     let content = agent_launch_plist(channel)?;
     if let Some(plist::Value::String(bundle_program)) = content.get("BundleProgram") {
@@ -222,7 +220,6 @@ pub(super) fn embed_cli(release_dir: &Path, app: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every Mach-O the finished bundle must ship, for `channel`'s helper layout.
 fn required_bundle_binaries(app: &Path, channel: Channel) -> Vec<PathBuf> {
     let macos = app.join("Contents/MacOS");
     let mut required = vec![

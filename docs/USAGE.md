@@ -25,7 +25,8 @@ same inventory in the GUI.
 openlogi list                 # paired devices: slot, codename, kind, online, battery
 openlogi assets sync          # pre-fetch device renders from the fastest available mirror
 openlogi diag features        # dump every HID++ feature the active device reports
-openlogi diag controls        # dump reprogrammable controls and capability flags
+openlogi diag controls        # dump reprogrammable controls, their current reporting, and capability flags
+openlogi diag controls --reset # land every control back on native reporting (quit the agent first)
 openlogi diag hidpp --feature 0x1b05 --call 0   # call one HID++ 2.0 feature function with raw parameters
 openlogi diag mouse-buttons   # print the 0x8110 slot each G-series mouse button sends
 openlogi diag zones --device G515   # light each 0x8081 keyboard zone alone and record its key
@@ -42,15 +43,31 @@ openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
 
+Fixture recording and contribution commands reject empty or whitespace-only `--id`, `--name`, and `--channel` values during argument parsing, before checking output paths or contacting the agent or hardware. For capture, privacy review, and replay verification, see [mock-device testing](MOCK_DEVICE_TESTING.md).
+
+`openlogi diag dpi` and `openlogi diag smartshift` attempt to restore the original setting before judging the test result, including when readback fails. SmartShift restores the full original status instead of toggling a second time. `--leave-flipped` explicitly skips SmartShift restoration. If both the test and restoration fail, the diagnostic reports both errors.
+
+`openlogi camera get` reads UVC controls from the first Logitech camera, or the unique ID selected by `--camera`. Both `camera` and `snapshot` reject an empty `--camera` ID before accessing devices; nonempty IDs retain their exact OS text. A camera lookup or control-read failure exits nonzero. A successful read with no adjustable controls prints an empty-controls message. `openlogi camera set CONTROL VALUE` writes the camera's registers; macOS rejects values that do not fit the control's wire representation instead of truncating them.
+
 `openlogi diag pointer-speed` temporarily changes the selected device's pointer scaling. The command attempts to restore and verify the original scaling even when the test write fails. `--device NAME` selects a device; `--target RAW` sets the temporary 8.8 fixed-point value (`256` is 1×). By default, the command halves the current value, or doubles it when the raw value is `1`. Firmware may accept extreme values without clipping. A restoration error means the original speed could not be confirmed.
 
-`openlogi diag mouse-buttons` starts the HID++ `0x8110` button spy of a G-series mouse and prints the held slots on every press and release, with the G number G HUB shows for each slot. This is the slot order a new model's button layout needs. In onboard mode the active profile drives the buttons, and a button it leaves unbound may report nothing, so the command puts a mouse with `0x8100` in host mode for the watch, where every slot reports and each slot sends the HID button the printed mapping gives it (`0` sends nothing). It listens for `--duration SECS` (default 60), then stops the spy and restores onboard mode. Ctrl-C skips the restore; switch the mouse off and on to leave host mode. The command refuses to run while the OpenLogi agent runs, because the agent arms host mode itself. It also refuses a mouse already in host mode, or one whose mode it cannot read, because G HUB or another program owns the spy then. A mouse left in host mode by an interrupted watch, or by a program that quit without restoring it, leaves host mode only when it is switched off and on.
+`openlogi diag mouse-buttons` starts the HID++ `0x8110` button spy of a G-series mouse and prints the held slots on every press and release, with the G number G HUB shows for each slot. This is the slot order a new model's button layout needs. In onboard mode the active profile drives the buttons, and a button it leaves unbound may report nothing, so the command puts a mouse with `0x8100` in host mode for the watch, where every slot reports and each slot sends the HID button the printed mapping gives it (`0` sends nothing). It listens for `--duration SECS` (default 60), then stops the spy and restores onboard mode. Ctrl-C skips the restore; switch the mouse off and on to leave host mode. The command refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits, because the agent arms host mode itself. It also refuses a mouse already in host mode, or one whose mode it cannot read, because G HUB or another program owns the spy then. A mouse left in host mode by an interrupted watch, or by a program that quit without restoring it, leaves host mode only when it is switched off and on.
 
 `openlogi diag hidpp` calls one HID++ 2.0 feature of a device, by feature id, and prints what each call answers: the 16-byte response, or the error the feature returned. `--call "FN HEX"` gives the function number (0–15) and up to sixteen hex parameter bytes, missing bytes zero; repeat it for several calls, sent in order over one connection. A call that gets no answer stops the rest, after the answers before it are printed. Without `--call`, calls are asked for one per line until `:q`. `--device NAME` selects a device; otherwise the first online device that offers the feature is used. The command does not know what a function does, and a call can change the device as easily as read it, so it is for learning undocumented features. It refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
 
-`openlogi diag zones` lights each HID++ `0x8081` zone of a keyboard alone, in zone-id order, and asks which key lit. Type the key and press Enter; Enter alone records that nothing visible lit, `:b` goes back one zone, and `:q` or the end of input stops; any other answer, a single `q` or `<` included, is a key label. The answers go to `--output FILE` (default `zones.tsv`) as tab-separated zone ids and keys, saved after every answer; a destination that cannot be written stops the walk at the first answer. `--color RRGGBB` sets the lit colour (default white). With an `0x8071` effect engine the walk takes software control of the lighting and hands it back at the end, so the keyboard returns to its own effect. Ctrl-C skips the hand-back; switch the keyboard off and on, or reconnect it, to return it to its own effect, or stop with `:q` instead. The command refuses to run while the OpenLogi agent runs.
+`openlogi diag zones` lights each HID++ `0x8081` zone of a keyboard alone, in zone-id order, and asks which key lit. Type the key and press Enter; Enter alone records that nothing visible lit, `:b` goes back one zone, and `:q` or the end of input stops; any other answer, a single `q` or `<` included, is a key label. The answers go to `--output FILE` (default `zones.tsv`) as tab-separated zone ids and keys, saved after every answer; a destination that cannot be written stops the walk at the first answer. `--color RRGGBB` sets the lit colour (default white). With an `0x8071` effect engine the walk takes software control of the lighting and hands it back at the end, so the keyboard returns to its own effect. Ctrl-C skips the hand-back; switch the keyboard off and on, or reconnect it, to return it to its own effect, or stop with `:q` instead. The command refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
 
-`openlogi diag host-switch` asks the running agent to move one device to another Easy-Switch channel through HID++ `0x1814`. `--host` is zero-based, so `--host 1` is channel 2. `--device NAME` must match exactly one online device; a unique exact name wins over longer matches. The agent refuses a channel the device does not have and a channel the device reports as unpaired, before anything is written. Success means the agent sent the switch. It does not confirm that the device arrived, because the device then leaves this computer's radio link.
+`openlogi diag host-switch` asks the running agent to move one device to another Easy-Switch channel through HID++ `0x1814`. `--host` is zero-based, so `--host 1` is channel 2, and the output names the channel. `--host 255` is refused, because the protocol uses it for the current host. `--device NAME` must match exactly one online device; a unique exact name wins over longer matches. The agent refuses a channel the device does not have and a channel the device reports as unpaired, before anything is written. Success means the agent sent the switch. It does not confirm that the device arrived, because the device then leaves this computer's radio link.
+
+A pointer, button, or key that stays dead after OpenLogi or Options+ was killed
+or uninstalled (the device keeps its HID++ diversion bits in RAM, across hosts)
+is recovered by `openlogi diag controls --reset`: it prints which controls were
+still diverted, releases them, and reads the table back. It refuses to run while
+the OpenLogi agent runs, and keeps the agent from starting until it exits. A
+running agent heals the same state itself when it next arms a mouse, or a
+keyboard on which OpenLogi binds no key; on a keyboard with bound keys, only the
+reset does. On Linux the reset leaves the diversion that the kernel itself puts
+on the Bluetooth Signature M650's Back and Forward.
 
 `openlogi diag g700 dump` finds a Logitech G700 behind its own Nano receiver (`c531`) or on its cable the way `openlogi list` finds devices, prints its active settings and onboard profiles, and with `--out FILE` saves every onboard memory page to a JSON backup that also records which mouse it came from (route, device index, readable pages, profile directory). Finding the mouse asks its receiver to announce the paired devices, as every probe does; the dump itself sends only register reads and never changes the mouse. It takes ten to twenty seconds, during which other OpenLogi processes defer their register reads on that receiver. It refuses to overwrite an existing `--out` file unless `--force` is given.
 
@@ -76,7 +93,9 @@ openlogi backlight --device "MX Keys" battery-saving on
 ```
 
 `--device NAME` is a case-insensitive name substring, not the automation API's
-opaque route ID. It must match exactly one online HID++ device. Without it,
+opaque route ID. A unique exact name wins over longer substring matches, so
+`MX Keys S` selects that keyboard beside `MX Keys S for Mac`. Otherwise the
+name must match exactly one online HID++ device. Without it,
 automatic selection requires exactly one online device with measured backlight
 support. Unknown capabilities require an explicit name and an agent read;
 known unsupported devices are refused. An incomplete inventory, missing route,
@@ -209,8 +228,7 @@ setting and request an agent config reload. Success returns `persistence: "saved
 The device must have a probed physical identity. Existing legacy configuration
 entries are respected; CLI route IDs are never used directly as config keys.
 Saving edits only the selected setting, preserving unrelated preferences and
-comments. A per-link override of that setting is refused with `link_override`
-rather than silently saving a default that the override would supersede.
+comments. Saving a device default removes the current connection's override of that setting so the saved value survives reconnecting. Overrides for other settings and connections remain unchanged.
 There is no profile-switch API yet.
 
 `os-layout` changes an agent setting rather than the device, so it requires
@@ -282,7 +300,7 @@ the outcome is unknown.
 Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `timeout`, `disconnected`, `inventory_not_ready`, `device_not_found`,
 `device_offline`, `ambiguous_device`, `unsupported_feature`, `invalid_value`,
-`readback_mismatch`, `device_error`, `identity_unavailable`, `link_override`,
+`readback_mismatch`, `device_error`, `identity_unavailable`,
 `config_error`, `config_conflict`, `config_busy`, `config_save_failed`,
 `config_reload_failed`, and `config_reload_unknown`. A protocol mismatch requires matching
 OpenLogi CLI and agent builds; it never triggers direct-hardware fallback.

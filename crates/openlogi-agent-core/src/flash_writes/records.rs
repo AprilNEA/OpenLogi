@@ -16,6 +16,7 @@ use std::path::Path;
 use openlogi_core::binding::{
     ButtonId, FlashSync, G700, MouseButtonNumber, ProfileRequest, SlotIntent,
 };
+use openlogi_core::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 
 /// What the agent last wrote one profile for.
@@ -56,9 +57,7 @@ impl FlashRecords {
             std::fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let staged = path.with_extension("json.tmp");
-        std::fs::write(&staged, bytes)?;
-        std::fs::rename(&staged, path)
+        write_atomic(path, &bytes, None)
     }
 
     /// What `page` of `owner`'s mouse was last applied as.

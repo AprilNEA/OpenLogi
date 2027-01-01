@@ -6,9 +6,8 @@ name: Nix CI
 # (for example a new native dependency that package.nix does not wrap) without
 # a full Nix rebuild on every crate Cargo.toml bump.
 #
-# The Flake lives in packaging/. The root flake.nix is a deprecated alias for
-# existing `github:AprilNEA/OpenLogi` inputs; nix fmt only uses the Flake of
-# the working directory, so formatting runs from packaging/.
+# The Flake lives in packaging/. nix fmt only uses the Flake of the working
+# directory, so formatting runs from packaging/.
 #
 # packaging/flake.lock pins nixpkgs exactly; update-flake-lock.yml advances it in
 # a tested PR instead of allowing an unreviewed upstream channel to drift under
@@ -20,7 +19,6 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "flake.nix"
       - "packaging/flake.nix"
       - "packaging/flake.lock"
       - "packaging/linux/package.nix"
@@ -49,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install upstream Nix
-        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Check Nix formatting
         working-directory: packaging
         run: >-
@@ -57,12 +55,9 @@ jobs:
           flake.nix
           linux/package.nix
           linux/nixos-module.nix
-          ../flake.nix
           ../devenv.nix
       - name: Evaluate all Flake outputs
         run: nix flake check ./packaging --all-systems --no-build --show-trace
-      - name: Evaluate the deprecated root alias
-        run: nix flake check --all-systems --no-build --no-write-lock-file --show-trace
 
   build:
     name: nix build (${{ matrix.system }})
@@ -90,9 +85,9 @@ jobs:
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.machine }}"
       - name: Install upstream Nix
-        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Restore and save Nix store paths
-        uses: DeterminateSystems/magic-nix-cache-action@908b263ff629f4cc17666315b7fd3ec127c6244d # v14
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
         with:
           use-gha-cache: enabled
           use-flakehub: disabled

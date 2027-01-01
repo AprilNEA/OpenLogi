@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nutype::nutype;
+use openlogi_device_registry::UsbId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -26,7 +27,7 @@ use super::button::ButtonId;
 use super::gaming::{GamingLayout, Slot};
 use super::key_combo::{KeyCombo, KeyboardUsage, ModifierHost};
 use super::value::Binding;
-use crate::config::Config;
+use crate::config::{Config, ConfigKey};
 
 /// The last mouse button a HID report carries: the report's button field is
 /// 16 bits wide, so buttons are [`MouseButtonNumber`]s `1..=16`.
@@ -138,13 +139,13 @@ impl std::fmt::Display for AgentButton {
     }
 }
 
-/// Whether OS input from `vendor_id:product_id` comes from a mouse whose
+/// Whether OS input from the device `usb` comes from a mouse whose
 /// onboard flash holds its bindings, so the hook leaves its buttons as the
 /// flash makes them and catches only the [`AGENT_BUTTONS`] the agent gave
 /// its slots. Which ids those are is the device registry's decision.
 #[must_use]
-pub fn is_flash_bindings_input(vendor_id: u16, product_id: u16) -> bool {
-    openlogi_device_registry::g700::is_g700_input(vendor_id, product_id)
+pub const fn is_flash_bindings_input(usb: UsbId) -> bool {
+    openlogi_device_registry::g700::is_g700_input(usb)
 }
 
 /// A firmware function a flash binding can run.
@@ -232,13 +233,18 @@ const FUNCTION_ACTIONS: [(Action, FlashFunction); 9] = [
     (Action::PreviousOnboardProfile, FlashFunction::ProfileDown),
 ];
 
-/// The actions of mouse buttons 1 to 5.
-const BUTTON_ACTIONS: [Action; 5] = [
+/// The actions of mouse buttons 1 to 9. A press of one past them is an
+/// [`Action::MouseButton`].
+const BUTTON_ACTIONS: [Action; 9] = [
     Action::LeftClick,
     Action::RightClick,
     Action::MiddleClick,
     Action::MouseBack,
     Action::MouseForward,
+    Action::MouseButton6,
+    Action::MouseButton7,
+    Action::MouseButton8,
+    Action::MouseButton9,
 ];
 
 impl FlashBinding {
@@ -480,7 +486,7 @@ const PRIMARY_SLOTS: [ButtonId; 2] = [ButtonId::LeftClick, ButtonId::RightClick]
 #[must_use]
 pub fn flash_intents(
     config: &Config,
-    key: &str,
+    key: &ConfigKey,
     layout: &GamingLayout,
     flash_host: FlashHost,
 ) -> Vec<SlotIntent> {

@@ -1,17 +1,15 @@
-//! Assets (device-image cache) settings page.
-
 use crate::ui::theme::FocusRingStyle as _;
 use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
 use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
 
-use crate::ui::components::control_select;
+use super::select_field;
 
 use super::{
     App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
     InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState, SettingField,
-    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled, div, px,
+    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled,
 };
 
 #[derive(Clone)]
@@ -69,9 +67,7 @@ pub(super) fn assets_page(
         .item(
             SettingItem::new(
                 tr!("assets.asset_source"),
-                SettingField::render(move |_, _, _| {
-                    asset_source_select_field(asset_source_select.clone())
-                }),
+                SettingField::render(move |_, _, _| select_field(&asset_source_select)),
             )
             .description(tr!("assets.asset_source_description")),
         )
@@ -120,10 +116,8 @@ pub(super) fn assets_page(
                     let pal = crate::ui::theme::palette(cx);
                     action_button("assets-clear", tr!("common.clear"), pal, move |cx| {
                         send_asset_command(cx, AssetCommand::ClearCache);
-                        // The wipe runs on the main loop's channel arm, not
-                        // synchronously here — without a recompute the row
-                        // keeps quoting the pre-Clear size until the window
-                        // reopens, which reads as the button doing nothing.
+                        // Without a recompute the row keeps quoting the pre-Clear size until the
+                        // window reopens, which reads as the button doing nothing.
                         refresh_cache_desc_after(&view, Duration::from_millis(750), cx);
                     })
                 }),
@@ -149,24 +143,8 @@ pub(super) fn assets_page(
         .group(group)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "built inside an `Fn` render closure, so a `&Entity` parameter would make \
-              the returned element borrow a captured variable; `Entity` is a cheap handle"
-)]
-fn asset_source_select_field(
-    asset_source_select: Entity<SelectState<Vec<AssetSourceOption>>>,
-) -> impl IntoElement {
-    div().flex_shrink_0().w(px(220.)).h_6().child(
-        control_select(&asset_source_select)
-            .w(px(220.))
-            .menu_width(px(220.)),
-    )
-}
-
-/// Re-walk the cache and swap the size blurb into the view after `delay`. The
-/// manual actions run on the main loop's channel arm, not synchronously in the
-/// click handler, so an immediate recompute would race the wipe/fetch.
+/// The manual actions run on the main loop's channel arm, not synchronously in
+/// the click handler, so an immediate recompute would race the wipe/fetch.
 fn refresh_cache_desc_after(view: &Entity<SettingsView>, delay: Duration, cx: &mut App) {
     // Weak: the window can close before the timer fires; a strong handle
     // would keep the dead view alive just to update it.
@@ -182,9 +160,6 @@ fn refresh_cache_desc_after(view: &Entity<SettingsView>, delay: Duration, cx: &m
     .detach();
 }
 
-/// Human-readable size of the on-disk asset cache, for the "Clear cache" row.
-/// Computed once when the Settings window opens (`asset_cache_desc`), not per
-/// render.
 pub(super) fn cache_size_description() -> SharedString {
     #[expect(
         clippy::cast_precision_loss,
@@ -195,7 +170,6 @@ pub(super) fn cache_size_description() -> SharedString {
     tr!("assets.downloaded_images_size", size => format!("{mb:.1} MB"))
 }
 
-/// A small bordered text button matching the permission rows' "Open" control.
 pub(super) fn action_button(
     id: impl Into<SharedString>,
     label: SharedString,
@@ -222,7 +196,6 @@ pub(super) fn action_button(
         .on_click(move |_, _, cx| on_click(cx))
 }
 
-/// Push a manual asset action to the main loop's [`AssetControl`] channel.
 pub(super) fn send_asset_command(cx: &App, cmd: AssetCommand) {
     if let Some(ctrl) = cx.try_global::<AssetControl>() {
         let _ = ctrl.0.send(cmd);

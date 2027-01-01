@@ -1,57 +1,38 @@
-//! Which stream modes a Media Foundation camera's native media types offer,
-//! and which native type a mode needs.
-//!
 //! A source reader lists one native media type per frame size, frame rate
 //! *and* pixel format: a camera that streams 720p at 30 and 60 fps in both
-//! NV12 and YUY2 lists four. This module turns that list into the
-//! platform-independent [`StreamModes`], and back: for a chosen mode, which
-//! native type to select. Plain data in and out, so the decisions are testable
-//! without a camera; reading the list and selecting the pick is
-//! `capture_windows.rs`.
+//! NV12 and YUY2 lists four. Plain data in and out, so the decisions are
+//! testable without a camera.
 //!
 //! The list it is handed is already limited to the pixel formats the reader
 //! converts to RGB32 (the others would fail to open), so a mode offered here
 //! is one the preview can stream.
 
-use crate::{StreamMode, StreamModes};
+use crate::{StreamMode, StreamModes, VideoSize};
 
-/// One native media type, reduced to what a mode names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NativeFormat {
-    /// The type's index for the reader's `GetNativeMediaType`, which is how
-    /// the one chosen is found again to select it.
+    /// For the reader's `GetNativeMediaType`, which is how the chosen type is found
+    /// again to select it.
     pub index: u32,
-    /// Frame width in pixels.
-    pub width: u32,
-    /// Frame height in pixels.
-    pub height: u32,
-    /// Whole frames per second ([`crate::stream_mode::whole_fps`]); `0` when
-    /// the type names no rate, which makes it no mode.
+    /// Frame dimensions in pixels.
+    pub size: VideoSize,
+    /// `0` when the type names no rate, which makes it no mode.
     pub fps: u32,
 }
 
 impl NativeFormat {
-    /// The mode this type is.
     const fn mode(self) -> StreamMode {
         StreamMode {
-            width: self.width,
-            height: self.height,
+            size: self.size,
             fps: self.fps,
         }
     }
 }
 
-/// Every mode `formats` offer. Types of one size and rate in different pixel
-/// formats are one mode; empty sizes and rates are dropped by
-/// [`StreamModes::new`].
 pub(crate) fn offered(formats: &[NativeFormat]) -> StreamModes {
     StreamModes::new(formats.iter().map(|format| format.mode()))
 }
 
-/// The native type to select to stream at `requested`: one offering that mode
-/// when the camera has it, else one offering the camera's default
-/// ([`StreamModes::resolve`]). `None` when the camera offers no mode at all.
-///
 /// When several types offer the mode, the first the driver lists wins, so the
 /// pick is the same on every open.
 pub(crate) fn choose(
@@ -67,18 +48,20 @@ mod tests {
     use super::*;
 
     const fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
-    /// The types a reader lists, in order, as `(width, height, fps)`.
+    /// Each type as `(width, height, fps)`.
     fn listed(types: &[(u32, u32, u32)]) -> Vec<NativeFormat> {
         types
             .iter()
             .zip(0..)
             .map(|(&(width, height, fps), index)| NativeFormat {
                 index,
-                width,
-                height,
+                size: VideoSize::new(width, height),
                 fps,
             })
             .collect()
@@ -128,7 +111,6 @@ mod tests {
         let default = offered(&formats).default_mode().unwrap();
 
         assert_eq!(default, mode(1280, 720, 10));
-        // 1080p at 30 is not on offer at this link speed.
         let chosen = choose(&formats, Some(mode(1920, 1080, 30))).unwrap();
         assert_eq!(chosen.mode(), default);
         assert_eq!(choose(&formats, None).unwrap().mode(), default);
