@@ -273,11 +273,14 @@ async fn a_drag_hold_starts_by_the_dpi_the_mouse_took() {
 
     // 0.3 mm is about 10 counts at 800 DPI and about 19 at 1600.
     for (epoch, dpi, counts, starts) in [(1, 800, 10, 1), (2, 1600, 15, 0), (3, 1600, 20, 1)] {
-        access
-            .sensor_dpis
-            .write(&mouse, DpiTarget::Value(Dpi::new(dpi)))
-            .await
-            .unwrap();
+        crate::test_support::in_time(
+            "the DPI write",
+            access
+                .sensor_dpis
+                .write(&mouse, DpiTarget::Value(Dpi::new(dpi))),
+        )
+        .await
+        .unwrap();
         let session = HidppSessionId::with_epoch(&key, epoch);
         let before = started.0.load(std::sync::atomic::Ordering::SeqCst);
         dispatcher.dispatch(&session, &plan, CapturedInput::ButtonDown(ButtonId::Back));

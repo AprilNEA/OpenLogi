@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use openlogi_core::device::UnitId;
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
@@ -15,6 +16,14 @@ pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
         transport_turns: crate::hardware::TransportTurns::default(),
         sensor_dpis: crate::hardware::SensorDpis::default(),
     }
+}
+
+/// Panics when `wait` stalls. The limit is longer than one HID++ request may
+/// take, so a request the mouse never answers fails with its own error first.
+pub(crate) async fn in_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish in time"))
 }
 
 /// Answers `0x0003` at a feature index no scripted device here uses.
@@ -53,11 +62,14 @@ pub(crate) async fn publish_dpi_mouse(
     accept: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Arc<Mutex<UnitId>> {
     let unit = Arc::new(Mutex::new(UNIT));
-    openlogi_device::test_support::publish_scripted_channel(
-        registry,
-        "dpi-mouse",
-        route,
-        reporting_unit(Arc::clone(&unit), dpi_mouse(accept)),
+    in_time(
+        "publishing the mouse",
+        openlogi_device::test_support::publish_scripted_channel(
+            registry,
+            "dpi-mouse",
+            route,
+            reporting_unit(Arc::clone(&unit), dpi_mouse(accept)),
+        ),
     )
     .await;
     unit
