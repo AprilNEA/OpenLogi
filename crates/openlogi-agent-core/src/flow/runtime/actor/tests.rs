@@ -173,9 +173,17 @@ async fn devices_on_their_way_here_recall_the_outgoing_transfer() {
 }
 
 /// The mouse is at the peer, and the write window closed before the keyboard's
-/// turn.
+/// turn. The transfer can have gone to a peer that was lost since.
 #[tokio::test]
-async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on() {
+async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on_to_its_peer_only() {
+    const LOST: PublicKey = PublicKey::new([8; 32]);
+    assert_eq!(due_after_a_missed_turn(PEER), 1);
+    assert_eq!(due_after_a_missed_turn(LOST), 0);
+}
+
+/// How many devices the plan for `PEER` sends on after a transfer to `sent_to` did
+/// not get to the keyboard.
+fn due_after_a_missed_turn(sent_to: PublicKey) -> usize {
     let mut actor = actor_in(
         &FakeSession::default(),
         vec![configured(KEYBOARD, Some(1)), configured(MOUSE, Some(1))],
@@ -192,7 +200,9 @@ async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on() {
     actor.follow_up = FollowUp::receiving(PEER, &crossing, actor.presence.devices());
     actor.handle(peer_state(1, &[]));
     actor.handle(peer_state(2, &[0x0a]));
-    actor.outgoing = Some(outgoing(oneshot::channel().0));
+    let mut transfer = outgoing(oneshot::channel().0);
+    transfer.peer = sent_to;
+    actor.outgoing = Some(transfer);
     actor.handle(Event::Sent {
         transfer_id: TransferId::new(9).unwrap(),
         sent: Sent {
@@ -203,7 +213,7 @@ async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on() {
 
     let follow_up = actor.follow_up.as_mut().expect("the plan goes on");
     assert!(follow_up.observe(&actor.presence, Instant::now()));
-    assert_eq!(follow_up.take_due(&actor.presence, &peer()).len(), 1);
+    follow_up.take_due(&actor.presence, &peer()).len()
 }
 
 /// The result of a transfer can arrive while its sender still writes, and the
