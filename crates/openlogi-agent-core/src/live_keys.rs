@@ -97,9 +97,7 @@ impl LiveValue {
             .and_then(|battery| battery.percentage)
             .map_or_else(Self::unavailable, Self::percent);
         Self {
-            glyph: Some(LiveGlyph::Battery(
-                battery.map(BatteryGauge::of).unwrap_or_default(),
-            )),
+            glyph: Some(LiveGlyph::Battery(battery.map_or_default(BatteryGauge::of))),
             ..value
         }
     }
