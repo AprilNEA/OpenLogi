@@ -14,12 +14,13 @@
 //! - A cancel disarms the transfer only while no device has arrived. After an
 //!   arrival the moved devices are usable here, so the transfer completes and
 //!   reports what arrived.
-//! - The cursor is placed when the first pointing device arrives, not when
-//!   the whole transfer completes.
+//! - The cursor is placed when the transfer is accepted, so it waits at the edge
+//!   for the pointing device. Placed on arrival, it would jump under a user whose
+//!   mouse already works: a Bluetooth mouse moves the cursor about 2 s before the
+//!   inventory lists it (#2358).
 //! - A device can take longer than the window. The result goes out when the
 //!   window closes, so neither computer waits, and the ledger watches for the
-//!   late devices until [`LATE_ARRIVAL`]: a late pointing device still places
-//!   the cursor.
+//!   late devices until [`LATE_ARRIVAL`].
 //! - Once no pointing device is on its way, a crossing that starts here closes
 //!   the transfer instead of waiting for its other devices.
 //!
@@ -44,8 +45,7 @@ use super::devices::{LocalDevices, names_pointing_device};
 use super::edge::{EdgeCrossing, EntrySpot};
 
 pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
-/// Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358, #2546). Much
-/// later, the cursor would jump under a user who moved on.
+/// Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358, #2546).
 pub(crate) const LATE_ARRIVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_ARM_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(2);
@@ -91,50 +91,39 @@ enum Watched {
 struct PendingIncoming {
     peer: PublicKey,
     transfer_id: TransferId,
-    entry: EntrySpot,
     devices: Vec<PendingDevice>,
     accepted_at: Instant,
     deadline: Instant,
-    entry_placed: bool,
 }
 
 #[derive(Debug)]
 struct PendingDevice {
     key: PhysicalDeviceKey,
+    /// What either computer takes it for. A receiver can fail to read the kind of a
+    /// device that is away, and then lists it as something else.
+    pointing: bool,
     identity: proto::DeviceIdentity,
     arrived: Option<(Duration, u64)>,
 }
 
 impl PendingIncoming {
-    fn observe(
-        &mut self,
-        devices: &LocalDevices,
-        now: Instant,
-        state_revision: u64,
-    ) -> Option<EntrySpot> {
-        let mut entry = None;
+    fn observe(&mut self, devices: &LocalDevices, now: Instant, state_revision: u64) {
         for expected in &mut self.devices {
-            if expected.arrived.is_some() {
-                continue;
-            }
-            let Some(arrived) = devices
-                .iter()
-                .find(|device| device.key() == &expected.key && device.is_here())
-            else {
-                continue;
-            };
-            expected.arrived = Some((
-                now.saturating_duration_since(self.accepted_at),
-                state_revision,
-            ));
-            // The kind of a device armed before the inventory listed it is
-            // known only now.
-            if arrived.is_pointing() && !self.entry_placed {
-                self.entry_placed = true;
-                entry = Some(self.entry);
+            if expected.arrived.is_none()
+                && devices
+                    .iter()
+                    .any(|device| device.key() == &expected.key && device.is_here())
+            {
+                expected.arrived = Some((
+                    now.saturating_duration_since(self.accepted_at),
+                    state_revision,
+                ));
             }
         }
-        entry
+    }
+
+    fn pointing(&self) -> impl Iterator<Item = &PendingDevice> {
+        self.devices.iter().filter(|device| device.pointing)
     }
 
     fn given_up_at(&self) -> Instant {
@@ -166,7 +155,11 @@ struct CompletedIncoming {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ArmDecision {
-    Armed(proto::HandoffAccept),
+    Armed {
+        accept: proto::HandoffAccept,
+        /// Where the cursor waits for the pointing device, when one comes.
+        entry: Option<EntrySpot>,
+    },
     /// A retransmission of the armed transfer; its window is the time left.
     Duplicate(proto::HandoffAccept),
     /// A retransmission of a finished transfer. The accept carries a zero window,
@@ -182,12 +175,6 @@ pub(crate) enum ArmDecision {
 pub(crate) struct CompletedTransfer {
     pub(crate) peer: PublicKey,
     pub(crate) result: proto::HandoffResult,
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Observation {
-    pub(crate) entry: Option<EntrySpot>,
-    pub(crate) completed: Option<CompletedTransfer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,21 +252,25 @@ impl IncomingLedger {
             }
             matched.push(PendingDevice {
                 key: key.clone(),
+                pointing: names_pointing_device(requested) || names_pointing_device(identity),
                 identity: identity.clone(),
                 arrived: None,
             });
         }
 
-        self.watched = Watched::Armed(PendingIncoming {
+        let transfer = PendingIncoming {
             peer,
             transfer_id,
-            entry,
             devices: matched,
             accepted_at: now,
             deadline: now + ARM_TIMEOUT,
-            entry_placed: false,
-        });
-        ArmDecision::Armed(accept(transfer_id, ARM_TIMEOUT))
+        };
+        let entry = transfer.pointing().next().map(|_| entry);
+        self.watched = Watched::Armed(transfer);
+        ArmDecision::Armed {
+            accept: accept(transfer_id, ARM_TIMEOUT),
+            entry,
+        }
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
@@ -293,11 +284,8 @@ impl IncomingLedger {
         let Watched::Armed(pending) = &self.watched else {
             return false;
         };
-        !pending.entry_placed
-            && pending
-                .devices
-                .iter()
-                .any(|device| names_pointing_device(&device.identity))
+        let mut pointing = pending.pointing().peekable();
+        pointing.peek().is_some() && pointing.all(|device| device.arrived.is_none())
     }
 
     /// A device counts only until it is given up, also when [`Self::expire`] was
@@ -307,25 +295,21 @@ impl IncomingLedger {
         devices: &LocalDevices,
         now: Instant,
         state_revision: u64,
-    ) -> Observation {
+    ) -> Option<CompletedTransfer> {
         let transfer = match &mut self.watched {
             Watched::Armed(transfer) | Watched::Late(transfer) if now < transfer.given_up_at() => {
                 transfer
             }
-            _ => return Observation::default(),
+            _ => return None,
         };
-        let entry = transfer.observe(devices, now, state_revision);
+        transfer.observe(devices, now, state_revision);
         if !transfer.all_arrived() {
-            return Observation {
-                entry,
-                completed: None,
-            };
+            return None;
         }
-        let completed = match std::mem::take(&mut self.watched) {
+        match std::mem::take(&mut self.watched) {
             Watched::Armed(done) => Some(self.record(&done, proto::HandoffOutcome::Arrived)),
             Watched::Nothing | Watched::Late(_) => None,
-        };
-        Observation { entry, completed }
+        }
     }
 
     pub(crate) fn expire(&mut self, now: Instant) -> Option<CompletedTransfer> {
@@ -341,7 +325,7 @@ impl IncomingLedger {
         Some(done)
     }
 
-    /// The cursor leaves, so a late device no longer places it.
+    /// The cursor leaves, so nothing here waits for a late device any more.
     pub(crate) fn leave(&mut self) -> Option<CompletedTransfer> {
         let Watched::Armed(transfer) = std::mem::take(&mut self.watched) else {
             return None;

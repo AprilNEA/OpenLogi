@@ -146,9 +146,9 @@ impl EdgeDetector {
         }
     }
 
-    /// The cursor is off every armed edge, in a session that cannot tell where.
-    /// It ends the latch as a sample beyond the rearm distance does; the
-    /// cooldown still applies.
+    /// The cursor is off every armed edge, in a session that cannot tell where, or
+    /// because it was placed there. It ends the latch as a sample beyond the rearm
+    /// distance does; the cooldown still applies.
     pub fn leave_edges(&mut self) {
         self.phase = Phase::Away { previous: None };
     }
