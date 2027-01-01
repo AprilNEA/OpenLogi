@@ -798,6 +798,25 @@ async fn a_disable_stops_a_wake_and_a_repaint_that_wait_for_the_route() {
 }
 
 #[tokio::test]
+async fn a_key_press_after_a_failed_wake_wakes_without_another_idle_event() {
+    let keyboard = woken_keyboard("rgb-wake-failed").await;
+    let free = hold_route(&keyboard.route).await;
+    keyboard.link.send_idle_and_activity();
+    // The route stays busy until the budget of the wake is over.
+    tokio::time::sleep(WAKE_BUDGET + Duration::from_millis(200)).await;
+    free.send(()).unwrap();
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(keyboard.link.full_power_writes(), 1, "the wake failed");
+
+    keyboard.link.send_activity();
+    assert!(
+        until(|| keyboard.link.repaints_of(COLOR) > 1).await,
+        "the next key press wakes and paints the keyboard"
+    );
+    assert_eq!(keyboard.link.full_power_writes(), 2);
+}
+
+#[tokio::test]
 async fn a_disabled_keyboard_parks_the_listener_until_it_is_enabled() {
     let keyboard = keyboard("rgb-wake-disabled").await;
     crate::hardware::set_rgb_repaint(&keyboard.route, Some(lighting(COLOR)), false);

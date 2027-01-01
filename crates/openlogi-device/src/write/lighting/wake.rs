@@ -117,7 +117,8 @@ impl RgbWakeListener {
 
     /// Wait for the next [`RgbWake`]. The first user activity after the open or
     /// the no-activity timeout is a wake. Later activity gives no wake until the
-    /// device times out again, so a burst of key presses wakes it once. Full
+    /// device times out again, so a burst of key presses wakes it once; after a
+    /// wake that did not go through, call [`Self::wake_failed`]. Full
     /// power that this channel did not set counts only between a wake and the
     /// next timeout, a limited number of times. A listener from [`Self::open`]
     /// keeps its subscription, and so the channel, for as long as it lives:
@@ -143,6 +144,13 @@ impl RgbWakeListener {
                 return wake;
             }
         }
+    }
+
+    /// Take back the last [`RgbWake::Activity`], because full power did not
+    /// reach the device: the next user activity is a wake again, with no
+    /// no-activity timeout in between.
+    pub fn wake_failed(&mut self) {
+        self.state = WakeState::Idle;
     }
 }
 

@@ -185,6 +185,16 @@ async fn the_first_activity_after_the_open_wakes_once() {
     assert_eq!(wake_writes(listener(vec![ACTIVE, ACTIVE])).await, 1);
 }
 
+#[tokio::test]
+async fn activity_after_a_failed_wake_is_a_wake_again() {
+    let mut listener = listener(vec![IDLE, ACTIVE, ACTIVE, ACTIVE]);
+    assert_eq!(listener.next_wake().await, Some(RgbWake::Activity));
+    listener.wake_failed();
+    assert_eq!(listener.next_wake().await, Some(RgbWake::Activity));
+    // That wake went through, so the last activity gives none.
+    assert_eq!(listener.next_wake().await, None);
+}
+
 /// Every [`RgbWake`] that `events` give, in order.
 async fn wakes(events: Vec<RgbEffectsEvent>) -> Vec<RgbWake> {
     let mut listener = listener(events);

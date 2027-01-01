@@ -811,6 +811,10 @@ able to take it until a power cycle.
   says that it repeats the event for a new claim. Subscribing before the
   claim would cover only the first case. The cost is one extra wake when the
   keyboard was not idle.
+- **A failed wake leaves the keyboard idle.** When full power does not go out,
+  for example because another lighting write holds the route past the budget of
+  the wake, the listener goes back to idle. The next user-activity event tries
+  again, with no idle event in between.
 - **Full power set elsewhere after a wake repeats the paint.** On Windows,
   Logitech's LampArray service (`logi_lamparray_service`) writes the power
   mode when the keyboard wakes, and again about 4 s later. The agent sees each

@@ -121,7 +121,12 @@ async fn listen(
                     let powered = match wake {
                         RgbWake::Activity => {
                             info!(%route, "user activity after idle: waking the lighting");
-                            wake_up(&route, &channel, &access, unit, &painted).await
+                            let powered = wake_up(&route, &channel, &access, unit, &painted).await;
+                            if !powered {
+                                // The lights are still dark, so the next key press tries again.
+                                listener.wake_failed();
+                            }
+                            powered
                         }
                         RgbWake::PowerReset => {
                             info!(%route, "full power set again after the wake: painting again");
