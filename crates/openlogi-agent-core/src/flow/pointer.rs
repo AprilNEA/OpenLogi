@@ -44,9 +44,9 @@ const ENTRY_INSET: f64 = 2.0;
 /// [`ARRIVAL_REACH`] in this time.
 const ARRIVAL_BURST: Duration = Duration::from_millis(50);
 const ARRIVAL_REACH: f64 = 300.0;
-/// A desktop with whole pixels places the cursor up to this far from the entry
-/// point.
-const PLACEMENT_ERROR: f64 = 1.5;
+/// A desktop with whole pixels rounds both coordinates of the entry point. Less than
+/// one pixel, because from some entry points the edge is only one pixel away.
+const PLACEMENT_ERROR: f64 = 0.75;
 /// No session announces that a modifier came up to a process without focus.
 const MODIFIER_POLL: Duration = Duration::from_millis(10);
 

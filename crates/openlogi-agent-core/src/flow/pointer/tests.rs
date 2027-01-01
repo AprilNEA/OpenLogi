@@ -185,7 +185,7 @@ fn desktop_between_two_peers() -> (FakeSession, PointerLoop) {
     state.configure(right_edge(false));
     state.place(&entry(proto::Side::Left, 0.5));
     // Windows and X11 round to whole pixels.
-    fake.at(3.0, 540.0, false);
+    fake.at(2.0, 540.5, false);
     (fake, state)
 }
 
@@ -256,6 +256,31 @@ fn a_cursor_that_stops_at_an_edge_while_it_is_held_back_still_crosses() {
     assert_eq!(state.next_sample(), Some(ms(2_300)), "the dwell ends");
     let crossing = state.sample(ms(2_300)).expect("it goes back");
     assert_eq!(crossing.side, FlowEdge::Left);
+}
+
+/// The last pixel of a display touches its right or bottom edge, and the cursor
+/// waits only one pixel before it.
+#[test]
+fn the_shortest_move_back_to_the_entry_edge_crosses() {
+    for (side, edge, last_pixel) in [
+        (proto::Side::Right, FlowEdge::Right, (1_919.0, 540.0)),
+        (proto::Side::Bottom, FlowEdge::Bottom, (960.0, 1_079.0)),
+    ] {
+        let fake = FakeSession::with_displays(&[(0.0, 0.0, 1_920.0, 1_080.0)]);
+        let mut state = pointer_loop(&fake);
+        state.configure(PointerSettings {
+            sides: ArmedSides::ALL,
+            require_modifier: false,
+        });
+        state.place(&entry(side, 0.5));
+        let (x, y) = last_pixel;
+        fake.at(x, y, false);
+        for at in [1_000, 1_050] {
+            assert!(state.sample(ms(at)).is_none());
+        }
+        let crossing = state.sample(ms(1_300)).expect("it goes back");
+        assert_eq!(crossing.side, edge);
+    }
 }
 
 /// A Bluetooth mouse takes seconds to connect, and a display can go meanwhile.
