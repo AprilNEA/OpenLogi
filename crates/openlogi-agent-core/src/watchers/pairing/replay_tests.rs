@@ -1,18 +1,12 @@
-//! Replay-backed proof that the watcher uses its injected hardware context.
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{HidCassette, RequestMatch};
+use openlogi_hid::replay::test_support::{cassette, exact, exact_echo, node_info, replay_channel};
 use openlogi_hid::replay::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
-    ReplayChannel, ReplayNode, ReplayTopology,
+    NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode, ReplayTopology,
 };
-use openlogi_hid::{
-    NodeId, NodeInfo, PairingError, PairingEvent, ReceiverSelector, device_io_channel,
-};
+use openlogi_hid::{NodeId, PairingError, PairingEvent, ReceiverSelector, device_io_channel};
 
 use super::{PairingControl, PairingSessionId, spawn_with_hardware};
 use crate::hardware::HardwareContext;
@@ -112,56 +106,36 @@ async fn injected_pairing_waits_for_receiver_cleanup_before_terminal_failure() {
 fn bolt_topology(node_id: NodeId) -> ReplayTopology {
     ReplayTopology {
         nodes: vec![ReplayNode {
-            info: NodeInfo {
-                id: node_id,
-                vendor_id: 0x046d,
-                product_id: BOLT_PRODUCT_ID,
-                usage_page: 0xff00,
-                usage_id: 0x0002,
-                name: "Agent Replay Bolt Receiver".to_string(),
-                manufacturer: Some("Logitech".to_string()),
-                serial_number: None,
-            },
+            info: node_info(node_id, BOLT_PRODUCT_ID, "Agent Replay Bolt Receiver"),
             presence: NodePresence::Present,
             open_outcome: OpenOutcome::Hidpp,
             channel: Some(CHANNEL.to_string()),
             raw_writer: RawWriterAvailability::Unavailable,
             receiver_slots: Vec::new(),
         }],
-        channels: vec![ReplayChannel {
-            id: CHANNEL.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(CHANNEL)],
     }
 }
 
 fn bolt_pairing_cancel_cassette() -> HidCassette {
     let mut flags_read = receiver_notification_flags_read();
     flags_read[4..7].copy_from_slice(&FLAGS_BEFORE_PAIRING);
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: "agent Bolt pairing cancellation".to_string(),
-        channel: CHANNEL.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges: std::iter::once(CassetteExchange {
-            request_match: RequestMatch::Exact,
-            request: receiver_notification_flags_read(),
-            response: Some(flags_read),
-            required: true,
-        })
-        .chain(
-            [
-                receiver_notification_flags_write([0, 0x09, 0]),
-                bolt_discovery_write([30, 0x01, 0]),
-                bolt_discovery_write([30, 0x02, 0]),
-                receiver_notification_flags_write(FLAGS_BEFORE_PAIRING),
-            ]
-            .into_iter()
-            .map(exact_echo),
-        )
-        .collect(),
-    }
+    cassette(
+        "agent Bolt pairing cancellation",
+        CHANNEL,
+        std::iter::once(exact(receiver_notification_flags_read(), Some(flags_read)))
+            .chain(
+                [
+                    receiver_notification_flags_write([0, 0x09, 0]),
+                    bolt_discovery_write([30, 0x01, 0]),
+                    bolt_discovery_write([30, 0x02, 0]),
+                    receiver_notification_flags_write(FLAGS_BEFORE_PAIRING),
+                ]
+                .into_iter()
+                .map(exact_echo),
+            )
+            .collect(),
+    )
 }
 
 /// Inventory keeps WIRELESS on; pairing adds SOFTWARE_PRESENT and must hand
@@ -184,13 +158,4 @@ fn register_write(address: u8, payload: [u8; 3]) -> Vec<u8> {
     vec![
         0x10, 0xff, 0x80, address, payload[0], payload[1], payload[2],
     ]
-}
-
-fn exact_echo(report: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Exact,
-        request: report.clone(),
-        response: Some(report),
-        required: true,
-    }
 }

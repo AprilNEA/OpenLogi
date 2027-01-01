@@ -1,0 +1,20 @@
+id: device-inventory-test-builders-owner
+language: Rust
+severity: error
+message: Use channel::scripted::ScriptedBackend, EventFeatureIndices::default, and events::tests::event_header for inventory test setup.
+files:
+  - crates/openlogi-device/src/inventory/events.rs
+  - crates/openlogi-device/src/inventory/tests/cache.rs
+rule:
+  any:
+    - pattern: impl crate::backend::HidBackend for $BACKEND { $$$BODY }
+    - pattern: 'EventFeatureIndices { $$$BEFORE, $FIELD: None, $$$AFTER }'
+    - all:
+        - pattern: v20::MessageHeader { $$$FIELDS }
+        - not:
+            inside:
+              kind: function_item
+              has:
+                field: name
+                regex: '^event_header$'
+              stopBy: end

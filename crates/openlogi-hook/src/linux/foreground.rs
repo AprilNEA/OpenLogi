@@ -1,12 +1,12 @@
 //! Which application is frontmost on Linux, and the observer that reports
 //! when it changes.
 //!
-//! No Linux display server answers this the same way, so one
-//! [`FrontmostSource`] is selected per process: the wlroots foreign-toplevel
-//! protocol or the GNOME Shell extension on Wayland, X11 everywhere else, and a
-//! source that always answers `None` when nothing is reachable. That one
-//! source moves between the idle snapshot read and the observer worker; its
-//! transport is never duplicated.
+//! No Linux display server answers this the same way, so one [`FrontmostSource`]
+//! is selected per process: the wlroots foreign-toplevel protocol, the GNOME
+//! Shell extension or the KWin script on Wayland, X11 everywhere else, and a
+//! source that always answers `None` when nothing is reachable. That one source
+//! moves between the idle snapshot read and the observer worker; its transport
+//! is never duplicated.
 
 use std::collections::HashMap;
 use std::io;
@@ -18,6 +18,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error};
 
+use super::{PollResult, poll_source_or_stop};
 use crate::ForegroundApp;
 
 mod gnome_shell;
@@ -27,28 +28,21 @@ mod stop;
 mod wlr_foreign_toplevel;
 pub(super) mod x11;
 
-use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Published, Start};
-use stop::{PollResult, StopControl, StopToken, poll_source_or_stop, stop_pair};
+use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Start};
+use stop::{StopControl, StopToken, stop_pair};
 pub(super) use x11::X11Source;
 
-/// A backend that reports which application is currently frontmost.
-///
-/// Implementations are display-server / desktop specific. The string returned
-/// by `frontmost_app_id` is compared against per-app profile keys by exact
-/// match (`openlogi_core::Config::effective_bindings`), so its exact form
-/// matters and is backend-specific. The X11 and gnome-shell backends both
-/// return the `WM_CLASS` class component (e.g. "Firefox"); the wlr backend
-/// returns the xdg-shell `app_id` (e.g. "org.mozilla.firefox"). These two
-/// namespaces do not map onto each other by any simple string rule, so a
-/// per-app profile created under wlroots will not match under GNOME/X11 and
-/// vice versa. This is a known limitation: reconciling it needs a canonical-id
-/// scheme or per-profile aliases rather than naive normalization, and is
-/// deliberately out of scope for the backends themselves. One selected source
-/// moves between the idle snapshot path and the observer worker; its transport
-/// is never duplicated or independently selected.
+/// The string returned by `frontmost_app_id` is compared against per-app
+/// profile keys by exact match (`openlogi_core::Config::effective_bindings`),
+/// so its exact form matters and is backend-specific. The X11 and gnome-shell
+/// backends both return the `WM_CLASS` class component (e.g. "Firefox"); the
+/// wlr backend returns the xdg-shell `app_id` (e.g. "org.mozilla.firefox").
+/// These two namespaces do not map onto each other by any simple string rule,
+/// so a per-app profile created under wlroots will not match under GNOME/X11
+/// and vice versa. This is a known limitation: reconciling it needs a
+/// canonical-id scheme or per-profile aliases rather than naive normalization,
+/// and is deliberately out of scope for the backends themselves.
 trait FrontmostSource: Send {
-    /// Opaque identifier of the frontmost application, or `None` when there is
-    /// no frontmost window or it cannot be read.
     fn frontmost_app_id(&mut self) -> Option<String>;
 
     /// Subscribe natively, publish the subscribe-before-snapshot result and
@@ -57,7 +51,7 @@ trait FrontmostSource: Send {
     fn observe(self: Box<Self>, stop: StopToken, publish: PublishAppId)
     -> Box<dyn FrontmostSource>;
 
-    /// Short backend identifier, for diagnostics / logging only.
+    /// For diagnostics / logging only.
     fn name(&self) -> &'static str;
 }
 
@@ -73,9 +67,8 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Fallback used when no backend is available (e.g. a pure Wayland session
-/// before any Wayland backend lands). Always reports `None`, so per-app
-/// profile switching simply no-ops rather than erroring.
+/// Always reports `None`, so per-app profile switching simply no-ops rather
+/// than erroring.
 struct NullSource;
 
 impl FrontmostSource for NullSource {
@@ -98,8 +91,6 @@ impl FrontmostSource for NullSource {
     }
 }
 
-/// Coarse classification of the graphical session, used to order the frontmost
-/// backend candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionKind {
     X11,
@@ -107,9 +98,7 @@ pub(super) enum SessionKind {
     Unknown,
 }
 
-/// Classify the session from the environment. `XDG_SESSION_TYPE` is
-/// authoritative when set to `x11` or `wayland`; otherwise fall back to the
-/// presence of `WAYLAND_DISPLAY` / `DISPLAY`.
+/// `XDG_SESSION_TYPE` is authoritative when set to `x11` or `wayland`.
 pub(super) fn detect_session_kind() -> SessionKind {
     if let Ok(kind) = std::env::var("XDG_SESSION_TYPE") {
         match kind.as_str() {
@@ -127,20 +116,13 @@ pub(super) fn detect_session_kind() -> SessionKind {
     }
 }
 
-/// A backend constructor: returns the backend if it can initialize on this
-/// system, or `None` to fall through to the next candidate.
 type Candidate = fn() -> Option<Box<dyn FrontmostSource>>;
 
 fn x11_candidate() -> Option<Box<dyn FrontmostSource>> {
     X11Source::connect().map(|s| Box::new(s) as Box<dyn FrontmostSource>)
 }
 
-/// Wayland-native frontmost backends, in priority order: the wlroots
-/// foreign-toplevel protocol (sway, Hyprland, river, …), the GNOME Shell
-/// D-Bus extension (Mutter), and the KWin script (Plasma). AT-SPI remains a
-/// future fallback. Compositors that support none of these fall through to the
-/// X11/XWayland path (which resolves XWayland windows, `None` for native
-/// Wayland apps).
+/// AT-SPI remains a future fallback.
 fn wayland_candidates() -> Vec<Candidate> {
     // Order is "most specific first". The two shell-assisted backends only
     // start where their companion is installed, and wlroots' protocol only
@@ -157,8 +139,6 @@ fn wayland_candidates() -> Vec<Candidate> {
     ]
 }
 
-/// Pick the frontmost backend for this session, trying each candidate in order
-/// and keeping the first that initializes. Called once, lazily, per process.
 fn detect_frontmost_source() -> Box<dyn FrontmostSource> {
     let session = detect_session_kind();
     debug!("frontmost: session kind = {session:?}");
@@ -193,41 +173,31 @@ fn detect_frontmost_source() -> Box<dyn FrontmostSource> {
     Box::new(NullSource)
 }
 
-struct DeliveryState {
-    active: bool,
-    version: Option<u64>,
-}
-
 struct Subscriber {
-    callback: Box<dyn Fn(Option<ForegroundApp>) + Send + Sync>,
-    delivery: Mutex<DeliveryState>,
+    callback: Box<dyn Fn() + Send + Sync>,
+    active: Mutex<bool>,
 }
 
 impl Subscriber {
-    fn new(callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static) -> Self {
+    fn new(callback: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             callback: Box::new(callback),
-            delivery: Mutex::new(DeliveryState {
-                active: true,
-                version: None,
-            }),
+            active: Mutex::new(true),
         }
     }
 
-    fn deliver(&self, version: u64, app: Option<ForegroundApp>) {
-        let mut delivery = lock_unpoisoned(&self.delivery);
-        if !delivery.active || delivery.version.is_some_and(|seen| seen >= version) {
+    fn deliver(&self) {
+        let active = lock_unpoisoned(&self.active);
+        if !*active {
             return;
         }
-        delivery.version = Some(version);
-        if catch_unwind(AssertUnwindSafe(|| (self.callback)(app))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| (self.callback)())).is_err() {
             error!("foreground-application callback panicked");
         }
     }
 
     fn deactivate(&self) {
-        let mut delivery = lock_unpoisoned(&self.delivery);
-        delivery.active = false;
+        *lock_unpoisoned(&self.active) = false;
     }
 }
 
@@ -258,12 +228,11 @@ impl Publication {
         lock_unpoisoned(&self.state).feed.finish();
     }
 
-    /// Add `subscriber` and return the change it must replay: the active
-    /// session's latest, if any.
-    fn subscribe(&self, id: u64, subscriber: &Arc<Subscriber>) -> Option<Published> {
+    /// Whether the subscriber must replay an initial invalidation.
+    fn subscribe(&self, id: u64, subscriber: &Arc<Subscriber>) -> bool {
         let mut state = lock_unpoisoned(&self.state);
         state.subscribers.insert(id, Arc::clone(subscriber));
-        state.feed.latest().cloned()
+        state.feed.latest().is_some()
     }
 
     fn unsubscribe(&self, id: u64) {
@@ -280,22 +249,19 @@ impl Publication {
     }
 
     fn publish(&self, app_id: Option<String>) {
-        let (published, subscribers) = {
+        let subscribers = {
             let mut state = lock_unpoisoned(&self.state);
-            let Some(published) = state
+            if state
                 .feed
-                .publish(app_id.map(ForegroundApp::unnamed))
-                .cloned()
-            else {
+                .publish(app_id.map(|id| ForegroundApp::unnamed(id.into())))
+                .is_none()
+            {
                 return;
-            };
-            (
-                published,
-                state.subscribers.values().cloned().collect::<Vec<_>>(),
-            )
+            }
+            state.subscribers.values().cloned().collect::<Vec<_>>()
         };
         for subscriber in subscribers {
-            subscriber.deliver(published.version, published.app.clone());
+            subscriber.deliver();
         }
     }
 
@@ -306,7 +272,6 @@ impl Publication {
 
 type ObserverWorkerStart = (Box<dyn FrontmostSource>, StopToken, PublishAppId);
 
-/// A worker thread, spawned and blocked until it is handed its source.
 struct PendingWorker {
     start: mpsc::SyncSender<ObserverWorkerStart>,
     stop: StopControl,
@@ -315,7 +280,6 @@ struct PendingWorker {
 }
 
 impl PendingWorker {
-    /// Spawn a worker thread that waits for its source.
     fn spawn() -> Result<Self, ForegroundApplicationObserverError> {
         let (stop, stop_token) =
             stop_pair().map_err(ForegroundApplicationObserverError::StopPipe)?;
@@ -335,8 +299,7 @@ impl PendingWorker {
         })
     }
 
-    /// Hand the worker `source`, which it observes with until stopped. A
-    /// worker that exited before taking it is joined, and gives the source
+    /// A worker that exited before taking `source` is joined, and gives the source
     /// back.
     fn hand_off(
         self,
@@ -358,15 +321,14 @@ impl PendingWorker {
     }
 }
 
-/// A worker observing with the source it was handed.
 struct ObserverWorker {
     stop: StopControl,
     thread: thread::JoinHandle<Box<dyn FrontmostSource>>,
 }
 
 impl ObserverWorker {
-    /// Wake the worker and join it, taking back its source. A worker that
-    /// panicked lost its source, so a freshly detected one takes its place.
+    /// A worker that panicked lost its source, so a freshly detected one takes its
+    /// place.
     fn shut_down(self) -> Box<dyn FrontmostSource> {
         self.stop.request();
         self.thread.join().unwrap_or_else(|panic| {
@@ -391,8 +353,6 @@ struct FrontmostRuntime {
     next_subscriber_id: u64,
 }
 
-/// The process's one frontmost source and the observers sharing it.
-///
 /// The publication is active exactly while the lifecycle observes or stops:
 /// [`Self::launch`] begins it before the worker holds the source, and
 /// [`Self::remove_observer`] finishes it as the source comes back, both under
@@ -417,7 +377,6 @@ impl FrontmostController {
         })
     }
 
-    /// Lock the runtime once no worker is stopping.
     fn settled_runtime(&self) -> MutexGuard<'_, FrontmostRuntime> {
         self.worker_stopped
             .wait_while(lock_unpoisoned(&self.runtime), |runtime| {
@@ -439,13 +398,13 @@ impl FrontmostController {
                 .lifecycle
                 .idle_source()
                 .and_then(|source| source.frontmost_app_id())
-                .map(ForegroundApp::unnamed),
+                .map(|id| ForegroundApp::unnamed(id.into())),
         }
     }
 
     fn watch(
         self: &Arc<Self>,
-        callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+        callback: impl Fn() + Send + Sync + 'static,
     ) -> Result<ForegroundApplicationObserver, ForegroundApplicationObserverError> {
         let subscriber = Arc::new(Subscriber::new(callback));
         let mut runtime = self.settled_runtime();
@@ -464,11 +423,10 @@ impl FrontmostController {
         }
         drop(runtime);
 
-        // Do not call user code while holding the controller lock. If the
-        // worker published a newer version first, Subscriber::deliver ignores
-        // this older snapshot rather than reversing callback order.
-        if let Some(Published { version, app }) = initial {
-            subscriber.deliver(version, app);
+        // The callback reads the current snapshot, so concurrent invalidations
+        // need no payload ordering. Never call it under the controller lock.
+        if initial {
+            subscriber.deliver();
         }
 
         Ok(ForegroundApplicationObserver {
@@ -477,8 +435,7 @@ impl FrontmostController {
         })
     }
 
-    /// Start a worker with the idle `source`: spawn it, open the publication
-    /// before it can publish, and hand the source over. A launch that fails
+    /// The publication opens before the worker can publish. A launch that fails
     /// leaves the publication closed and gives the source back. Neither path
     /// unwinds, as [`ObserverLifecycle::start`] requires.
     fn launch(
@@ -541,8 +498,6 @@ impl FrontmostController {
 pub(super) static FRONTMOST: LazyLock<Arc<FrontmostController>> =
     LazyLock::new(|| FrontmostController::new(detect_frontmost_source()));
 
-/// Linux-native foreground-application observer ownership.
-///
 /// Dropping the final handle synchronously unsubscribes from the selected
 /// backend, wakes and joins its worker, and returns the source to snapshot use.
 #[must_use]
@@ -563,9 +518,8 @@ impl Drop for ForegroundApplicationObserver {
     }
 }
 
-/// Observe foreground-application changes from the selected native backend.
 pub(crate) fn watch_frontmost_application_activations(
-    callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+    callback: impl Fn() + Send + Sync + 'static,
 ) -> Result<ForegroundApplicationObserver, ForegroundApplicationObserverError> {
     FRONTMOST.watch(callback)
 }
@@ -608,30 +562,28 @@ mod tests {
         publication.begin();
         let panic_once = Arc::new(AtomicBool::new(true));
         let callback_panic_once = Arc::clone(&panic_once);
-        let panicking = Arc::new(Subscriber::new(move |_| {
+        let panicking = Arc::new(Subscriber::new(move || {
             assert!(
                 !callback_panic_once.swap(false, Ordering::AcqRel),
                 "contained callback panic"
             );
         }));
-        assert!(publication.subscribe(1, &panicking).is_none());
+        assert!(!publication.subscribe(1, &panicking));
 
         let received = Arc::new(Mutex::new(Vec::new()));
         let callback_received = Arc::clone(&received);
-        let recording_subscriber = Arc::new(Subscriber::new(move |app| {
-            lock_unpoisoned(&callback_received).push(app.map(|app| app.id));
+        let recording_subscriber = Arc::new(Subscriber::new(move || {
+            lock_unpoisoned(&callback_received).push(());
         }));
-        assert!(publication.subscribe(2, &recording_subscriber).is_none());
+        assert!(!publication.subscribe(2, &recording_subscriber));
 
         publication.publish(Some("one".into()));
         publication.publish(Some("one".into()));
         publication.publish(Some("two".into()));
         publication.publish(None);
 
-        assert_eq!(
-            *lock_unpoisoned(&received),
-            vec![Some("one".into()), Some("two".into()), None]
-        );
+        assert_eq!(lock_unpoisoned(&received).len(), 3);
+        assert_eq!(publication.active_snapshot(), ActiveSnapshot::Active(None));
         assert!(!panic_once.load(Ordering::Acquire));
     }
 
@@ -643,16 +595,15 @@ mod tests {
         }));
         let (tx, rx) = mpsc::channel();
         let observer = controller
-            .watch(move |app| {
-                tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                tx.send(()).expect("test receiver remains alive");
             })
             .expect("observer starts");
 
-        let initial = rx
-            .recv_timeout(Duration::from_secs(1))
+        rx.recv_timeout(Duration::from_secs(1))
             .expect("observer publishes its initial snapshot");
         assert_eq!(
-            initial.map(|app| app.id).as_deref(),
+            controller.frontmost_app().map(|app| app.id).as_deref(),
             Some("org.example.App")
         );
 
@@ -672,8 +623,8 @@ mod tests {
         }));
         let (first_tx, first_rx) = mpsc::channel();
         let first = controller
-            .watch(move |app| {
-                first_tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                first_tx.send(()).expect("test receiver remains alive");
             })
             .expect("first observer starts the worker");
         first_rx
@@ -682,18 +633,17 @@ mod tests {
 
         let (second_tx, second_rx) = mpsc::channel();
         let second = controller
-            .watch(move |app| {
-                second_tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                second_tx.send(()).expect("test receiver remains alive");
             })
             .expect("second observer joins the worker");
         // The fake publishes once, so only the replay can have delivered it,
         // and `watch` replays before it returns.
+        second_rx
+            .try_recv()
+            .expect("the second observer replays the latest change");
         assert_eq!(
-            second_rx
-                .try_recv()
-                .expect("the second observer replays the latest change")
-                .map(|app| app.id)
-                .as_deref(),
+            controller.frontmost_app().map(|app| app.id).as_deref(),
             Some("org.example.App")
         );
 
@@ -710,16 +660,14 @@ mod tests {
         let controller = FrontmostController::new(Box::new(NullSource));
         let (tx, rx) = mpsc::channel();
         let observer = controller
-            .watch(move |app| {
-                tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                tx.send(()).expect("test receiver remains alive");
             })
             .expect("observer starts");
 
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1))
-                .expect("null source publishes an initial snapshot"),
-            None
-        );
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("null source publishes an initial snapshot");
+        assert_eq!(controller.frontmost_app(), None);
         drop(observer);
         assert_eq!(controller.frontmost_app(), None);
     }
@@ -731,7 +679,7 @@ mod tests {
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let callback_release = Arc::clone(&release);
         let (entered_tx, entered_rx) = mpsc::channel();
-        let subscriber = Arc::new(Subscriber::new(move |_| {
+        let subscriber = Arc::new(Subscriber::new(move || {
             entered_tx.send(()).expect("test receiver remains alive");
             let (lock, changed) = &*callback_release;
             let guard = lock_unpoisoned(lock);
@@ -741,7 +689,7 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }));
-        assert!(publication.subscribe(1, &subscriber).is_none());
+        assert!(!publication.subscribe(1, &subscriber));
 
         let publisher = Arc::clone(&publication);
         let publish_thread = thread::spawn(move || publisher.publish(Some("one".into())));

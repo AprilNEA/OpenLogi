@@ -1,0 +1,12 @@
+id: device-receiver-arrival-owner
+language: rust
+severity: error
+message: Use inventory::probe::collect_arrivals for receiver event draining and its completion deadline.
+files:
+  - crates/openlogi-device/src/inventory/probe/bolt.rs
+  - crates/openlogi-device/src/inventory/probe/unifying.rs
+rule:
+  any:
+    - pattern: arrival_wait($$$)
+    - pattern: timeout($WAIT, $EVENTS.recv())
+    - pattern: timeout($WAIT, $EVENTS.next())

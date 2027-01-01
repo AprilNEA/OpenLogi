@@ -37,9 +37,8 @@ pub(crate) enum Channel {
     Dev,
 }
 
-/// The profile a bundle of this channel runs under: packaging stamps the
-/// identifiers, and the running process derives its config directory, socket
-/// and service label from them.
+/// The running process derives its config directory, socket and service label
+/// from the identifiers packaging stamps.
 impl From<Channel> for openlogi_core::paths::Profile {
     fn from(channel: Channel) -> Self {
         match channel {
@@ -49,27 +48,20 @@ impl From<Channel> for openlogi_core::paths::Profile {
     }
 }
 
-/// A bundle whose identity xtask owns: the app plus each nested login-item
-/// helper it embeds.
-///
 /// `VariantArray` supplies `VARIANTS`, so every pass over the bundle covers a
 /// newly added component without anyone remembering to extend a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Display, VariantArray)]
 pub(crate) enum Component {
-    /// `OpenLogi.app` itself.
     #[strum(serialize = "app")]
     App,
-    /// The always-on agent: the process that owns the hook and holds the
-    /// Accessibility grant.
     #[strum(serialize = "agent helper")]
     Agent,
-    /// The Actions Ring renderer.
     #[strum(serialize = "overlay helper")]
     Overlay,
 }
 
 impl Component {
-    /// The `brand` helper this component embeds; `None` is the app itself.
+    /// `None` is the app itself.
     fn helper(self) -> Option<brand::Helper> {
         match self {
             Self::App => None,
@@ -78,9 +70,8 @@ impl Component {
         }
     }
 
-    /// Where this component lives inside the app bundle; `None` is the app
-    /// itself. The spellings are [`brand::Helper`]'s: the GUI and the agent
-    /// look the helpers up by the same names at runtime.
+    /// `None` is the app itself. The spellings are [`brand::Helper`]'s: the GUI and
+    /// the agent look the helpers up by the same names at runtime.
     pub(crate) fn nested_bundle_dir(self, channel: Channel) -> Option<String> {
         let helper = self.helper()?;
         Some(match channel {
@@ -89,24 +80,21 @@ impl Component {
         })
     }
 
-    /// This component's bundle root inside `app`.
     pub(crate) fn root(self, app: &Path, channel: Channel) -> PathBuf {
         self.nested_bundle_dir(channel)
             .map_or_else(|| app.to_path_buf(), |nested| app.join(nested))
     }
 
-    /// This component's `Info.plist`.
     pub(crate) fn info_plist(self, app: &Path, channel: Channel) -> PathBuf {
         self.root(app, channel).join("Contents/Info.plist")
     }
 
-    /// This component's copy of the shared app icon.
     pub(crate) fn icon(self, app: &Path, channel: Channel) -> PathBuf {
         self.root(app, channel)
             .join(format!("Contents/Resources/{ICON_NAME}.icns"))
     }
 
-    /// The shipped identity — the one macOS ties existing grants to.
+    /// The identity macOS ties existing grants to.
     fn production(self) -> Identity {
         let (bundle_id, name) = match self.helper() {
             None => (brand::APP_ID, brand::APP_NAME),
@@ -119,17 +107,16 @@ impl Component {
     }
 }
 
-/// What one component is called on one channel.
 pub(crate) struct Identity {
-    /// `CFBundleIdentifier` — what TCC and the config profile key off.
+    /// What TCC and the config profile key off.
     pub(crate) bundle_id: String,
-    /// `CFBundleName` / `CFBundleDisplayName` — what System Settings lists.
+    /// What System Settings lists.
     pub(crate) name: String,
 }
 
 impl Channel {
-    /// This channel's identity for `component`. The dev family is the shipped
-    /// one suffixed on both halves, so the two families cannot collide.
+    /// The dev family is the shipped one suffixed on both halves, so the two
+    /// families cannot collide.
     pub(crate) fn identity(self, component: Component) -> Identity {
         let production = component.production();
         match self {
@@ -142,7 +129,6 @@ impl Channel {
     }
 }
 
-/// The `Info.plist` keys that carry the identity.
 pub(crate) fn identity_entries(identity: &Identity) -> [(&str, &str); 3] {
     [
         ("CFBundleIdentifier", identity.bundle_id.as_str()),
@@ -151,8 +137,6 @@ pub(crate) fn identity_entries(identity: &Identity) -> [(&str, &str); 3] {
     ]
 }
 
-/// Write `channel`'s identity over each of `components` in the bundle at `app`.
-///
 /// Runs before codesigning, which seals the `Info.plist` it stamps. Callers
 /// pass [`Component::VARIANTS`] unless they deliberately assembled a partial
 /// bundle — `xtask macos dev-bundle` does when the developer asked it not to
@@ -173,8 +157,6 @@ pub(crate) fn stamp(app: &Path, channel: Channel, components: &[Component]) -> R
     Ok(())
 }
 
-/// Read each of `components`' identity back, failing unless it is `channel`'s.
-///
 /// This is the gate a distribution artifact passes before it is signed or
 /// packaged, so a bundle built for local use can never be shipped by mistake.
 pub(crate) fn verify(app: &Path, channel: Channel, components: &[Component]) -> Result<()> {
@@ -194,13 +176,8 @@ pub(crate) fn verify(app: &Path, channel: Channel, components: &[Component]) -> 
     Ok(())
 }
 
-/// Fail unless every component ships the shared app icon *and* declares it, so
-/// no surface that lists OpenLogi's processes — System Settings' privacy panes,
-/// Login Items — shows a blank icon for one of them.
-///
-/// What the app carries beyond that `.icns` — the asset catalog, the alternates
-/// — belongs to the icon pipeline, and
-/// [`IconPipeline::verify`](crate::icon::IconPipeline::verify) checks it.
+/// No surface that lists OpenLogi's processes — System Settings' privacy panes,
+/// Login Items — may show a blank icon for one of them.
 pub(crate) fn verify_icons(app: &Path, channel: Channel, components: &[Component]) -> Result<()> {
     for &component in components {
         let icon = component.icon(app, channel);

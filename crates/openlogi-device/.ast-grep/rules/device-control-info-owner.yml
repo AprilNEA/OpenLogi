@@ -1,0 +1,11 @@
+id: device-control-info-owner
+language: rust
+severity: error
+message: Use hidpp::feature::reprog_controls::CidInfo instead of projecting control identities into CtrlIdInfo.
+files:
+  - crates/**/*.rs
+rule:
+  kind: struct_item
+  has:
+    field: name
+    regex: '^CtrlIdInfo$'

@@ -30,8 +30,8 @@ use objc2_io_kit::IOUSBDevRequest;
 
 use iokit::{IoObject, SeizedDevice, UsbInterface};
 
-/// Which UVC entity a control request addresses: the Camera Terminal (lens:
-/// zoom/focus/exposure) or the Processing Unit (image: brightness/…).
+/// The Camera Terminal is the lens (zoom/focus/exposure), the Processing Unit
+/// the image (brightness/…).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unit {
     CameraTerminal,
@@ -42,28 +42,23 @@ pub use crate::controls::{
     AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange,
 };
 
-/// The wire type of a control's value: how many bytes it occupies on the bus
-/// and how a read is sign-extended. UVC controls have exactly one of these
-/// per selector — `len` and `signed` are not independent, so this collapses
-/// them into the one combination each control actually uses.
+/// UVC controls have exactly one of these per selector — `len` and `signed` are
+/// not independent, so this collapses them into the one combination each
+/// control actually uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Payload {
-    /// 1-byte unsigned (menu/enum controls).
     U8,
     /// One half of the 8-byte `CT_PANTILT_ABSOLUTE_CONTROL` pair. Unlike every
     /// other control, pan and tilt share a single selector, so each is
     /// addressed by which word of that payload it occupies.
     PanTilt(Axis),
-    /// 2-byte unsigned (most controls).
     U16,
-    /// 2-byte signed (brightness, hue).
     I16,
-    /// 4-byte unsigned (exposure time, a dwExposureTimeAbsolute).
+    /// Exposure time, a dwExposureTimeAbsolute.
     U32,
 }
 
 impl Payload {
-    /// Size in bytes on the wire.
     const fn len(self) -> usize {
         match self {
             Self::U8 => 1,
@@ -72,9 +67,23 @@ impl Payload {
             Self::PanTilt(_) => PAN_TILT_LEN,
         }
     }
+
+    fn encode(self, value: i32) -> Result<[u8; 4], ControlError> {
+        let unsupported = |_| ControlError::Unsupported;
+        let value = match self {
+            Self::U8 => i32::from(u8::try_from(value).map_err(unsupported)?),
+            Self::U16 => i32::from(u16::try_from(value).map_err(unsupported)?),
+            Self::I16 => i32::from(i16::try_from(value).map_err(unsupported)?),
+            Self::U32 => {
+                u32::try_from(value).map_err(unsupported)?;
+                value
+            }
+            Self::PanTilt(_) => value,
+        };
+        Ok(value.to_le_bytes())
+    }
 }
 
-/// Which half of the `CT_PANTILT_ABSOLUTE_CONTROL` payload a control addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Axis {
     Pan,
@@ -82,7 +91,6 @@ enum Axis {
 }
 
 impl Axis {
-    /// Byte offset of this axis' `dw` word within the pair.
     const fn offset(self) -> usize {
         match self {
             Self::Pan => 0,
@@ -93,25 +101,20 @@ impl Axis {
 
 /// Wire size of `CT_PANTILT_ABSOLUTE_CONTROL`: `dwPanAbsolute` followed by
 /// `dwTiltAbsolute`, each a little-endian signed 32-bit value (UVC 1.5
-/// Â§4.2.2.1.14). It is the widest control payload, so it also sizes the buffer
+/// §4.2.2.1.14). It is the widest control payload, so it also sizes the buffer
 /// every read uses.
 const PAN_TILT_LEN: usize = 8;
 
-/// Read one axis out of a `CT_PANTILT_ABSOLUTE_CONTROL` payload.
 fn pan_tilt_half(buf: [u8; PAN_TILT_LEN], axis: Axis) -> i32 {
     let mut word = [0u8; 4];
     word.copy_from_slice(&buf[axis.offset()..axis.offset() + 4]);
     i32::from_le_bytes(word)
 }
 
-/// Replace one axis in a `CT_PANTILT_ABSOLUTE_CONTROL` payload, leaving the
-/// other untouched.
 fn patch_pan_tilt(buf: &mut [u8; PAN_TILT_LEN], axis: Axis, value: i32) {
     buf[axis.offset()..axis.offset() + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-/// A control's complete UVC wire description: the entity it addresses, its
-/// selector, and its payload type.
 struct ControlSpec {
     unit: Unit,
     selector: u16,
@@ -119,8 +122,7 @@ struct ControlSpec {
 }
 
 impl CameraControl {
-    /// UVC entity, control selector (Camera Terminal §A.9.4, Processing Unit
-    /// §A.9.5), and wire payload type for this control.
+    /// Selectors: Camera Terminal §A.9.4, Processing Unit §A.9.5.
     const fn spec(self) -> ControlSpec {
         use Payload::{I16, PanTilt, U8, U16, U32};
         use Unit::{CameraTerminal, Processing};
@@ -151,16 +153,13 @@ impl CameraControl {
     }
 }
 
-/// An auto toggle's complete UVC wire description: the entity it addresses
-/// and its selector.
 struct ToggleSpec {
     unit: Unit,
     selector: u16,
 }
 
 impl AutoToggle {
-    /// UVC entity and control selector (Camera Terminal §A.9.4, Processing
-    /// Unit §A.9.5) for this auto toggle.
+    /// Selectors: Camera Terminal §A.9.4, Processing Unit §A.9.5.
     const fn spec(self) -> ToggleSpec {
         use Unit::{CameraTerminal, Processing};
         let (unit, selector) = match self {
@@ -172,14 +171,26 @@ impl AutoToggle {
     }
 }
 
-const UVC_SET_CUR: u8 = 0x01;
-const UVC_GET_CUR: u8 = 0x81;
-const UVC_GET_MIN: u8 = 0x82;
-const UVC_GET_MAX: u8 = 0x83;
-const UVC_GET_DEF: u8 = 0x87;
-// bmRequestType: class request to an interface recipient. Bit 7 = data direction.
-const RT_GET: u8 = 0xA1; // device-to-host | class | interface
-const RT_SET: u8 = 0x21; // host-to-device | class | interface
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Request {
+    SetCurrent = 0x01,
+    Current = 0x81,
+    Minimum = 0x82,
+    Maximum = 0x83,
+    Default = 0x87,
+}
+
+impl Request {
+    /// Class request to an interface recipient, with the direction derived
+    /// from the request rather than supplied independently.
+    const fn request_type(self) -> u8 {
+        match self {
+            Self::SetCurrent => 0x21,
+            _ => 0xA1,
+        }
+    }
+}
 
 const CC_VIDEO: u8 = 0x0E;
 const SC_VIDEOCONTROL: u8 = 0x01;
@@ -193,48 +204,19 @@ const ITT_CAMERA: u16 = 0x0201;
 // UVC AE-mode bitmap bits (CT_AE_MODE_CONTROL): everything except fully
 // manual counts as "auto" for the toggle.
 const AE_MANUAL: u8 = 0x01;
-/// Auto modes to try when enabling auto-exposure, most- to least-automatic
-/// (full auto, aperture priority, shutter priority) — cameras support subsets.
+/// Most- to least-automatic (full auto, aperture priority, shutter priority) —
+/// cameras support subsets.
 const AE_AUTO_MODES: [u8; 3] = [0x02, 0x08, 0x04];
 
-/// Hold the process-wide seize/enumeration lock — see [`crate::USB_QUIESCE`].
 fn quiesce() -> std::sync::MutexGuard<'static, ()> {
     crate::USB_QUIESCE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Read a control's min/max/default/current straight from the device.
-///
-/// # Errors
-/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
-/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the
-/// request.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let _quiesce = quiesce();
-    let dev = UsbDevice::open_for(unique_id)?;
-    dev.range(control)
-}
-
-/// Read every supported control in a single device-open (controls the camera
-/// NAKs are skipped). Batching keeps the device-seize count down — important
-/// while the camera is streaming.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no USB device matches.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    Ok(read_camera_state(unique_id)?.controls)
-}
-
-/// Read every supported control range *and* auto-toggle state in a single
-/// device-open — what the GUI controls panel builds itself from.
-///
-/// # Errors
-/// [`ControlError::NotFound`] when no USB device matches.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     let mut state = CameraState::default();
@@ -245,8 +227,8 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     }
     for toggle in AutoToggle::ALL {
         if let (Ok(current), Ok(default)) = (
-            dev.get_auto(toggle, UVC_GET_CUR),
-            dev.get_auto(toggle, UVC_GET_DEF),
+            dev.get_auto(toggle, Request::Current),
+            dev.get_auto(toggle, Request::Default),
         ) {
             state.autos.push((toggle, AutoState { current, default }));
         }
@@ -254,13 +236,11 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     Ok(state)
 }
 
-/// Write a control's current value to the device. Persists in the camera's
-/// registers, so other apps observe it too.
-///
 /// # Errors
-/// As [`control_range`].
+/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
+/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the request.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -269,61 +249,52 @@ pub fn set_control(
     dev.set(control, value)
 }
 
-/// Switch an auto mode (focus / exposure / white balance) on or off.
-///
 /// # Errors
-/// As [`control_range`].
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+/// As [`set_control`].
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     dev.set_auto(toggle, on)
 }
 
-/// Apply a batch of auto toggles and control values in a single device-open —
-/// how profiles and saved-state reapplication write, so the seize count stays
-/// at one no matter how many controls change. Autos land first so a manual
-/// value isn't rejected by a still-armed auto mode, and a value whose auto
-/// mode this batch switches on is not written at all: the camera stalls that
-/// `SET_CUR` ([`CameraControl::handed_to_auto`]). Every other write is
-/// attempted (one rejection doesn't abandon the rest), but any failure
-/// surfaces so callers never persist or display a batch the hardware didn't
-/// take.
+/// A single device-open, so the seize count stays at one no matter how many
+/// controls change. Autos land first so a manual value isn't rejected by a
+/// still-armed auto mode, and a value whose auto mode this batch switches on is
+/// not written at all: the camera stalls that `SET_CUR`
+/// ([`CameraControl::handed_to_auto`]). Every other write is attempted (one
+/// rejection doesn't abandon the rest), but any failure surfaces so callers
+/// never persist or display a batch the hardware didn't take.
 ///
 /// # Errors
 /// [`ControlError::NotFound`] when no USB device matches; otherwise the first
 /// per-write error after attempting the whole batch.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
-    let mut first_err = None;
-    for (toggle, on) in autos {
-        if let Err(e) = dev.set_auto(*toggle, *on) {
-            first_err.get_or_insert(e);
-        }
-    }
-    for (control, value) in values
+    let auto_writes = autos.iter().map(|&(toggle, on)| dev.set_auto(toggle, on));
+    let value_writes = values
         .iter()
         .filter(|(control, _)| !control.handed_to_auto(autos))
-    {
-        if let Err(e) = dev.set(*control, *value) {
-            first_err.get_or_insert(e);
-        }
-    }
-    first_err.map_or(Ok(()), Err)
+        .map(|&(control, value)| dev.set(control, value));
+    crate::controls::run_batch(auto_writes.chain(value_writes)).map_or(Ok(()), Err)
 }
 
-// ── AVFoundation unique-id → USB location id ─────────────────────────────────
 // macOS UVC `uniqueID`s are `<location hex><vid %04x><pid %04x>` — but the
 // location comes out *unpadded* (a StreamCam on bus 0x01123000 yields
 // `0x1123000046d0893`, 15 digits). So the location is everything **except**
 // the trailing 8 vid+pid digits; taking a fixed leading 8 would swallow a
 // nibble of the vid and shift the location. Only used to pick between two
 // identical cameras; matching is primarily by vendor id.
-pub(crate) fn location_hint(unique_id: &str) -> Option<u32> {
+pub(crate) fn location_hint(unique_id: &crate::CameraId) -> Option<u32> {
+    let unique_id = unique_id.as_ref();
     let hex = unique_id.strip_prefix("0x").unwrap_or(unique_id);
     let location = hex.get(..hex.len().checked_sub(8)?)?;
     if location.is_empty() {
@@ -332,8 +303,6 @@ pub(crate) fn location_hint(unique_id: &str) -> Option<u32> {
     u32::from_str_radix(location, 16).ok()
 }
 
-/// USB `iSerialNumber` for every attached `IOUSBDevice`, keyed by location id.
-///
 /// Read from the IORegistry only — no device open — so enumeration can prefer
 /// the port-stable serial for config keys without racing a control seize.
 pub(crate) fn usb_serials_by_location() -> HashMap<u32, String> {
@@ -349,8 +318,6 @@ pub(crate) fn usb_serials_by_location() -> HashMap<u32, String> {
         })
 }
 
-/// An `IOUSBDevice` service's location id, without opening the device.
-///
 /// Prefers the USB device interface (it is what the control path matches on)
 /// and falls back to the registry number when the plug-in is busy.
 fn service_location(service: &IoObject, location_key: &CFString) -> Option<u32> {
@@ -365,7 +332,6 @@ fn service_location(service: &IoObject, location_key: &CFString) -> Option<u32> 
         })
 }
 
-/// Location id + USB serial from an `IOUSBDevice` service, without opening it.
 fn registry_location_and_serial(
     service: &IoObject,
     serial_key: &CFString,
@@ -379,41 +345,33 @@ fn registry_location_and_serial(
     (!serial.is_empty()).then_some((location, serial))
 }
 
-/// An opened IOKit USB device with its UVC topology resolved. The seize is
-/// released when [`iokit::SeizedDevice`] drops.
 struct UsbDevice {
     device: SeizedDevice,
     vc_interface: u8,
-    /// Processing-Unit id (image controls).
+    /// Processing-Unit id.
     unit_id: u8,
-    /// Camera (input) Terminal id (lens controls); `None` when the descriptor
-    /// lists no camera terminal — lens controls then report `Unsupported`.
+    /// Camera (input) Terminal id; `None` when the descriptor lists no camera
+    /// terminal — lens controls then report `Unsupported`.
     terminal_id: Option<u8>,
 }
 
 impl UsbDevice {
-    /// Find and open the Logitech USB device backing `unique_id`, resolving its
-    /// VideoControl interface and Processing-Unit id.
-    fn open_for(unique_id: &str) -> Result<Self, ControlError> {
+    fn open_for(unique_id: &crate::CameraId) -> Result<Self, ControlError> {
         let want_vid = crate::LOGITECH_VID;
-        // The pid is the trailing 4 hex of the uniqueID's id portion; we don't
-        // strictly need it for matching (we open every Logitech UVC device and
-        // pick the one whose location matches), but parse it as a fallback.
+        // The location identifies the device before any interface is seized.
         let want_location = location_hint(unique_id);
 
         let services = iokit::usb_devices().map_err(|call| ControlError::Io(call.to_string()))?;
-        let mut chosen: Option<Opened> = None;
-        // Count Logitech cameras reached on the location-less path. With a
-        // parseable location only an exact match opens; without a hint (an
-        // unparseable unique id) the first Logitech camera is a best effort
-        // that is only safe when it's the *only* one — see the fail-closed
-        // check after the loop.
+        let mut chosen = None;
+        // With a parseable location only an exact match opens; without a hint (an
+        // unparseable unique id) the first Logitech camera is a best effort that is
+        // only safe when it's the *only* one.
         let mut vendor_candidates = 0usize;
         for service in services {
-            let Some(found) = Self::try_open(&service, want_vid) else {
+            let Some(found) = Self::try_open(&service, want_vid, want_location) else {
                 continue;
             };
-            if want_location.is_some_and(|want| found.matched_location == Some(want)) {
+            if want_location.is_some() {
                 chosen = Some(found);
                 break;
             }
@@ -433,34 +391,28 @@ impl UsbDevice {
             return Err(ControlError::Ambiguous);
         }
 
-        chosen
-            .map(Opened::into_device)
-            .ok_or(ControlError::NotFound)
+        chosen.ok_or(ControlError::NotFound)
     }
 
-    /// Try to build an [`Opened`] from a USB service: query the device
-    /// interface, match the vendor id, seize it, and resolve its UVC topology.
-    fn try_open(service: &IoObject, want_vid: u16) -> Option<Opened> {
+    fn try_open(service: &IoObject, want_vid: u16, want_location: Option<u32>) -> Option<Self> {
         let interface = UsbInterface::open(service)?;
         if interface.vendor_id()? != want_vid {
             return None;
         }
         let matched_location = interface.location_id();
+        if want_location.is_some_and(|want| matched_location != Some(want)) {
+            return None;
+        }
         let device = interface.seize()?;
         let topology = video_control_topology(&device)?;
-        Some(Opened {
-            device: Self {
-                device,
-                vc_interface: topology.vc_interface,
-                unit_id: topology.processing_unit,
-                terminal_id: topology.camera_terminal,
-            },
-            matched_location,
+        Some(Self {
+            device,
+            vc_interface: topology.vc_interface,
+            unit_id: topology.processing_unit,
+            terminal_id: topology.camera_terminal,
         })
     }
 
-    /// The entity id addressed for `unit`, or `Unsupported` when the camera's
-    /// descriptor lists no camera terminal.
     fn entity(&self, unit: Unit) -> Result<u8, ControlError> {
         match unit {
             Unit::Processing => Ok(self.unit_id),
@@ -468,36 +420,28 @@ impl UsbDevice {
         }
     }
 
-    /// Read one control's complete range. Boolean AE priority controls need
-    /// synthetic bounds because UVC cameras commonly implement only GET_CUR;
-    /// without GET_DEF, the live value is the only safe reset target.
+    /// Boolean AE priority controls need synthetic bounds because UVC cameras
+    /// commonly implement only GET_CUR; without GET_DEF, the live value is the only
+    /// safe reset target.
     fn range(&self, control: CameraControl) -> Result<ControlRange, ControlError> {
         if control == CameraControl::LowLightCompensation {
-            let current = self.get(control, UVC_GET_CUR)?;
-            return Ok(ControlRange {
-                min: 0,
-                max: 1,
-                default: self.get(control, UVC_GET_DEF).unwrap_or(current),
+            let current = self.get(control, Request::Current)?;
+            return Ok(ControlRange::new(
+                0..=1,
+                self.get(control, Request::Default).unwrap_or(current),
                 current,
-                value_mask: None,
-            });
+                None,
+            ));
         }
-        let min = self.get(control, UVC_GET_MIN)?;
-        let max = self.get(control, UVC_GET_MAX)?;
-        let default = self.get(control, UVC_GET_DEF)?;
-        let current = self.get(control, UVC_GET_CUR).unwrap_or(default);
-        Ok(ControlRange {
-            min,
-            max,
-            default,
-            current,
-            value_mask: None,
-        })
+        let min = self.get(control, Request::Minimum)?;
+        let max = self.get(control, Request::Maximum)?;
+        let default = self.get(control, Request::Default)?;
+        let current = self.get(control, Request::Current).unwrap_or(default);
+        Ok(ControlRange::new(min..=max, default, current, None))
     }
 
-    /// Issue a UVC GET request (`req` = GET_MIN/MAX/DEF/CUR), returning the
-    /// control-sized little-endian value, sign-extended per the control.
-    fn get(&self, control: CameraControl, req: u8) -> Result<i32, ControlError> {
+    /// `req` is one of GET_MIN/MAX/DEF/CUR.
+    fn get(&self, control: CameraControl, req: Request) -> Result<i32, ControlError> {
         let ControlSpec {
             unit,
             selector,
@@ -505,7 +449,7 @@ impl UsbDevice {
         } = control.spec();
         let entity = self.entity(unit)?;
         let mut buf = [0u8; PAN_TILT_LEN];
-        self.transfer(RT_GET, req, selector, entity, &mut buf[..payload.len()])?;
+        self.transfer(req, selector, entity, &mut buf[..payload.len()])?;
         Ok(match payload {
             Payload::U8 => i32::from(buf[0]),
             Payload::U32 => i32::try_from(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
@@ -516,7 +460,6 @@ impl UsbDevice {
         })
     }
 
-    /// Issue a UVC SET_CUR request with `value` truncated to the control's size.
     fn set(&self, control: CameraControl, value: i32) -> Result<(), ControlError> {
         let ControlSpec {
             unit,
@@ -530,35 +473,31 @@ impl UsbDevice {
             // is surfaced rather than written over with a zeroed sibling axis,
             // which would recentre the axis the caller never asked about.
             let mut buf = [0u8; PAN_TILT_LEN];
-            self.transfer(RT_GET, UVC_GET_CUR, selector, entity, &mut buf)?;
+            self.transfer(Request::Current, selector, entity, &mut buf)?;
             patch_pan_tilt(&mut buf, axis, value);
-            return self.transfer(RT_SET, UVC_SET_CUR, selector, entity, &mut buf);
+            return self.transfer(Request::SetCurrent, selector, entity, &mut buf);
         }
-        let mut buf = value.cast_unsigned().to_le_bytes();
+        let mut buf = payload.encode(value)?;
         self.transfer(
-            RT_SET,
-            UVC_SET_CUR,
+            Request::SetCurrent,
             selector,
             entity,
             &mut buf[..payload.len()],
         )
     }
 
-    /// Read an auto toggle (`req` = GET_CUR/GET_DEF) as a boolean. For the
-    /// AE-mode bitmap anything but fully-manual counts as auto.
-    fn get_auto(&self, toggle: AutoToggle, req: u8) -> Result<bool, ControlError> {
+    /// `req` is GET_CUR or GET_DEF.
+    fn get_auto(&self, toggle: AutoToggle, req: Request) -> Result<bool, ControlError> {
         let ToggleSpec { unit, selector } = toggle.spec();
         let entity = self.entity(unit)?;
         let mut buf = [0u8; 1];
-        self.transfer(RT_GET, req, selector, entity, &mut buf)?;
+        self.transfer(req, selector, entity, &mut buf)?;
         Ok(match toggle {
             AutoToggle::Exposure => buf[0] != AE_MANUAL,
             _ => buf[0] != 0,
         })
     }
 
-    /// Switch an auto toggle. Enabling auto-exposure tries each AE mode the
-    /// camera might support, most-automatic first.
     fn set_auto(&self, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
         let ToggleSpec { unit, selector } = toggle.spec();
         let entity = self.entity(unit)?;
@@ -570,7 +509,7 @@ impl UsbDevice {
         };
         let mut last = ControlError::Unsupported;
         for &mode in candidates {
-            match self.transfer(RT_SET, UVC_SET_CUR, selector, entity, &mut [mode]) {
+            match self.transfer(Request::SetCurrent, selector, entity, &mut [mode]) {
                 Ok(()) => return Ok(()),
                 Err(e) => last = e,
             }
@@ -580,15 +519,14 @@ impl UsbDevice {
 
     fn transfer(
         &self,
-        request_type: u8,
-        request: u8,
+        request: Request,
         selector: u16,
         entity: u8,
         data: &mut [u8],
     ) -> Result<(), ControlError> {
         let mut req = IOUSBDevRequest {
-            bmRequestType: request_type,
-            bRequest: request,
+            bmRequestType: request.request_type(),
+            bRequest: request as u8,
             wValue: selector << 8,
             wIndex: (u16::from(entity) << 8) | u16::from(self.vc_interface),
             #[expect(
@@ -607,21 +545,6 @@ impl UsbDevice {
     }
 }
 
-/// A device that matched on vendor id, carrying the location id it reported so
-/// the caller can prefer an exact-location match.
-struct Opened {
-    device: UsbDevice,
-    matched_location: Option<u32>,
-}
-
-impl Opened {
-    fn into_device(self) -> UsbDevice {
-        self.device
-    }
-}
-
-/// The VideoControl entities a control request can address, parsed from the
-/// configuration descriptor.
 #[derive(Debug, PartialEq, Eq)]
 struct VcTopology {
     vc_interface: u8,
@@ -629,17 +552,12 @@ struct VcTopology {
     camera_terminal: Option<u8>,
 }
 
-/// Parse the device's configuration descriptors for the VideoControl interface
-/// number, the Processing-Unit id, and the camera (input) terminal id.
 fn video_control_topology(device: &SeizedDevice) -> Option<VcTopology> {
     (0..device.configuration_count()?)
         .filter_map(|index| device.configuration_descriptor(index))
         .find_map(scan_descriptors)
 }
 
-/// The VideoControl interface the descriptor walk is currently inside, and the
-/// entities seen in it so far.
-///
 /// A class-specific descriptor belongs to the interface it follows, so this is
 /// dropped on leaving the block: VideoStreaming reuses descriptor type `0x24`
 /// with its own subtype numbering, in which `0x05` is a frame descriptor rather
@@ -652,9 +570,6 @@ struct VcBlock {
     camera_terminal: Option<u8>,
 }
 
-/// Walk a configuration-descriptor blob, collecting the first VideoControl
-/// interface's Processing-Unit and camera-terminal entity ids.
-///
 /// The walk stops at the first descriptor whose `bLength` is nonsense or would
 /// run past the blob, so a malformed descriptor truncates the scan rather than
 /// misreading the bytes after it.
@@ -719,6 +634,35 @@ mod tests {
     const PAN_TILT_SAMPLE: [u8; PAN_TILT_LEN] = [1, 0, 0, 0, 2, 0, 0, 0];
 
     #[test]
+    fn scalar_writes_reject_truncation_and_preserve_signed_values() {
+        for (payload, min, max) in [
+            (Payload::U8, 0, 255),
+            (Payload::U16, 0, 65535),
+            (Payload::I16, -32768, 32767),
+        ] {
+            for value in [min, max] {
+                assert_eq!(payload.encode(value).unwrap(), value.to_le_bytes());
+            }
+            assert!(matches!(
+                payload.encode(min - 1),
+                Err(super::ControlError::Unsupported)
+            ));
+            assert!(matches!(
+                payload.encode(max + 1),
+                Err(super::ControlError::Unsupported)
+            ));
+        }
+        assert!(matches!(
+            Payload::U32.encode(-1),
+            Err(super::ControlError::Unsupported)
+        ));
+        assert_eq!(
+            Payload::U32.encode(i32::MAX).unwrap(),
+            i32::MAX.to_le_bytes()
+        );
+    }
+
+    #[test]
     fn flicker_and_low_light_use_standard_uvc_controls() {
         let flicker = CameraControl::PowerLineFrequency.spec();
         assert_eq!(flicker.unit, Unit::Processing);
@@ -731,7 +675,6 @@ mod tests {
         assert_eq!(low_light.payload, Payload::U8);
     }
 
-    /// Pan and tilt are two halves of one selector, not two controls.
     #[test]
     fn pan_and_tilt_share_the_pantilt_selector() {
         let pan = CameraControl::Pan.spec();
@@ -766,7 +709,7 @@ mod tests {
         assert_eq!(pan_tilt_half(buf, Axis::Tilt), -1);
     }
 
-    /// The invariant behind the read-modify-write in `Device::set`.
+    /// The invariant behind the read-modify-write in `UsbDevice::set`.
     #[test]
     fn patching_pan_preserves_tilt() {
         let mut buf = PAN_TILT_SAMPLE;
@@ -802,40 +745,39 @@ mod tests {
         }
     }
 
-    /// AVFoundation prints the location id unpadded: a StreamCam on bus
-    /// 0x01123000 yields a 15-digit id whose leading run is only 7 digits.
-    /// Taking a fixed 8 would swallow a vid nibble and shift the location —
-    /// which made every control write fail closed with `NotFound` (the bug
-    /// the exact-match requirement exposed).
+    /// Taking a fixed 8 leading digits made every control write fail closed with
+    /// `NotFound` (the bug the exact-match requirement exposed).
     #[test]
     fn unpadded_location_parses() {
-        assert_eq!(location_hint("0x1123000046d0893"), Some(0x0112_3000));
+        assert_eq!(
+            location_hint(&"0x1123000046d0893".parse().unwrap()),
+            Some(0x0112_3000)
+        );
     }
 
     #[test]
     fn padded_location_parses() {
-        assert_eq!(location_hint("0x14110000046d082d"), Some(0x1411_0000));
+        assert_eq!(
+            location_hint(&"0x14110000046d082d".parse().unwrap()),
+            Some(0x1411_0000)
+        );
     }
 
     #[test]
     fn too_short_ids_yield_no_hint() {
-        assert_eq!(location_hint("0x46d0893"), None);
-        assert_eq!(location_hint("46d0893"), None);
-        assert_eq!(location_hint(""), None);
+        assert_eq!(location_hint(&"0x46d0893".parse().unwrap()), None);
+        assert_eq!(location_hint(&"46d0893".parse().unwrap()), None);
     }
 
-    /// A 9-byte interface descriptor with the given number/class/subclass.
     fn interface(number: u8, class: u8, subclass: u8) -> Vec<u8> {
         vec![9, 0x04, number, 0, 0, class, subclass, 0, 0]
     }
 
-    /// An 8-byte VC_INPUT_TERMINAL descriptor for `entity`.
     fn input_terminal(entity: u8, terminal_type: u16) -> Vec<u8> {
         let [type_lo, type_hi] = terminal_type.to_le_bytes();
         vec![8, 0x24, 0x02, entity, type_lo, type_hi, 0, 0]
     }
 
-    /// A minimal VC_PROCESSING_UNIT descriptor for `entity`.
     fn processing_unit(entity: u8) -> Vec<u8> {
         vec![4, 0x24, 0x05, entity]
     }
@@ -891,11 +833,8 @@ mod tests {
         assert_eq!(scan_descriptors(&blob), None);
     }
 
-    /// …and neither do the ones *after* it. VideoStreaming reuses descriptor
-    /// type 0x24 with its own subtype numbering, where 0x05 is
-    /// VS_FRAME_UNCOMPRESSED rather than VC_PROCESSING_UNIT. A camera whose
-    /// VideoControl block has no Processing Unit must report none, not the
-    /// first frame descriptor's bFrameIndex — which would send every image
+    /// A camera whose VideoControl block has no Processing Unit must report none,
+    /// not the first frame descriptor's bFrameIndex — which would send every image
     /// control to whatever entity happens to share that id.
     #[test]
     fn a_videostreaming_frame_descriptor_is_not_a_processing_unit() {
@@ -917,8 +856,7 @@ mod tests {
         assert_eq!(scan_descriptors(&blob), None);
     }
 
-    /// A descriptor whose bLength overruns the blob truncates the walk instead
-    /// of reading past it — and a zero length must not loop forever.
+    /// A zero length must not loop forever.
     #[test]
     fn malformed_lengths_stop_the_walk() {
         let overrun: Vec<u8> = [interface(0, 0x0E, 0x01), vec![64, 0x24, 0x05, 7]].concat();

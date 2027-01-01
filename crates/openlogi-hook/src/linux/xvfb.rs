@@ -1,5 +1,5 @@
-//! A private Xvfb display for the X11 tests. Nothing here reads `DISPLAY`, so a
-//! test can never touch the developer's own session.
+//! Nothing here reads `DISPLAY`, so a test can never touch the developer's own
+//! session.
 
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -8,7 +8,6 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::Window;
 use x11rb::rust_connection::RustConnection;
 
-/// One isolated Xvfb server, killed and reaped on drop.
 pub(super) struct XServer {
     child: Child,
     display: String,
@@ -43,7 +42,6 @@ impl XServer {
         server
     }
 
-    /// Open a new client connection, returned with its screen's root window.
     pub(super) fn connect(&self) -> (RustConnection, Window) {
         let (conn, screen) = RustConnection::connect(Some(&self.display)).unwrap();
         let root = conn.setup().roots[screen].root;

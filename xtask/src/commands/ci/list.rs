@@ -1,9 +1,8 @@
-//! The `--list` table, rendered from the same rows the runner plans from.
-//!
-//! It deliberately does not repeat the commands: those are generated from the
-//! steps by `--dry-run`, and a hand-copied third version of what `ci.yml` says
-//! is a version that can be wrong. What only prose can carry — the trap, the
-//! matrix leg a host does not cover — is the `caveat` on each job's row.
+//! The table deliberately does not repeat the commands: those are generated
+//! from the steps by `--dry-run`, and a hand-copied third version of what
+//! `ci.yml` says is a version that can be wrong. What only prose can carry —
+//! the trap, the matrix leg a host does not cover — is the `caveat` on each
+//! job's row.
 
 use comfy_table::presets::NOTHING;
 use comfy_table::{ContentArrangement, Table};
@@ -30,14 +29,22 @@ Exact commands: cargo xtask ci --dry-run
 Full map:       .claude/rules/ci.md
 ";
 
-/// Shown with an unknown job name.
-pub(crate) const JOB_NAMES_HELP: &str = "\
-Jobs: rustfmt typos publish-closure shell clippy msrv rustdoc tests cargo-deny clippy-windows clippy-macos
-Also: i18n wire
-The focused suites are not CI jobs of their own; they fail the test jobs.
-`cargo xtask ci --list` prints what each name runs.";
+pub(crate) fn job_names_help() -> String {
+    let names = |jobs: Vec<Job>| {
+        jobs.iter()
+            .map(|job| format!("  {:?}", job.name()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "Jobs:\n{}\nAlso:\n{}\n\
+         The focused suites are not CI jobs of their own; they fail the test jobs.\n\
+         `cargo xtask ci --list` prints what each name runs.",
+        names(Job::default_run().collect()),
+        names(Job::focused().collect()),
+    )
+}
 
-/// The whole `--list` output.
 pub(crate) fn render() -> String {
     format!(
         "{}\n\nFocused suites — not CI jobs of their own; they fail the test jobs.\n\n{}\n\n{FOOTER}",

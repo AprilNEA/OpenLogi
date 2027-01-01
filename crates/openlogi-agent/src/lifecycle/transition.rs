@@ -1,10 +1,9 @@
-//! Ownership of the watcher fleet during process replacement and terminal exit.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use openlogi_agent_core::watchers::shutdown::StopOutcome;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -22,12 +21,12 @@ pub(super) enum WatcherFleet {
     Running(HidppWatcherHandles),
     Replacing {
         request: Replacement,
-        teardown: BoxFuture<'static, bool>,
+        teardown: BoxFuture<'static, StopOutcome>,
     },
 }
 
 impl WatcherFleet {
-    /// Begin teardown without blocking the lifecycle's other event sources.
+    /// Does not block the lifecycle's other event sources.
     pub(super) fn begin_replacement(&mut self, request: Replacement) {
         match std::mem::replace(self, Self::Inactive) {
             Self::Running(handles) => {
@@ -46,9 +45,9 @@ impl WatcherFleet {
         }
     }
 
-    /// Poll the owned teardown in the main select loop. Losing a select race
-    /// drops only this borrow, not the managers' completion receivers.
-    pub(super) async fn replacement_ready(&mut self) -> (Replacement, bool) {
+    /// Losing a select race drops only this borrow, not the managers' completion
+    /// receivers.
+    pub(super) async fn replacement_ready(&mut self) -> (Replacement, StopOutcome) {
         let Self::Replacing { teardown, .. } = self else {
             return std::future::pending().await;
         };
@@ -59,8 +58,8 @@ impl WatcherFleet {
         }
     }
 
-    /// A terminal exit keeps polling the same drain, but no longer waits
-    /// indefinitely for disconnected hardware. Never use this for replacement.
+    /// Does not wait indefinitely for disconnected hardware. Never use this for
+    /// replacement.
     pub(super) async fn stop_for_exit(self) {
         let teardown = match self {
             Self::Inactive => return,
@@ -78,7 +77,11 @@ mod tests {
     use super::*;
     use crate::shutdown::{ShutdownRequest, request_channel};
 
-    fn replacing() -> (WatcherFleet, oneshot::Sender<bool>, oneshot::Receiver<()>) {
+    fn replacing() -> (
+        WatcherFleet,
+        oneshot::Sender<StopOutcome>,
+        oneshot::Receiver<()>,
+    ) {
         let (completed, completion) = oneshot::channel();
         let (retry, retried) = oneshot::channel();
         let fleet = WatcherFleet::Replacing {
@@ -131,7 +134,11 @@ mod tests {
 
     #[tokio::test]
     async fn losing_select_polls_retains_completion_and_its_failure_status() {
-        for stopped in [false, true] {
+        for stopped in [
+            StopOutcome::Unclean,
+            StopOutcome::CompletionLost,
+            StopOutcome::Stopped,
+        ] {
             let (mut fleet, completed, mut retried) = replacing();
             for _ in 0..3 {
                 assert!(fleet.replacement_ready().now_or_never().is_none());
@@ -156,7 +163,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let completion = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1200)).await;
-            completed.send(true).unwrap();
+            completed.send(StopOutcome::Stopped).unwrap();
         });
         fleet.stop_for_exit().await;
         completion.await.unwrap();

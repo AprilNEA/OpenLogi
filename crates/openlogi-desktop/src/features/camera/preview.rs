@@ -45,7 +45,10 @@ use gpui::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::v_flex;
 use image::{Frame as ImageFrame, RgbaImage};
-use openlogi_camera::{CameraAuthorization, CaptureError, Frame, StreamMode, StreamModes, UsbLink};
+use openlogi_camera::{
+    CameraAuthorization, CameraId, CaptureError, Frame, StreamMode, StreamModes, UsbLink,
+};
+use openlogi_core::config::ConfigKey;
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -62,8 +65,7 @@ mod tests;
 // a fixed-pixel preview overflows the card below 100 % and leaves a gap above.
 pub(crate) const PREVIEW_W: Rems = rems(30.); // 480 px at the standard 16 px rem
 const PREVIEW_H: Rems = rems(16.875); // 16:9
-/// How long to wait before opening a camera again after a failed start. A
-/// camera another application holds becomes free when that application lets go
+/// A camera another application holds becomes free when that application lets go
 /// of it, which raises no event to wait on — so poll, slowly enough that a
 /// camera left busy costs one activation attempt every couple of seconds.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -73,16 +75,13 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 pub struct CameraPreview {
     capture: Box<dyn Capture>,
     lifecycle: PreviewLifecycle,
-    /// What the selected camera offers, read each time its stream (re)opens.
-    /// Empty before the first open, after the target changes, and on backends
-    /// that list nothing — which hides the mode dropdowns.
+    /// Read each time the stream (re)opens. Empty before the first open, after
+    /// the target changes, and on backends that list nothing — which hides the
+    /// mode dropdowns.
     modes: StreamModes,
-    /// How the selected camera is attached over USB, read with its modes.
     /// `None` before the first open, after the target changes, and where the
     /// platform cannot tell.
     link: Option<UsbLink>,
-    /// The resolution and frame-rate dropdowns, once a camera has offered
-    /// modes to put in them.
     mode_picker: Option<Entity<modes::ModePicker>>,
     current_image: Option<Arc<RenderImage>>,
     _state_obs: Subscription,
@@ -90,39 +89,36 @@ pub struct CameraPreview {
 
 enum PreviewLifecycle {
     Stopped,
-    /// A target remains selected after opening its stream failed. Same-target
-    /// renders stay idempotent rather than retrying the open in a hot loop.
+    /// Same-target renders stay idempotent rather than retrying the open in a
+    /// hot loop.
     StartFailed {
-        target: String,
+        target: CameraId,
         error: CaptureError,
         /// Leaving this state cancels its pending retry.
         _retry_task: Task<()>,
     },
-    /// A target is selected but waits for Camera permission before opening.
-    AwaitingAccess(String),
+    AwaitingAccess(CameraId),
     Streaming {
-        target: String,
+        target: CameraId,
         stream: Box<dyn PreviewStream>,
-        /// The mode the stream was opened at: the saved choice if the camera
-        /// offers it, else its default. `None` where no modes are listed. It is
-        /// compared with the *resolved* saved choice, never the raw one, so
-        /// choosing the mode the camera already defaults to doesn't reopen it.
+        /// `None` where no modes are listed. It is compared with the *resolved*
+        /// saved choice, never the raw one, so choosing the mode the camera
+        /// already defaults to doesn't reopen it.
         mode: Option<StreamMode>,
         last_generation: u64,
         /// Dropping the streaming state cancels its frame-rate repaint pump.
         _repaint_task: Task<()>,
     },
-    /// The stream was dropped to change mode and the camera is being given
-    /// [`openlogi_camera::RELEASE_DELAY`] to let go before it reopens. The last
-    /// frame stays on screen meanwhile. Leaving this state cancels the reopen.
+    /// The camera is being given [`openlogi_camera::RELEASE_DELAY`] to let go
+    /// before it reopens. Leaving this state cancels the reopen.
     Restarting {
-        target: String,
+        target: CameraId,
         _reopen_task: Task<()>,
     },
 }
 
 impl PreviewLifecycle {
-    fn target(&self) -> Option<&str> {
+    fn target(&self) -> Option<&CameraId> {
         match self {
             Self::Stopped => None,
             Self::StartFailed { target, .. }
@@ -133,15 +129,17 @@ impl PreviewLifecycle {
     }
 }
 
-/// The camera `target` is, as the selected device: its config key and the mode
-/// saved for it (`None` when none is chosen). `None` when `target` is not the
-/// selected camera — the preview then falls back to the backend's default and
-/// shows no mode dropdowns, rather than guessing whose settings to use.
-fn saved_mode(target: &str, cx: &App) -> Option<(String, Option<StreamMode>)> {
+/// `None` when `target` is not the selected camera — the preview then falls
+/// back to the backend's default and shows no mode dropdowns, rather than
+/// guessing whose settings to use.
+fn saved_mode(target: &CameraId, cx: &App) -> Option<(ConfigKey, Option<StreamMode>)> {
     let state = AppState::try_read(cx)?;
-    let record = state
-        .current_record()
-        .filter(|record| record.capture_id.as_deref() == Some(target))?;
+    let record = state.current_record().filter(|record| {
+        record
+            .camera
+            .as_ref()
+            .is_some_and(|camera| &camera.capture_id == target)
+    })?;
     Some((
         record.config_key.clone(),
         state.camera_stream_mode(&record.config_key),
@@ -163,10 +161,8 @@ impl CameraPreview {
                     }
                     cx.notify();
                 }
-                // The camera's saved mode may have changed: reopen at it, and
-                // repaint so the dropdowns show the new choice. The root view
-                // does not repaint on this event while the Camera tab is open,
-                // so the preview listens for itself.
+                // The root view does not repaint on this event while the
+                // Camera tab is open, so the preview listens for itself.
                 StateEvent::CameraChanged => {
                     preview.apply_saved_mode(cx);
                     cx.notify();
@@ -185,21 +181,16 @@ impl CameraPreview {
         }
     }
 
-    /// Point the preview at `target` (a camera's unique id) or `None` to stop.
-    /// The parent calls this every render from the active detail tab, so the
-    /// camera runs only while its preview is on screen. Idempotent when the
-    /// target is unchanged, except that a stream deferred on missing Camera
-    /// permission starts as soon as access is granted.
-    pub fn set_target(&mut self, target: Option<String>, cx: &mut Context<Self>) {
-        if target.as_deref() == self.lifecycle.target() {
+    /// Idempotent when the target is unchanged, except that a stream deferred
+    /// on missing Camera permission starts as soon as access is granted.
+    pub fn set_target(&mut self, target: Option<CameraId>, cx: &mut Context<Self>) {
+        if target.as_ref() == self.lifecycle.target() {
             if self.capture.access_granted() && self.start_deferred_stream(cx) {
                 cx.notify();
             }
             return;
         }
-        // Stop the old stream first: drop the session (LED off), cancel the
-        // repaint pump, and free the GPU texture immediately — not in `render`,
-        // which stops running the moment the preview leaves the screen.
+        // Drops the session (LED off) and cancels the repaint pump.
         self.lifecycle = PreviewLifecycle::Stopped;
         // Another camera's modes and link must not be offered for this one.
         self.modes = StreamModes::default();
@@ -214,15 +205,15 @@ impl CameraPreview {
         cx.notify();
     }
 
-    /// Free the frame on screen and its GPU texture at once — not in `render`,
-    /// which stops running the moment the preview leaves the screen.
+    /// GPUI frees the GPU texture with the next frame the window draws without
+    /// it. Not in `render`, which stops running the moment the preview leaves
+    /// the screen.
     fn drop_frame(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.current_image.take() {
             cx.drop_image(old, None);
         }
     }
 
-    /// Open `target`, unless Camera access is not granted: then wait for it.
     /// Opening only on a standing grant means selecting a camera never blocks
     /// the UI thread on the permission dialog.
     ///
@@ -230,7 +221,7 @@ impl CameraPreview {
     /// only until it is clear that no new stream is coming: if access is gone
     /// or the open fails, the frame goes, because the placeholder says why and
     /// a frozen frame would pass for a live one.
-    fn open_when_granted(&mut self, target: String, cx: &mut Context<Self>) {
+    fn open_when_granted(&mut self, target: CameraId, cx: &mut Context<Self>) {
         if self.capture.access_granted() {
             self.start_stream(target, cx);
         } else {
@@ -239,9 +230,7 @@ impl CameraPreview {
         }
     }
 
-    /// Reopen the stream if the saved mode now resolves to a different one than
-    /// the stream runs at. Anything but a running stream picks the saved mode
-    /// up when it next opens.
+    /// Anything but a running stream picks the saved mode up when it next opens.
     fn apply_saved_mode(&mut self, cx: &mut Context<Self>) {
         let PreviewLifecycle::Streaming {
             target,
@@ -261,13 +250,11 @@ impl CameraPreview {
         self.restart(target, cx);
     }
 
-    /// Drop the stream and reopen `target` once the camera has let go of it.
-    ///
     /// The wait is a timer, not a blocking retry: reopening at once would make
     /// `start_stream` stall the UI thread on the driver's teardown
     /// ([`openlogi_camera::RELEASE_DELAY`]). The saved mode is read when the
     /// timer fires, so a second pick during the wait lands too.
-    fn restart(&mut self, target: String, cx: &mut Context<Self>) {
+    fn restart(&mut self, target: CameraId, cx: &mut Context<Self>) {
         let reopen_target = target.clone();
         let delay = self.capture.release_delay();
         let reopen_task = cx.spawn(async move |this, cx| {
@@ -303,7 +290,7 @@ impl CameraPreview {
         true
     }
 
-    fn start_stream(&mut self, target: String, cx: &mut Context<Self>) {
+    fn start_stream(&mut self, target: CameraId, cx: &mut Context<Self>) {
         // Ask for the saved choice as it is. The backend opens at it when the
         // camera offers it and at the camera's default when it does not, so the
         // preview never settles that against a list of its own.
@@ -313,11 +300,8 @@ impl CameraPreview {
         // What the camera offers is read after the open, failed or not: where
         // listing takes the camera (Windows), the open is what read them, so
         // this is the list the stream was opened against, not one from before
-        // the camera came back on another cable. It stays listed for a camera
-        // that failed to open — a mode that will not open is exactly when
-        // picking another is wanted — and is driver metadata otherwise, cheap
-        // enough for the UI thread. A camera whose modes cannot be read gets
-        // none listed.
+        // the camera came back on another cable. It is driver metadata
+        // otherwise, cheap enough for the UI thread.
         self.modes = self.capture.stream_modes(&target).unwrap_or_else(|error| {
             tracing::debug!(%error, "camera modes unavailable");
             StreamModes::default()
@@ -398,7 +382,6 @@ impl Render for CameraPreview {
         let pal = theme::palette(cx);
         let granted = self.capture.access_granted();
 
-        // Rebuild the texture only when a new frame arrived; free the old one.
         if let PreviewLifecycle::Streaming {
             stream,
             last_generation,
@@ -502,7 +485,6 @@ impl Render for CameraPreview {
 }
 
 impl CameraPreview {
-    /// The [`Self::link_notice`] as it appears under the preview.
     fn show_link_notice(&self, pal: Palette) -> Option<gpui::Div> {
         self.link_notice().map(|notice| {
             div()
@@ -513,10 +495,6 @@ impl CameraPreview {
         })
     }
 
-    /// Why the camera may offer less than it can deliver, when it is attached
-    /// at a lower USB speed than it supports; `None` when the link is no
-    /// limit, or when it cannot be told.
-    ///
     /// Says what the link is and what the camera supports rather than naming
     /// the modes that are missing: the camera lists only what its link
     /// carries, so which ones it holds back is not known.
@@ -530,8 +508,6 @@ impl CameraPreview {
         ))
     }
 
-    /// The resolution and frame-rate dropdowns, brought up to date with what
-    /// the selected camera offers, or `None` when it lists no modes.
     fn show_modes(
         &mut self,
         window: &mut Window,
@@ -548,14 +524,9 @@ impl CameraPreview {
         Some(picker)
     }
 
-    /// What the resolution and frame-rate dropdowns show, when the selected
-    /// camera lists modes.
-    ///
-    /// Shown whenever its modes are known — streaming, restarting, or a start
+    /// Shown whenever the modes are known — streaming, restarting, or a start
     /// that failed — because a mode that will not open is exactly when picking
-    /// another is wanted. The selection is the mode the stream resolves to, not
-    /// the raw saved choice, so a stale choice shows the default it fell back
-    /// to.
+    /// another is wanted.
     fn mode_choice(&self, cx: &App) -> Option<modes::ModeChoice> {
         if self.modes.is_empty() {
             return None;
@@ -570,8 +541,8 @@ impl CameraPreview {
     }
 }
 
-/// Wrap a BGRA camera frame as a gpui texture. The frame is already in gpui's
-/// BGRA order and is consumed whole, so no pixel buffer is copied or swapped.
+/// The frame is already in gpui's BGRA order and is consumed whole, so no pixel
+/// buffer is copied or swapped.
 fn build_image(frame: Frame) -> Option<Arc<RenderImage>> {
     let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
     Some(Arc::new(RenderImage::new(vec![ImageFrame::new(buffer)])))

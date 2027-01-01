@@ -18,10 +18,8 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// SmartShift mode values understood by the firmware. `Free` = free-spin,
-/// `Ratchet` = clicky / smartshift-off. The discriminant is the wire byte;
-/// reserved values (`0` / `3` / future) fail [`TryFrom`] and callers fall back
-/// to whatever they consider sane.
+/// The discriminant is the wire byte; reserved values (`0` / `3` / future)
+/// fail [`TryFrom`].
 ///
 /// Also crosses the agent↔GUI IPC — where serde encodes the variant *index*
 /// (Free=0, Ratchet=1), not the `#[repr(u8)]` firmware discriminant — so
@@ -39,8 +37,7 @@ pub enum SmartShiftMode {
 }
 
 impl SmartShiftMode {
-    /// The opposite mode — used when toggling SmartShift between free-spin
-    /// and ratchet in the write path.
+    /// The opposite mode.
     #[must_use]
     pub fn flipped(self) -> Self {
         match self {
@@ -52,8 +49,7 @@ impl SmartShiftMode {
 
 // The config file persists the wheel mode in its own representation
 // (`crate::config::WheelMode`, kept IPC-free); these conversions are the
-// single mapping between the persisted and the wire/firmware form, used by
-// the GUI when committing and by the agent when re-applying after a reconnect.
+// single mapping between the persisted and the wire/firmware form.
 impl From<crate::config::WheelMode> for SmartShiftMode {
     fn from(mode: crate::config::WheelMode) -> Self {
         match mode {
@@ -115,9 +111,7 @@ impl From<SmartShiftThreshold> for f32 {
     }
 }
 
-/// SmartShift's auto-disengage behavior.
-///
-/// Its serde representation remains the HID++ byte (`1..=254` for a threshold,
+/// The serde representation remains the HID++ byte (`1..=254` for a threshold,
 /// `255` for permanent ratchet), preserving the existing IPC and TOML shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartShiftAutoDisengage {
@@ -234,6 +228,7 @@ impl<'de> Deserialize<'de> for SmartShiftAutoDisengage {
         PartialOrd,
         Ord,
         TryFrom,
+        FromStr,
         Into,
         Display,
         Serialize,
@@ -320,8 +315,6 @@ pub(crate) mod optional_tunable_torque {
     }
 }
 
-/// Snapshot returned from OpenLogi's SmartShift read helpers.
-///
 /// Crosses the agent↔GUI IPC (`read_smartshift`), so field order is wire
 /// format — changes require a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
@@ -331,9 +324,9 @@ pub struct SmartShiftStatus {
     pub mode: SmartShiftMode,
     /// SmartShift speed threshold or permanent-ratchet behavior.
     pub auto_disengage: SmartShiftAutoDisengage,
-    /// Tunable-torque level, or `None` when the device doesn't support it.
-    /// Read back and re-sent unchanged so adjusting the mode or threshold
-    /// doesn't disturb the wheel's resistance.
+    /// `None` when the device doesn't support it. Read back and re-sent
+    /// unchanged so adjusting the mode or threshold doesn't disturb the wheel's
+    /// resistance.
     #[serde(with = "optional_tunable_torque")]
     pub tunable_torque: Option<TunableTorque>,
 }

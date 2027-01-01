@@ -1,8 +1,14 @@
-use super::*;
-use crate::flow::edge::DisplayRect;
+use openlogi_hook::DisplayBounds;
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> DisplayRect {
-    DisplayRect::new(x, y, width, height).expect("test rectangles are valid")
+use super::*;
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> DisplayBounds {
+    DisplayBounds {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
 fn point(x: f64, y: f64) -> DesktopPoint {
@@ -44,7 +50,7 @@ fn normalization_uses_cumulative_exposed_length_and_skips_gaps() {
     ]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Left]),
+        ArmedSides::from_sides([FlowEdge::Left]),
         EdgeDetectorParams {
             arrival_velocity_threshold: 1.0,
             ..EdgeDetectorParams::default()
@@ -68,7 +74,7 @@ fn unarmed_side_never_starts_a_crossing() {
     let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Right]),
+        ArmedSides::from_sides([FlowEdge::Right]),
         EdgeDetectorParams {
             dwell_time: Duration::ZERO,
             ..EdgeDetectorParams::default()
@@ -83,7 +89,7 @@ fn fast_arrival_reports_side_position_and_velocity() {
     let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Left]),
+        ArmedSides::from_sides([FlowEdge::Left]),
         EdgeDetectorParams {
             arrival_velocity_threshold: 900.0,
             ..EdgeDetectorParams::default()
@@ -95,7 +101,7 @@ fn fast_arrival_reports_side_position_and_velocity() {
         .update(point(0.0, 50.0), Duration::from_millis(10))
         .expect("1,000 px/s outward arrival should cross");
 
-    assert_eq!(crossing.side, EdgeSide::Left);
+    assert_eq!(crossing.side, FlowEdge::Left);
     assert_near(crossing.t, 0.5);
     assert_near(crossing.velocity.x, -1_000.0);
     assert_near(crossing.velocity.y, 2_500.0);
@@ -181,7 +187,7 @@ fn leaving_hysteresis_band_rearms_fast_arrival() {
     let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Right]),
+        ArmedSides::from_sides([FlowEdge::Right]),
         EdgeDetectorParams {
             arrival_velocity_threshold: 500.0,
             cooldown: Duration::from_millis(200),
@@ -229,7 +235,7 @@ fn corner_prefers_greater_outward_velocity() {
         .update(point(0.0, 0.0), Duration::from_millis(10))
         .expect("corner arrival should cross");
 
-    assert_eq!(crossing.side, EdgeSide::Top);
+    assert_eq!(crossing.side, FlowEdge::Top);
     assert_near(crossing.t, 0.0);
 }
 
@@ -250,7 +256,7 @@ fn corner_exact_velocity_tie_uses_left_first_priority() {
         .update(point(0.0, 0.0), Duration::from_millis(10))
         .expect("corner arrival should cross");
 
-    assert_eq!(crossing.side, EdgeSide::Left);
+    assert_eq!(crossing.side, FlowEdge::Left);
     assert_near(crossing.t, 0.0);
 }
 
@@ -316,76 +322,29 @@ fn geometry_replacement_preserves_crossing_latch_until_rearm() {
     );
 }
 
-fn params_with(
-    edge_tolerance: f64,
-    arrival_velocity_threshold: f64,
-    rearm_distance: f64,
-) -> Result<EdgeDetectorParams, InvalidEdgeDetectorParams> {
-    EdgeDetectorParams::new(
-        edge_tolerance,
-        Duration::from_millis(250),
-        arrival_velocity_threshold,
-        rearm_distance,
-        Duration::from_millis(500),
-    )
-}
-
 #[test]
-fn defaults_pass_their_own_validation() {
-    assert_eq!(
-        params_with(1.0, 900.0, 12.0),
-        Ok(EdgeDetectorParams::default())
-    );
-}
+fn leaving_the_edges_ends_the_latch_but_not_the_cooldown() {
+    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
+    let mut detector = EdgeDetector::new(edges, ArmedSides::ALL, dwell_params());
+    let at_edge = |detector: &mut EdgeDetector, ms| {
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(ms))
+            .is_some()
+    };
+    assert!(!at_edge(&mut detector, 0));
+    assert!(at_edge(&mut detector, 100));
 
-#[test]
-fn params_refuse_nan_infinite_and_negative_thresholds() {
-    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
-        assert!(
-            matches!(
-                params_with(bad, 900.0, 12.0),
-                Err(InvalidEdgeDetectorParams::NotFiniteOrNegative {
-                    field: "edge tolerance",
-                    ..
-                })
-            ),
-            "edge tolerance {bad} must be refused"
-        );
-        assert!(
-            matches!(
-                params_with(1.0, bad, 12.0),
-                Err(InvalidEdgeDetectorParams::NotFiniteOrNegative {
-                    field: "arrival velocity threshold",
-                    ..
-                })
-            ),
-            "arrival velocity threshold {bad} must be refused"
-        );
-        assert!(
-            matches!(
-                params_with(1.0, 900.0, bad),
-                Err(InvalidEdgeDetectorParams::NotFiniteOrNegative {
-                    field: "rearm distance",
-                    ..
-                })
-            ),
-            "rearm distance {bad} must be refused"
-        );
-    }
-}
+    detector.forget_approach();
+    assert!(!at_edge(&mut detector, 700));
+    assert!(!at_edge(&mut detector, 900), "it never left the edge");
 
-#[test]
-fn params_refuse_a_rearm_distance_the_resting_cursor_already_reaches() {
-    assert_eq!(
-        params_with(1.0, 900.0, 1.0),
-        Err(InvalidEdgeDetectorParams::RearmWithinTolerance {
-            rearm_distance: 1.0,
-            edge_tolerance: 1.0,
-        })
-    );
-    params_with(1.0, 900.0, 0.0).expect_err("a zero rearm distance never leaves the edge");
-    // Zero tolerance and zero arrival velocity stay legal.
-    params_with(0.0, 0.0, 0.5).expect("zero tolerance and zero velocity are valid");
+    detector.leave_edges();
+    assert!(!at_edge(&mut detector, 1_000));
+    assert!(at_edge(&mut detector, 1_100), "it left and dwelt again");
+    detector.leave_edges();
+    assert!(!at_edge(&mut detector, 1_200));
+    assert!(!at_edge(&mut detector, 1_400), "the cooldown goes on");
+    assert!(at_edge(&mut detector, 1_600));
 }
 
 #[test]
@@ -394,7 +353,7 @@ fn collinear_overlap_normalizes_over_the_outer_boundary() {
         ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0), rect(0.0, 50.0, 100.0, 100.0)]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Left]),
+        ArmedSides::from_sides([FlowEdge::Left]),
         EdgeDetectorParams {
             arrival_velocity_threshold: 1.0,
             ..EdgeDetectorParams::default()
@@ -415,7 +374,7 @@ fn a_clock_step_back_neither_counts_as_dwell_nor_panics() {
     let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
     let mut detector = EdgeDetector::new(
         edges,
-        ArmedSides::from_sides([EdgeSide::Left]),
+        ArmedSides::from_sides([FlowEdge::Left]),
         dwell_params(),
     );
 
@@ -450,7 +409,7 @@ fn the_point_where_an_exposed_edge_meets_a_display_does_not_cross() {
     let detector = || {
         EdgeDetector::new(
             edges.clone(),
-            ArmedSides::from_sides([EdgeSide::Right]),
+            ArmedSides::from_sides([FlowEdge::Right]),
             EdgeDetectorParams::default(),
         )
     };
@@ -477,7 +436,7 @@ fn the_point_where_an_exposed_edge_meets_a_display_does_not_cross() {
     let crossing = row_above
         .update(point(99.0, 49.0), Duration::from_millis(10))
         .expect("the exposed part of the edge crosses");
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
 }
 
 #[test]

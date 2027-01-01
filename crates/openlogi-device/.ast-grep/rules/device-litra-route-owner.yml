@@ -1,0 +1,16 @@
+id: device-litra-route-owner
+language: Rust
+severity: error
+message: Litra operations in openlogi-device::write::litra own route validation and model resolution; callers pass only the route.
+files:
+  - crates/openlogi-device/src/**/*.rs
+  - crates/openlogi-hid/src/**/*.rs
+  - crates/openlogi-agent-core/src/**/*.rs
+  - crates/openlogi-cli/src/**/*.rs
+ignores:
+  - crates/openlogi-device/src/write/litra.rs
+  - '**/tests/**'
+  - '**/*tests.rs'
+rule:
+  kind: string_literal
+  regex: '^"(raw_hid_route|litra_model)"$'

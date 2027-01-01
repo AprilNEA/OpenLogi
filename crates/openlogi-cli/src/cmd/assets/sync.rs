@@ -1,10 +1,4 @@
-//! `openlogi assets sync` — pull every device's bundle-required files
-//! into the openlogi-desktop crate so `cargo bundle` can pick them up.
-//!
-//! Probes OpenLogi's asset mirrors, fetches `index.json`, writes per-device
-//! files (skipping cache hits via sha256 compare), and prunes depots that no
-//! longer appear in the registry. Default `--out` matches the cargo-bundle
-//! resources path so the workflow is
+//! Default `--out` matches the cargo-bundle resources path so the workflow is
 //! `openlogi assets sync && cargo bundle --release`.
 
 use std::collections::HashSet;
@@ -15,8 +9,8 @@ use anyhow::{Context as _, Result};
 use clap::Args;
 use openlogi_assets::{AssetRegistry, FRONT_RENDER_FILES, FetchOutcome, METADATA_FILES, http};
 
-/// Returns true when `name` is an *optional* asset OpenLogi fetches when the
-/// registry lists it but never warns about when it's absent:
+/// Optional assets are fetched when the registry lists them but never warned
+/// about when absent:
 /// - `side_core.png` / `side.png` — the dedicated buttons render, present
 ///   only on devices (e.g. MX Master) whose `device_buttons_image` is a
 ///   distinct side view. Devices that reuse the hero render don't ship one.
@@ -91,24 +85,19 @@ pub fn run(args: SyncArgs) -> Result<()> {
 
     let mut fetched = 0_u32;
     let mut cache_hits = 0_u32;
-    let mut depots: Vec<&String> = index.devices.keys().collect();
-    depots.sort();
-    for depot in depots {
-        let entry = &index.devices[depot];
+    let mut bundle_bytes = 0_u64;
+    for (depot, entry) in &index.devices {
         let dir = http::safe_component_path(&out, depot, "asset depot")?;
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
-        // Per-depot baseline (metadata + manifest + hero render, either
-        // schema) + every optional asset (side render + colour variants)
-        // the registry lists. A depot that ships no hotspot metadata or
-        // hero render won't render in the GUI (cameras, receivers, bare
-        // keyboards) — warn, but still bundle whatever it does have.
+        // A depot that ships no hotspot metadata or hero render won't render in the GUI
+        // (cameras, receivers, bare keyboards) — warn, but still bundle whatever it
+        // does have.
         let baseline = entry.baseline_files();
-        let wanted: Vec<&openlogi_assets::FileEntry> = entry
+        let wanted = entry
             .files
             .iter()
-            .filter(|f| baseline.contains(&f.name.as_str()) || is_optional_asset(&f.name))
-            .collect();
+            .filter(|f| baseline.contains(&f.name.as_str()) || is_optional_asset(&f.name));
         if entry.preferred_file(&METADATA_FILES).is_none() {
             eprintln!("  WARN {depot}: no hotspot metadata (core_metadata.json / metadata.json)");
         }
@@ -116,7 +105,8 @@ pub fn run(args: SyncArgs) -> Result<()> {
             eprintln!("  WARN {depot}: no hero render (front_core.png / front.png)");
         }
 
-        for &file_entry in &wanted {
+        for file_entry in wanted {
+            bundle_bytes += file_entry.bytes;
             match client.fetch_entry_if_stale(&entry.asset_path, &dir, file_entry)? {
                 FetchOutcome::CacheHit => cache_hits += 1,
                 FetchOutcome::Fetched { .. } => {
@@ -127,18 +117,6 @@ pub fn run(args: SyncArgs) -> Result<()> {
         }
     }
 
-    let bundle_bytes: u64 = index
-        .devices
-        .values()
-        .map(|d| {
-            let baseline = d.baseline_files();
-            d.files
-                .iter()
-                .filter(|f| baseline.contains(&f.name.as_str()) || is_optional_asset(&f.name))
-                .map(|f| f.bytes)
-                .sum::<u64>()
-        })
-        .sum();
     #[expect(
         clippy::cast_precision_loss,
         reason = "bundle sizes are well under 2^53 bytes; f64 precision is fine for a display string"

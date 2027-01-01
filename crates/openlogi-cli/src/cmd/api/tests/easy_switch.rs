@@ -1,15 +1,16 @@
-use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
+use openlogi_core::hid::{
+    EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
+};
 use openlogi_core::paths::CONFIG_FILE;
 
 use super::*;
 
-/// Two channels: "Desk" on channel 1, the current one, and nothing on 2.
 fn hosts(name: &str) -> EasySwitchHosts {
     EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![
             EasySwitchSlot {
-                index: 0,
+                index: HostSlot::new(0).unwrap(),
                 paired: true,
                 connection: HostConnection::Bluetooth,
                 name: Some(name.to_owned()),
@@ -22,7 +23,7 @@ fn hosts(name: &str) -> EasySwitchHosts {
                 }),
             },
             EasySwitchSlot {
-                index: 1,
+                index: HostSlot::new(1).unwrap(),
                 paired: false,
                 connection: HostConnection::Unknown,
                 name: None,
@@ -52,7 +53,6 @@ fn read(name: &'static str) -> Step {
     })
 }
 
-/// A rename of channel 1 (slot 0) to " Studio " answered with `response`.
 fn rename(response: Result<EasySwitchHosts, WriteError>) -> Step {
     Box::new(move |request| {
         let AgentRequest::RenameEasySwitchHost {
@@ -64,7 +64,7 @@ fn rename(response: Result<EasySwitchHosts, WriteError>) -> Step {
             panic!("expected Easy-Switch rename, got {request:?}");
         };
         assert_eq!(requested, route());
-        assert_eq!((slot, name.as_str()), (0, " Studio "));
+        assert_eq!((slot.get(), name.as_str()), (0, " Studio "));
         AgentResponse::RenameEasySwitchHost(response)
     })
 }
@@ -113,7 +113,12 @@ async fn easy_switch_rename_reports_the_name_the_device_reads_back() {
 async fn agent_side_rename_rejections_map_to_stable_codes() {
     for (error, code) in [
         (WriteError::HostRenameUnsupported, "unsupported_feature"),
-        (WriteError::HostSlotEmpty { slot: 0 }, "invalid_value"),
+        (
+            WriteError::HostSlotEmpty {
+                slot: HostSlot::new(0).unwrap(),
+            },
+            "invalid_value",
+        ),
         (
             WriteError::HostNameRejected { max_len: 24 },
             "invalid_value",

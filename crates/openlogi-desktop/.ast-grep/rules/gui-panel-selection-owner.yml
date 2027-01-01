@@ -1,0 +1,19 @@
+# Owner: openlogi-desktop's ui::theme::SelectableStyle::selected_on_panel — the
+# one selected look for an item laid straight on a panel.
+id: gui-panel-selection-owner
+language: rust
+severity: error
+message: Mark the selected item on a panel with ui::theme::SelectableStyle::selected_on_panel; Palette::control can match the panel, so the selection disappears.
+note: |
+  The detail rail, the profile bar, and the camera preset bar each filled the
+  selected item with `pal.control`, which the light theme paints as white as the
+  panel under it. Only a segment on its muted track, in ui/components.rs, takes
+  that fill. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/ui/components.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  pattern: $E.when($SELECTED, |$ITEM| $ITEM.bg($P.control))

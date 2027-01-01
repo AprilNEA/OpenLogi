@@ -34,16 +34,13 @@ pub async fn run(_args: FeaturesArgs) -> Result<()> {
     Ok(())
 }
 
-/// One online paired device, and what `diag features` reads from it.
 #[derive(Debug, PartialEq, Eq)]
 struct Section {
-    /// The receiver's codename for the device, or `Slot <n>` without one.
     name: String,
     route: DeviceRoute,
     read: Read,
 }
 
-/// What `diag features` reads from one device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
     /// The HID++ 2.0 feature table and the `0x0003` firmware entities.
@@ -57,35 +54,24 @@ enum Read {
     Hidpp10,
 }
 
-/// Every online paired device in `inventories`, in enumeration order.
 fn sections(inventories: &[DeviceInventory]) -> Vec<Section> {
     inventories
         .iter()
-        .flat_map(|inv| {
-            inv.paired
-                .iter()
-                .filter(|paired| paired.online)
-                .map(move |paired| Section {
-                    name: paired
-                        .codename
-                        .clone()
-                        .unwrap_or_else(|| format!("Slot {}", paired.slot)),
-                    route: DeviceRoute::for_slot(inv, paired.slot).unwrap_or(DeviceRoute::Direct {
-                        vendor_id: inv.receiver.vendor_id,
-                        product_id: inv.receiver.product_id,
-                    }),
-                    read: if paired.hidpp10 {
-                        Read::Hidpp10
-                    } else {
-                        Read::Tables
-                    },
-                })
+        .flat_map(super::super::device_select::online_candidates)
+        .filter_map(|candidate| {
+            Some(Section {
+                route: candidate.route?,
+                name: candidate.name,
+                read: if candidate.hidpp10 {
+                    Read::Hidpp10
+                } else {
+                    Read::Tables
+                },
+            })
         })
         .collect()
 }
 
-/// Print the feature table and the firmware entities of the device `route`
-/// reaches, or why each one failed.
 async fn dump_tables(route: &DeviceRoute) {
     match openlogi_hid::dump_features(route).await {
         Ok(entries) => {
@@ -93,7 +79,7 @@ async fn dump_tables(route: &DeviceRoute) {
             for entry in &entries {
                 println!(
                     "  {:>4}  0x{:04x}  v{:<3}  {}",
-                    entry.index,
+                    entry.index.get(),
                     entry.id,
                     entry.version,
                     FeatureFlagsDisplay(entry.typ)
@@ -113,8 +99,6 @@ async fn dump_tables(route: &DeviceRoute) {
     }
 }
 
-/// Every feature-type flag the device set, as a comma-separated list.
-///
 /// All five known flags are named, and whatever bits are left over are printed
 /// as a raw mask: the HID++ parser retains unknown bits (`from_bits_retain`),
 /// and an undocumented bit on a new device is exactly what this column exists
@@ -155,8 +139,6 @@ impl fmt::Display for FeatureFlagsDisplay {
     }
 }
 
-/// Render one firmware entity as a single diagnostics line.
-///
 /// An entity the device declared but could not describe is reported rather
 /// than dropped: a device that cannot describe one of its own firmware images
 /// is exactly what a bug report needs to say.
@@ -255,8 +237,7 @@ mod tests {
         );
     }
 
-    /// A PID the protocol layer read is printed even when it is zero: that is
-    /// still what the device said.
+    /// Zero is still what the device said.
     #[test]
     fn a_zero_pid_is_reported_rather_than_hidden() {
         let mut e = entry();
@@ -268,8 +249,7 @@ mod tests {
         );
     }
 
-    /// Bytes after the PID are device-specific and normally zero. When a
-    /// device does fill them in, the whole region is printed.
+    /// Bytes after the PID are device-specific and normally zero.
     #[test]
     fn transport_bytes_beyond_the_pid_are_shown() {
         let mut e = entry();
@@ -346,9 +326,6 @@ mod tests {
         );
     }
 
-    /// `from_bits_retain` keeps bits this build does not know. A new device
-    /// setting one is precisely the case this column is for, so the remainder
-    /// is shown as a raw mask instead of vanishing.
     #[test]
     fn unknown_bits_are_reported_as_a_raw_mask() {
         assert_eq!(
@@ -387,9 +364,23 @@ mod tests {
         }
     }
 
-    /// The receiver in #1554: HID++ 1.0 mice in slots 1 and 3, a HID++ 2.0
-    /// keyboard in slot 2. Only the keyboard has tables to dump. Before, both
-    /// mice were dumped and reported "did not respond to HID++".
+    #[test]
+    fn an_unresolved_receiver_never_becomes_a_direct_device() {
+        let inventory = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Unifying Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: 0xc52b,
+                unique_id: None,
+            },
+            paired: vec![online(1)],
+        };
+        assert!(sections(&[inventory]).is_empty());
+    }
+
+    /// The receiver in #1554: HID++ 1.0 mice in slots 1 and 3, a HID++ 2.0 keyboard
+    /// in slot 2. Before, both mice were dumped and reported "did not respond to
+    /// HID++".
     #[test]
     fn a_hidpp10_device_is_reported_instead_of_dumped() {
         let inventory = DeviceInventory {

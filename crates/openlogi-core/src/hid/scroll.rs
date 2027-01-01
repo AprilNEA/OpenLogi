@@ -1,7 +1,4 @@
-//! HID++ high-resolution wheel read-back state — pure data, no I/O.
-//!
-//! The HID++ `0x2121` conversions and reads/writes that produce this state
-//! remain in `openlogi-device`.
+//! HID++ high-resolution wheel read-back state.
 
 use serde::{Deserialize, Serialize};
 

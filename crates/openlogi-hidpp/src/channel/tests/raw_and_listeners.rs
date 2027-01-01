@@ -1,5 +1,3 @@
-//! Raw report writes and listener dispatch.
-
 use super::super::mock::raw_report as raw_report_bytes;
 use super::*;
 
@@ -17,9 +15,8 @@ fn raw_report_write_forwards_exact_bytes_and_length() {
     });
 }
 
-/// The keypad's image write is the widest output any node takes: a full
-/// 4095-byte report reaches the transport intact, and an observer sees all of
-/// it rather than a prefix bounded by the input buffer.
+/// The keypad's image write is the widest output any node takes; an observer
+/// sees all of it rather than a prefix bounded by the input buffer.
 #[test]
 fn raw_report_write_carries_and_observes_the_widest_output_report() {
     futures::executor::block_on(async {
@@ -97,15 +94,15 @@ fn listener_can_remove_another_listener_during_dispatch() {
         let removing_listener_calls = Arc::new(AtomicUsize::new(0));
 
         let removed_listener_calls_for_listener = Arc::clone(&removed_listener_calls);
-        let removed_hdl = channel.add_msg_listener(move |_, _| {
+        let removed_guard = channel.add_msg_listener_guarded(move |_, _| {
             removed_listener_calls_for_listener.fetch_add(1, Ordering::SeqCst);
         });
 
-        let channel_for_listener = Arc::clone(&channel);
+        let removed_guard = Mutex::new(Some(removed_guard));
         let removing_listener_calls_for_listener = Arc::clone(&removing_listener_calls);
         channel.add_msg_listener(move |_, _| {
             removing_listener_calls_for_listener.fetch_add(1, Ordering::SeqCst);
-            channel_for_listener.remove_msg_listener(removed_hdl);
+            removed_guard.lock().unwrap().take();
         });
 
         handle.send_incoming(short_msg(0x20)).await;
@@ -145,8 +142,7 @@ pub(crate) fn grid_key_pdu(seq: u8, key: u8) -> Vec<u8> {
 
 /// Raw listeners exist precisely for the reports the message path filters away
 /// — the keypad's `0x13` PDUs share the node with HID++ and never parse as
-/// messages. They must arrive whole (the read buffer must not truncate them),
-/// alongside reports that also reach the message listener.
+/// messages. They must arrive whole (the read buffer must not truncate them).
 #[test]
 fn raw_listener_gets_every_report_intact_including_foreign_vendor_pdus() {
     futures::executor::block_on(async {

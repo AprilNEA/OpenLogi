@@ -1,0 +1,13 @@
+id: core-serde-boolean-owner
+language: rust
+severity: error
+message: Reuse the serde boolean helpers owned by core config.rs.
+files:
+  - crates/openlogi-core/src/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config.rs
+rule:
+  kind: function_item
+  has:
+    field: name
+    regex: '^(default_true|is_false)$'

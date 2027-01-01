@@ -1,0 +1,13 @@
+id: core-default-gesture-map-owner
+language: rust
+severity: error
+message: Use binding::default_gesture_map or retain the map from default_binding_for; defaults.rs owns gesture seeding.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/binding/defaults.rs
+rule:
+  kind: closure_expression
+  has:
+    pattern: default_gesture_binding($DIRECTION)
+    stopBy: end

@@ -96,9 +96,9 @@ dial ──► TLS (pinned-key verifier) ──► Hello exchange ──► trus
    accepts an unknown key only while pairing mode is active → session starts
    *untrusted*. Only one untrusted connection at a time holds the **pairing
    slot**. It claims the slot after the `Hello` exchange succeeds and
-   releases it when the connection closes, so a failed or abandoned dial
-   never locks pairing out. Any other unknown peer is closed with
-   application code 3 (`pairing busy`).
+   releases it when pairing completes or the connection closes, so a failed
+   or abandoned dial never locks pairing out. Any other unknown peer is
+   closed with application code 3 (`pairing busy`).
 2. Both sides send `Hello`. `agreed = min(proto_max_A, proto_max_B)`; if
    `agreed < max(proto_min_A, proto_min_B)` → `HelloReject VERSION_DISJOINT`
    and close (the GUI names which side is stale). `Hello.public_key` must
@@ -256,6 +256,20 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
 - The first confirmed pointing device places the cursor at the entry edge.
   Each device counts once toward the transfer result. A confirmed Bolt
   return also starts the normal reconnect settings replay.
+- A device can take longer than `arm_timeout_ms`. The result still goes out
+  when the window closes, so that neither side waits, and `PeerState` reports
+  the late arrival. The receiver watches for the late devices until 15 s after
+  its accept; a pointing device that arrives by then still places the cursor.
+- Once no pointing device is on its way, the receiver does not make the user
+  wait for the other devices. A crossing on its side ends the transfer with
+  the outcome so far and starts a transfer of its own.
+- A device that sleeps when the user crosses cannot be switched. The sender
+  remembers it and sends it in a transfer of its own when it next connects
+  there, while the pointing device it missed is at the peer. This covers only
+  devices that were last on the sender and do not move the cursor, once per
+  connection. Losing the link or receiving a transfer ends it, and withdraws a
+  transfer sent for it that has not switched a device yet
+  (`HandoffCancel{SUPERSEDED}`).
 - `transfer_id` is random per attempt and is the idempotency key: a
   duplicate `HandoffRequest` (sender retry after a lost response) is
   answered from the existing transfer's state, never double-armed.
@@ -290,18 +304,35 @@ which devices arrived. Settings can finish applying afterward.
 
 ## Clipboard & files
 
-Lazy, pull-based: bytes move only on paste. Every target OS supports
-promised/delayed clipboard rendering (NSPasteboard promises, Windows delayed
-rendering, X11/Wayland are lazy by construction).
+Pull-based: a holder announces what it has, and a peer fetches what it wants.
+When a holder announces and when a peer fetches is each side's own policy. The
+frames are the contract.
 
-- On local clipboard change: `ClipboardAnnounce{sequence, formats}` to every
-  connected trusted peer that listed `CLIPBOARD_TEXT`. `sequence` is a
-  monotonic per-peer generation; announces for stale sequences are ignored,
-  fetches quoting a superseded sequence are answered `Error INVALID`.
-- On paste at a peer: `ClipboardFetch{sequence, mime, offset}` →
-  `ClipboardData` + `Chunk`* + `ChunkEnd`. `offset` resumes an interrupted
-  transfer; `ChunkEnd.sha256` (when present) covers the assembled bytes from
-  the requested offset.
+A peer can wait for a paste and fetch then, through the delayed rendering every
+target OS supports (NSPasteboard promises, Windows delayed rendering,
+X11/Wayland by construction). OpenLogi does not wait, which needs no rendering
+hooks. It announces its clipboard to a peer as soon as that peer accepts a
+handoff that a crossing started, and the peer fetches the text at once, ahead of
+the keyboard that pastes it.
+
+- `ClipboardAnnounce{sequence, formats}` goes only to a connected trusted peer
+  that listed `CLIPBOARD_TEXT`. `sequence` is a monotonic per-peer generation,
+  which can start again on a new connection; announces for stale sequences are
+  ignored, fetches quoting a superseded sequence are answered `Error INVALID`.
+- `ClipboardFetch{sequence, mime, offset}` → `ClipboardData` + `Chunk`* +
+  `ChunkEnd`. `offset` resumes an interrupted transfer; `ChunkEnd.sha256` (when
+  present) covers the assembled bytes from the requested offset. OpenLogi
+  answers only the peer it announced the text to, and any other with
+  `Error INVALID`.
+- Text is `text/plain;charset=utf-8`. OpenLogi neither offers nor fetches more
+  than 1 MiB of it; larger text is skipped whole, never truncated. It always
+  announces `sha256`. A receiver that already holds the text can skip the fetch,
+  but the holder then does not learn that both have it. OpenLogi therefore
+  fetches it and leaves its clipboard as it is.
+- A holder must not announce text its program marked as private, as password
+  managers do. On Windows that is text placed with the clipboard format
+  `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore`,
+  or with `CanUploadToCloudClipboard` set to 0.
 - Files (`CLIPBOARD_FILES`): the announce lists mime
   `application/x-openlogi-files`; its fetched payload decodes as `FileList`;
   each file then streams via `FileFetch{sequence, file_index, offset}` with

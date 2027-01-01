@@ -30,14 +30,14 @@ use crate::{
 };
 
 const INCOMING_QUEUE: usize = 4;
-/// Inbound handshakes allowed to run at once; further dials are refused
-/// before TLS until one finishes or hits the endpoint's handshake deadline.
+/// Further dials are refused before TLS until one handshake finishes or hits
+/// the endpoint's handshake deadline.
 const MAX_PENDING_HANDSHAKES: usize = 16;
 
 /// Churn-safe state of a configured peer session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkState {
-    /// QUIC and Hello are established and liveness is healthy or in its initial grace period.
+    /// Liveness is healthy or in its initial grace period.
     Connected,
     /// QUIC remains established, but no valid application-level Pong arrived within the limit.
     Degraded,
@@ -48,9 +48,9 @@ pub enum LinkState {
 /// Timing policy for dialing and application-level liveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionPolicy {
-    /// Delay before the first retry, doubled for each consecutive failure.
+    /// Doubled for each consecutive failure.
     pub retry_base: Duration,
-    /// Maximum retry delay after deterministic ±25% per-peer jitter.
+    /// After deterministic ±25% per-peer jitter.
     pub retry_max: Duration,
     /// Interval between Ping datagrams.
     pub ping_interval: Duration,
@@ -99,7 +99,7 @@ impl SessionPolicy {
 pub struct PeerConfig {
     /// TLS-authenticated Ed25519 peer key.
     pub public_key: PublicKey,
-    /// Concurrent sources of untrusted address hints.
+    /// Untrusted address hints.
     pub sources: Vec<Arc<dyn CandidateSource>>,
 }
 
@@ -113,7 +113,7 @@ impl fmt::Debug for PeerConfig {
     }
 }
 
-/// Whole-state payloads sent once at the start of every connection.
+/// Sent once at the start of every connection.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInitialState {
     /// Complete current device inventory.
@@ -122,7 +122,7 @@ pub struct TrustedInitialState {
     pub peer_state: proto::PeerState,
 }
 
-/// Embedder-owned provider for state that has no dependency on OpenLogi device types.
+/// The state has no dependency on OpenLogi device types.
 pub trait TrustedStateProvider: Send + Sync {
     /// Returns the current whole-state notifications for `peer_key`.
     fn initial_state(&self, peer_key: PublicKey) -> TrustedInitialState;
@@ -155,8 +155,6 @@ impl PeerSessionHandle {
         self.state.clone()
     }
 
-    /// Returns the current live connection, if one exists.
-    ///
     /// The manager retains authority to close and replace this connection.
     #[must_use]
     pub fn connection(&self) -> Option<Arc<FlowConnection>> {
@@ -176,7 +174,6 @@ pub struct SessionManager {
     accept_task: Option<JoinHandle<()>>,
     peer_tasks: Vec<JoinHandle<()>>,
     peers: BTreeMap<PublicKey, PeerSessionHandle>,
-    _provider: Arc<dyn TrustedStateProvider>,
 }
 
 impl fmt::Debug for SessionManager {
@@ -189,8 +186,6 @@ impl fmt::Debug for SessionManager {
 }
 
 impl SessionManager {
-    /// Starts accepting and dialing sessions on `endpoint`.
-    ///
     /// The endpoint's TLS trust policy remains the source of peer identity;
     /// configured candidate addresses never grant trust. Every configured peer
     /// must be pinned there: a connection that still needs pairing is closed.
@@ -246,13 +241,13 @@ impl SessionManager {
                 shutdown_rx.clone(),
             )));
         }
+        drop(provider);
         let accept_task = runtime.spawn(accept_connections(endpoint, routes, shutdown_rx));
         Ok(Self {
             shutdown,
             accept_task: Some(accept_task),
             peer_tasks,
             peers: handles,
-            _provider: provider,
         })
     }
 
@@ -262,12 +257,7 @@ impl SessionManager {
         self.peers.get(&public_key)
     }
 
-    /// Iterates all configured peer handles in public-key order.
-    pub fn peers(&self) -> impl ExactSizeIterator<Item = &PeerSessionHandle> {
-        self.peers.values()
-    }
-
-    /// Stops all workers and closes their live connections without closing the shared endpoint.
+    /// Does not close the shared endpoint.
     pub async fn shutdown(mut self) {
         self.signal_shutdown();
         if let Some(task) = self.accept_task.take() {
@@ -495,12 +485,10 @@ async fn acquire_connection(
     }
 }
 
-/// Dials every candidate address as soon as its source answers, and
-/// establishes the first dial that authenticates as `peer`.
-///
-/// Only that dial exchanges `Hello`; the others are dropped first. The peer
-/// counts a connection only after its `Hello`, so both ends keep this one
-/// instead of each keeping whichever address finished first for it.
+/// Only the first dial that authenticates as `peer` exchanges `Hello`; the
+/// others are dropped first. The peer counts a connection only after its
+/// `Hello`, so both ends keep this one instead of each keeping whichever
+/// address finished first for it.
 async fn dial_candidates(
     endpoint: &Arc<FlowEndpoint>,
     peer: &PeerConfig,

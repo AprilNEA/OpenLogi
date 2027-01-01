@@ -22,10 +22,8 @@ pub const MAX_BUTTONS: u8 = 16;
 #[derive(Feature)]
 #[creatable(id = 0x8110, version = 0)]
 pub struct MouseButtonSpyFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<MouseButtonSpyEvent>,
 }
 

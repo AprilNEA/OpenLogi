@@ -32,9 +32,8 @@ fn the_shared_catalog_is_wired_up() {
     assert_ne!(rust_i18n::t!(KEY), KEY);
 }
 
-/// A notice names a device that has no name by its kind. A kind whose key is
-/// missing from the catalog would show the raw key on screen, so resolve each
-/// one. The other locales are held to the same keys by `catalog_parity`.
+/// A kind whose key is missing from the catalog would show the raw key on
+/// screen. The other locales are held to the same keys by `catalog_parity`.
 #[test]
 fn every_device_kind_has_a_name_to_fall_back_to() {
     use openlogi_core::device::DeviceKind;
@@ -121,7 +120,7 @@ fn close_all_windows(cx: &mut gpui::TestAppContext) {
 
 fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
     openlogi_ipc::ActionRingInvocation {
-        session_id: 7,
+        session_id: openlogi_ipc::ActionRingSessionId::new(7),
         slots: [(
             openlogi_core::binding::ActionRingSlot::Top,
             openlogi_ipc::ActionRingPresentation {
@@ -162,9 +161,10 @@ fn open_all_four_and_read_titles(
     let invocation = test_invocation();
     let shelf = Rc::new(RefCell::new(crate::notice::NoticeShelf::default()));
 
-    let ring_handle = cx.update(|cx| {
-        crate::ring::open_windows(
-            cx,
+    let mut app = cx.to_async();
+    let (ring_handle, notice_handle) = cx.foreground_executor().block_test(async {
+        let ring = crate::ring::open_windows(
+            &mut app,
             vec![vec![(
                 crate::ring::ring_window_options(),
                 crate::ring::Placement::Window,
@@ -173,18 +173,19 @@ fn open_all_four_and_read_titles(
             &commands,
             &live_session,
         )
-        .expect("ring window should open")
-    });
-    cx.update(|cx| crate::backlight::present(cx, backlight));
-    cx.update(|cx| crate::lock_key::present(cx, Some(lock_change)));
-    let notice_handle = cx.update(|cx| {
-        crate::notice::open_window(
-            cx,
+        .await
+        .expect("ring window should open");
+        crate::backlight::present(&mut app, backlight).await;
+        crate::lock_key::present(&mut app, Some(lock_change)).await;
+        let notice = crate::notice::open_window(
+            &mut app,
             vec![crate::notice::notice_window_options()],
             &shelf,
             notice_cards,
         )
-        .expect("notice window should open")
+        .await
+        .expect("notice window should open");
+        (ring, notice)
     });
 
     let backlight_handle = cx.update(|cx| {
@@ -216,7 +217,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
 
     let backlight = BacklightObservation {
         generation: 1,
-        current_level: 3,
+        current_level: 3.into(),
         levels: 7,
         visible: true,
     };
@@ -275,12 +276,13 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
             "wrong window titles for locale {code}"
         );
 
-        // Verify live re-titling when updating already-open indicator windows
-        // after switching locale.
         if code == "en" {
             rust_i18n::set_locale("zh-CN");
-            cx.update(|cx| crate::backlight::present(cx, &backlight));
-            cx.update(|cx| crate::lock_key::present(cx, Some(lock_change)));
+            let mut app = cx.to_async();
+            cx.foreground_executor().block_test(async {
+                crate::backlight::present(&mut app, &backlight).await;
+                crate::lock_key::present(&mut app, Some(lock_change)).await;
+            });
             assert_eq!(
                 open_window_title(cx, backlight_handle),
                 Some("OpenLogi 背光".to_string())
@@ -304,9 +306,10 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
     let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
     let invocation = test_invocation();
 
-    cx.update(|cx| {
-        crate::ring::open_windows(
-            cx,
+    let mut app = cx.to_async();
+    cx.foreground_executor()
+        .block_test(crate::ring::open_windows(
+            &mut app,
             vec![vec![
                 (
                     crate::ring::ring_window_options(),
@@ -320,9 +323,8 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
             &invocation,
             &commands,
             &live_session,
-        )
+        ))
         .expect("primary ring window should open");
-    });
 
     let ring_handles: Vec<_> = cx.update(|cx| {
         cx.windows()

@@ -1,7 +1,7 @@
 //! `RawHidChannel` implementation over `async-hid`.
 //!
 //! `hidpp` derives short/long-report support by reading the HID report
-//! descriptor, but `async-hid 0.4` only exposes descriptors on Linux. We avoid
+//! descriptor, but `async-hid` does not expose descriptors. We avoid
 //! that path by pre-filtering to the Logitech HID++ vendor collections at
 //! enumeration time (see [`HIDPP_LONG_COLLECTIONS`]) and reporting support
 //! straight from [`hidpp::channel::RawHidChannel::supports_short_long_hidpp`]: USB / receiver
@@ -23,6 +23,7 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::async_trait;
 use hidpp::channel::{ChannelObserver, HidppChannel, RawHidChannel, RequestSwId, SwIdPolicy};
 use hidpp::nibble::U4;
+use openlogi_device_registry::{HidUsage, UsbId};
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -33,14 +34,9 @@ use openlogi_device::host_lock;
 use openlogi_device::write::matches_litra;
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, device_io_channel};
 
-/// Collapses `async-hid`'s error taxonomy into the backend-agnostic
-/// [`BackendError`] every caller above this module sees.
-///
-/// A named function, not a `From` impl: both types are foreign to this crate
-/// now that the contract lives in `openlogi-device`, which is the orphan rule
-/// saying out loud what the layering already did — an adapter belongs to the
-/// backend it adapts. `Disconnected` and `NotConnected` fold together; nothing
-/// above the transport acts on the distinction.
+/// A named function, not a `From` impl: both types are foreign to this crate,
+/// so the orphan rule forbids one. `Disconnected` and `NotConnected` fold
+/// together; nothing above the transport acts on the distinction.
 fn backend_error(error: async_hid::HidError) -> BackendError {
     match error {
         async_hid::HidError::Disconnected | async_hid::HidError::NotConnected => {
@@ -50,10 +46,10 @@ fn backend_error(error: async_hid::HidError) -> BackendError {
     }
 }
 
-/// Classify a failed device open. On macOS `IOHIDDeviceOpen` denies silently —
-/// the error is indistinguishable from exclusive access — so fold the Input
-/// Monitoring state into the message: it is the difference between "grant the
-/// permission" and "close the other app, or log out and back in".
+/// On macOS `IOHIDDeviceOpen` denies silently — the error is indistinguishable
+/// from exclusive access — so fold the Input Monitoring state into the message:
+/// it is the difference between "grant the permission" and "close the other
+/// app, or log out and back in".
 #[cfg(not(target_os = "windows"))]
 fn open_error(error: async_hid::HidError) -> BackendError {
     match backend_error(error) {
@@ -87,10 +83,9 @@ const GRANTED_OPEN_HINT: &str = "Input Monitoring is granted to this process —
      Devices, turn off \"Modify events\" for this device), or macOS is serving a stale \
      permission session (log out and back in)";
 
-/// Where a missing Input Monitoring grant has to be made. macOS judges the
-/// responsible process: the agent helper's own bundle for the shipped agent,
-/// but the launching app — usually a terminal — for a CLI command that opens
-/// devices directly.
+/// macOS judges the responsible process: the agent helper's own bundle for the
+/// shipped agent, but the launching app — usually a terminal — for a CLI
+/// command that opens devices directly.
 #[cfg(any(target_os = "macos", test))]
 fn missing_grant_hint(process_is_agent: bool) -> String {
     let target = if process_is_agent {
@@ -104,7 +99,6 @@ fn missing_grant_hint(process_is_agent: bool) -> String {
     )
 }
 
-/// Whether this process is the agent helper, by its executable name.
 #[cfg(target_os = "macos")]
 fn process_is_agent() -> bool {
     std::env::current_exe().is_ok_and(|exe| {
@@ -123,20 +117,28 @@ fn node_id(info: &DeviceInfo) -> NodeId {
     NodeId::from(format!("{:?}", info.id))
 }
 
-/// Restates an `async-hid` node as the backend-agnostic [`NodeInfo`] every
-/// layer above this module stores, filters and routes on.
 fn node_info(info: &DeviceInfo) -> NodeInfo {
-    {
-        NodeInfo {
-            id: node_id(info),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
-            usage_page: info.usage_page,
-            usage_id: info.usage_id,
-            name: info.name.clone(),
-            manufacturer: info.manufacturer.clone(),
-            serial_number: info.serial_number.clone(),
-        }
+    NodeInfo {
+        id: node_id(info),
+        usb: usb_id(info),
+        usage: hid_usage(info),
+        name: info.name.clone(),
+        manufacturer: info.manufacturer.clone(),
+        serial_number: info.serial_number.clone(),
+    }
+}
+
+fn usb_id(info: &DeviceInfo) -> UsbId {
+    UsbId {
+        vendor: info.vendor_id,
+        product: info.product_id,
+    }
+}
+
+fn hid_usage(info: &DeviceInfo) -> HidUsage {
+    HidUsage {
+        page: info.usage_page,
+        id: info.usage_id,
     }
 }
 
@@ -161,12 +163,9 @@ fn node_info(info: &DeviceInfo) -> NodeInfo {
 /// same everywhere. The cost is one id of fifteen.
 const LINUX_KERNEL_SW_ID: u8 = 0x01;
 
-/// The software ids a channel can lease: every nonzero id above
-/// [`LINUX_KERNEL_SW_ID`].
 const LEASABLE_SW_IDS: RangeInclusive<u8> = LINUX_KERNEL_SW_ID + 1..=0x0f;
 
-/// The HID++ software ids ([`LEASABLE_SW_IDS`]) leased by this process's
-/// channels, as `(node lock name, id)` — see [`sw_id_lock_name`].
+/// `(node lock name, id)` — see [`sw_id_lock_name`].
 ///
 /// HID++ correlates request/response by `(device, feature, function, software_id)`.
 /// Every open of the same physical HID node gets a private pending queue but
@@ -191,15 +190,11 @@ const LEASABLE_SW_IDS: RangeInclusive<u8> = LINUX_KERNEL_SW_ID + 1..=0x0f;
 /// alone, which is process-unique only.
 static SW_ID_LEASES: StdMutex<BTreeSet<(String, u8)>> = StdMutex::new(BTreeSet::new());
 
-/// One channel's software id on one node, held for the channel's lifetime.
-/// Dropping it returns the id.
 struct SwIdLease {
     id: RequestSwId,
-    /// This lease's [`SW_ID_LEASES`] entry.
     key: (String, u8),
-    /// The exclusive OS lock on the id's file, held only to be dropped. `None`
-    /// when the lock directory was unusable: the id is then unique to this
-    /// process only.
+    /// Held only to be dropped. `None` when the lock directory was unusable: the id
+    /// is then unique to this process only.
     _lock: Option<host_lock::HostLock>,
 }
 
@@ -218,8 +213,7 @@ impl Drop for SwIdLease {
     }
 }
 
-/// Whether the lock-directory fallback has been reported. It is reported once:
-/// the condition is per-host, not per-open.
+/// Reported once: the condition is per-host, not per-open.
 static SW_ID_LOCK_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
 mod hotplug;
@@ -237,7 +231,12 @@ use windows::WindowsHidppChannel;
 #[cfg(test)]
 use windows::normalize_collection_path;
 
-/// HID++ long-report vendor collections, as `(usage_page, usage_id, long_only)`.
+struct HidppCollection {
+    usage: HidUsage,
+    long_only: bool,
+}
+
+/// HID++ long-report vendor collections and their report-width policy.
 ///
 /// Logitech exposes its HID++ long-report (report id `0x11`) under a
 /// vendor-defined HID collection, but the page differs by transport:
@@ -257,16 +256,32 @@ use windows::normalize_collection_path;
 /// the G733 headset's interface are long-only; USB / receiver / wired-keyboard
 /// devices carry both. On Windows a long-only collection is therefore never
 /// paired with a short sibling collection.
-/// Keeping the flag in this table means a new long-only transport is a
-/// single-line addition here, with no second site to update.
 ///
 /// Filtering on these pairs gives us one HID node per physical HID++ device on
-/// every supported OS, without reading report descriptors (`async-hid 0.4`
-/// only exposes those on Linux).
-const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
-    (0xff00, 0x0002, false),
-    (0xff43, 0x0202, true),
-    (0xff43, 0x0602, false),
+/// every supported OS, without reading report descriptors (which `async-hid`
+/// does not expose).
+const HIDPP_LONG_COLLECTIONS: [HidppCollection; 4] = [
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
+        long_only: false,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0202,
+        },
+        long_only: true,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0602,
+        },
+        long_only: false,
+    },
     // Wired MX Creative Keypad. Only this vendor pair is listed so the device
     // enumerates as one HID++ node. On macOS its five collections share one
     // registry entry and accept standard short/long framing on any handle
@@ -274,27 +289,27 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
     // image output 0x14 — ride this node too. Windows gives them the sibling
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
-    (0xff43, 0x1a02, false),
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x1a02,
+        },
+        long_only: false,
+    },
 ];
 
-/// Whether `(usage_page, usage_id)` is one of the HID++ long-report collections.
-fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_hidpp_long_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, _)| (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.usage == usage)
 }
 
-/// Whether the matched HID++ collection exposes only the long report, so short
-/// requests must be re-framed as long (done in the `hidpp` channel). `false` for
-/// pages not in [`HIDPP_LONG_COLLECTIONS`].
-fn is_long_only_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_long_only_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, long_only)| long_only && (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.long_only && collection.usage == usage)
 }
 
-/// Process-wide HID backend, created once and reused for every enumeration.
-///
 /// async-hid's macOS backend wraps an `IOHIDManager`; `HidBackend::default()`
 /// builds, schedules, and (on drop) cancels one. Building a fresh backend per
 /// reconciliation spun up and tore down an `IOHIDManager` repeatedly — needless
@@ -321,14 +336,12 @@ pub(crate) fn device_io_gate() -> DeviceIoGate {
     DEVICE_IO.1.clone()
 }
 
-/// Subscribe to the backend's node connect/disconnect events.
 pub(crate) fn watch_nodes()
 -> Result<impl Stream<Item = async_hid::DeviceEvent> + Send + Unpin, BackendError> {
     HID_BACKEND.watch().map_err(backend_error)
 }
 
-/// The vendor ids of the devices behind the node `id` names, or `None` when it
-/// could not be queried.
+/// `None` when the node could not be queried.
 pub(crate) async fn node_vendor_ids(
     id: &async_hid::DeviceId,
 ) -> Option<impl Iterator<Item = u16> + use<>> {
@@ -358,7 +371,7 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
             pid = format_args!("{:04x}", d.product_id),
             usage_page = format_args!("{:#06x}", d.usage_page),
             usage_id = format_args!("{:#06x}", d.usage_id),
-            matched = is_hidpp_long_collection(d.usage_page, d.usage_id),
+            matched = is_hidpp_long_collection(hid_usage(d)),
             "logitech HID node"
         );
     }
@@ -366,52 +379,37 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
     Ok(all)
 }
 
-/// Whether an enumerated node belongs to the HID++ channel path.
-///
 /// Wraps [`is_hidpp_candidate`] with the parts only this backend can answer:
 /// the platform node id needed to recognise a `hid-logitech-dj` child node.
 pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
     is_hidpp_candidate(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
+        usb_id(device),
+        hid_usage(device),
         is_receiver_child_node(&device.id),
     )
 }
 
-/// Whether an enumerated node belongs to the HID++ channel path.
-///
 /// Standalone drivers have precedence over the generic collection matcher. A
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
-fn is_hidpp_candidate(
-    vendor_id: u16,
-    product_id: u16,
-    usage_page: u16,
-    usage_id: u16,
-    receiver_child: bool,
-) -> bool {
-    vendor_id == LOGITECH_VENDOR_ID
-        && is_hidpp_long_collection(usage_page, usage_id)
-        && !matches_litra(vendor_id, product_id, usage_page, usage_id)
+fn is_hidpp_candidate(usb: UsbId, usage: HidUsage, receiver_child: bool) -> bool {
+    usb.vendor == LOGITECH_VENDOR_ID
+        && is_hidpp_long_collection(usage)
+        && !matches_litra(usb, usage)
         && !receiver_child
 }
 
-/// Returns `true` when a HID++ node is a virtual per-device interface created by
-/// the `hid-logitech-dj` kernel driver as a child of a Unifying or Bolt receiver.
+/// The `hid-logitech-dj` kernel driver gives each device paired to a Unifying
+/// or Bolt receiver its own hidraw node, whose sysfs path is a subdirectory of
+/// the receiver's HID device path. These nodes expose the same HID++
+/// long-report collection as the receiver, but HID++ communication must go
+/// through the receiver node, not these child nodes. Probing them directly
+/// causes long timeouts and produces no useful inventory.
 ///
-/// On Linux, each device paired to a Unifying receiver gets its own hidraw node
-/// whose sysfs path is a subdirectory of the receiver's HID device path. These
-/// nodes expose the same HID++ long-report collection as the receiver, but HID++
-/// communication must go through the receiver node, not these child nodes.
-/// Probing them directly causes long timeouts and produces no useful inventory.
-///
-/// Detection: the sysfs path of a child node looks like
+/// A child node's sysfs path looks like
 /// `.../0003:046D:C52B.0009/0003:046D:4076.000A`
-/// while the receiver itself ends at `…/0003:046D:C52B.0009`. We check whether
-/// any known receiver PID appears as a *parent directory* component in the path.
+/// while the receiver itself ends at `…/0003:046D:C52B.0009`.
 #[cfg(target_os = "linux")]
 fn is_receiver_child_node(id: &async_hid::DeviceId) -> bool {
     use async_hid::DeviceId;
@@ -428,16 +426,15 @@ fn is_receiver_child_node(id: &async_hid::DeviceId) -> bool {
     is_receiver_child_sysfs_path(&real_path.to_string_lossy())
 }
 
-/// Determines whether a resolved sysfs path belongs to a device that is a
-/// child of a known receiver. Separated from `is_receiver_child_node` so it
-/// can be unit-tested without filesystem access.
+/// Separated from `is_receiver_child_node` so it can be unit-tested without
+/// filesystem access.
 #[cfg(any(target_os = "linux", test))]
 fn is_receiver_child_sysfs_path(path: &str) -> bool {
     // Build parent-component markers from the canonical receiver registry so
     // adding a new receiver identity only needs to be done in one place.
     // The kernel HID device name format is "BUS:VID:PID.IFACE" with uppercase hex.
     crate::RECEIVERS.iter().any(|receiver| {
-        let marker = format!(":{:04X}:{:04X}.", receiver.vendor_id, receiver.product_id);
+        let marker = format!(":{:04X}:{:04X}.", receiver.usb.vendor, receiver.usb.product);
         // A parent component contains the marker followed by at least one
         // more "/" — it is not the terminal component of the path.
         path.find(&marker)
@@ -450,16 +447,12 @@ fn is_receiver_child_node(_id: &async_hid::DeviceId) -> bool {
     false
 }
 
-/// The host lock name of software id `id` on `node`: the node's own lock name
-/// (see [`host_lock::node_lock_name`]) with the id appended, so the file sits
-/// beside the node's register-phase lock and is unique to the node.
+/// Extends the node's own lock name (see [`host_lock::node_lock_name`]), so the
+/// file sits beside the node's register-phase lock and is unique to the node.
 fn sw_id_lock_name(node: &NodeId, id: u8) -> String {
     format!("{}-sw-{id:02}", host_lock::node_lock_name(node))
 }
 
-/// Lease one software id in [`LEASABLE_SW_IDS`] on `node` that no channel of
-/// this process and no other OpenLogi process holds, or `None` if every one
-/// is taken.
 fn try_lease_sw_id(node: &NodeId) -> Option<SwIdLease> {
     let node_name = host_lock::node_lock_name(node);
     let mut leases = SW_ID_LEASES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -494,9 +487,6 @@ fn try_lease_sw_id(node: &NodeId) -> Option<SwIdLease> {
     None
 }
 
-/// Give `channel` a fixed software id on `node` for its lifetime, or refuse
-/// when every id in [`LEASABLE_SW_IDS`] is leased.
-///
 /// The `Leased` policy is fixed-id by construction — rotation cannot be
 /// combined with it, which is the point: concurrent channels that share a
 /// rotating `1..=15` sequence eventually reuse the same id and cross-match.
@@ -518,24 +508,8 @@ fn configure_channel_sw_ids(channel: &mut HidppChannel, node: &NodeId) -> Result
     Ok(())
 }
 
+/// `observer` is installed before the channel's reader thread starts.
 pub(crate) async fn open_hidpp_channel(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, None).await
-}
-
-/// Open a native HID++ channel with `observer` installed before the channel's
-/// reader thread starts.
-pub(crate) async fn open_hidpp_channel_with_observer(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-    observer: Arc<dyn ChannelObserver>,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, Some(observer)).await
-}
-
-async fn open_hidpp_channel_inner(
     dev: &async_hid::Device,
     device_io: DeviceIoGate,
     observer: Option<Arc<dyn ChannelObserver>>,
@@ -549,47 +523,28 @@ async fn open_hidpp_channel_inner(
     // route by report id (see WindowsHidppChannel). Elsewhere one node carries
     // both reports (or is long-only), handled by AsyncHidChannel.
     #[cfg(target_os = "windows")]
-    {
-        let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
-            .await
-            .map_err(backend_error)?;
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        Ok(Some(channel))
-    }
+    let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
+        .await
+        .map_err(backend_error)?;
 
     #[cfg(not(target_os = "windows"))]
-    {
+    let raw = {
         let (reader, writer) = dev.open().await.map_err(open_error)?;
         device_io.ensure_allowed()?;
-        // BLE-direct devices expose only the long HID++ report; flag the channel so
-        // it advertises short-unsupported and the `hidpp` channel up-converts shorts.
-        let long_only = is_long_only_collection(info.usage_page, info.usage_id);
-        let raw = AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io);
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        // Logged once per actual open. The inventory watcher reuses channels across
-        // reconciliations, so a steadily-connected device should log this on first
-        // sight (and on reconnect) only — not every pass.
-        debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
-        Ok(Some(channel))
-    }
+        let long_only = is_long_only_collection(hid_usage(&info));
+        AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io)
+    };
+    let mut channel = match hidpp_channel_from_raw(raw, observer).await {
+        Ok(channel) => channel,
+        Err(error) => {
+            debug!(name = %info.name, ?error, "not a HID++ channel");
+            return Ok(None);
+        }
+    };
+    configure_channel_sw_ids(&mut channel, &node_id(&info))?;
+    // The inventory watcher reuses channels, so log actual opens only.
+    debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
+    Ok(Some(Arc::new(channel)))
 }
 
 pub(crate) async fn hidpp_channel_from_raw(
@@ -611,15 +566,14 @@ mod sw_id_lease_tests {
 
     use super::{LEASABLE_SW_IDS, SW_ID_LEASES, sw_id_lock_name, try_lease_sw_id};
 
-    /// A node no real device has, unique to this process and test, so tests
-    /// neither lease each other's ids nor a running agent's.
+    /// Unique to this process and test, so tests neither lease each other's ids nor
+    /// a running agent's.
     fn node(tag: &str) -> NodeId {
         NodeId::from(format!("sw-id-lease-test-{}-{tag}", std::process::id()))
     }
 
-    /// A leased id's lock file is held for as long as the lease lasts, as seen
-    /// through a second open of the file — a separate open file description,
-    /// which is exactly what another process holds.
+    /// A second open of the file is a separate open file description, which is
+    /// exactly what another process holds.
     #[test]
     fn lease_holds_the_ids_os_lock_until_dropped() {
         let node = node("hold");
@@ -644,7 +598,6 @@ mod sw_id_lease_tests {
             .expect("dropping the lease releases the OS lock");
     }
 
-    /// An id whose lock another process holds is skipped, not shared.
     #[test]
     fn lease_skips_an_id_held_by_another_process() {
         let node = node("skip");
@@ -663,9 +616,8 @@ mod sw_id_lease_tests {
         drop(foreign);
     }
 
-    /// The kernel's `hid-logitech-hidpp` sends every request with software id
-    /// 1, outside any lease, so the pool never hands that id out: not first
-    /// on a fresh node, and not once every other id is taken (#2376).
+    /// The kernel's `hid-logitech-hidpp` sends every request with software id 1,
+    /// outside any lease (#2376).
     #[test]
     fn the_pool_never_leases_the_linux_kernels_sw_id() {
         let node = node("kernel");
@@ -693,8 +645,7 @@ mod sw_id_lease_tests {
         drop(c);
     }
 
-    /// Ids are per node: another node's report stream cannot cross-match, so
-    /// exhausting one node's pool must not refuse an open on another.
+    /// Another node's report stream cannot cross-match.
     #[test]
     fn unrelated_nodes_do_not_share_one_pool() {
         let left = node("left");
@@ -721,9 +672,6 @@ pub(crate) struct AsyncHidChannel {
     info: DeviceInfo,
     connected: AtomicBool,
     device_io: DeviceIoGate,
-    /// Whether the device exposes only the long HID++ report (a BLE-direct
-    /// peripheral on macOS). Reported via `supports_short_long_hidpp` so the
-    /// `hidpp` channel up-converts outgoing short messages to long.
     long_only: bool,
 }
 
@@ -805,11 +753,13 @@ impl RawHidChannel for AsyncHidChannel {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        // USB / receiver collections carry both reports; BLE-direct collections
-        // are long-only (no short report on macOS), where the `hidpp` channel
-        // up-converts outgoing short messages to long.
-        Some((!self.long_only, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(if self.long_only {
+            HidppReportSupport::Long
+        } else {
+            HidppReportSupport::ShortAndLong
+        })
     }
 
     async fn get_report_descriptor(

@@ -6,8 +6,6 @@ use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_hid::{BacklightChange, BacklightState, DeviceRoute, WriteError};
 use tokio::sync::Mutex;
 
-/// Keep the ordered hardware attempt and its settings invalidation together,
-/// independently of the requesting client's lifetime.
 pub(crate) async fn write(
     orchestrator: Arc<Mutex<Orchestrator>>,
     shared: &SharedHandles,

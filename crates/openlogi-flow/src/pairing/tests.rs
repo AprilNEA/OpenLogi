@@ -42,7 +42,6 @@ fn sessions() -> (PairingSession, PairingSession) {
     )
 }
 
-/// Drives both sides to `Prompted` with an optional responder timeout.
 fn prompted_pair(now: Instant, timeout: Option<Duration>) -> (PairingSession, PairingSession) {
     let (mut initiator, mut responder) = sessions();
     let start = initiator.start(INITIATOR_NONCE).unwrap();
@@ -60,7 +59,6 @@ fn commit_reveal_agrees_on_one_code_and_pairs() {
     let now = Instant::now();
     let (mut initiator, mut responder) = sessions();
     let start = initiator.start(INITIATOR_NONCE).unwrap();
-    assert_eq!(initiator.role(), Some(PairingRole::Initiator));
     assert_eq!(
         start.nonce_commitment,
         NonceCommitment::commit(INITIATOR_KEY, RESPONDER_KEY, INITIATOR_NONCE)
@@ -71,7 +69,6 @@ fn commit_reveal_agrees_on_one_code_and_pairs() {
     let prompted = responder
         .receive_start(&start, RESPONDER_NONCE, now, None)
         .unwrap();
-    assert_eq!(responder.role(), Some(PairingRole::Responder));
     assert_eq!(prompted.nonce, RESPONDER_NONCE.as_bytes().to_vec());
     assert_eq!(
         responder.state(),
@@ -605,7 +602,6 @@ fn persistence_failure_keeps_the_ceremony_unpaired() {
     assert_ne!(initiator.state(), PairingState::Paired);
 }
 
-/// Runs a ceremony between two arbitrary sessions and returns both codes.
 fn codes(mut initiator: PairingSession, mut responder: PairingSession) -> (SasCode, SasCode) {
     let now = Instant::now();
     let start = initiator.start(INITIATOR_NONCE).unwrap();

@@ -21,7 +21,6 @@ use xshell::{Shell, cmd};
 use crate::support::info_plist::{self, BundleVersions};
 use crate::support::update_feed::{self, MacArch, SPARKLE_PUBLIC_KEY_ENV as PUBLIC_KEY_ENV};
 
-/// The Sparkle release the bundle embeds.
 const VERSION: &str = "2.10.0";
 /// SHA-256 of that release's `Sparkle-<VERSION>.tar.xz` from GitHub.
 const ARCHIVE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c";
@@ -29,8 +28,6 @@ const ARCHIVE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042a
 /// Sparkle 2's framework version directory.
 const FRAMEWORK_VERSION: &str = "B";
 
-/// What the embedded Sparkle is told: the feed it reads and the key every
-/// update it installs must be signed with.
 #[derive(Debug)]
 pub(crate) struct Feed {
     url: String,
@@ -38,8 +35,11 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    /// The feed for `arch`'s bundle on the update host at `base_url`.
-    pub(crate) fn new(public_key: &str, base_url: &str, arch: MacArch) -> Result<Self> {
+    pub(crate) fn new(
+        public_key: &str,
+        base_url: &update_feed::UpdateHost,
+        arch: MacArch,
+    ) -> Result<Self> {
         let public_key = public_key.trim();
         let decoded = BASE64
             .decode(public_key)
@@ -52,12 +52,11 @@ impl Feed {
             decoded.len()
         );
         Ok(Self {
-            url: update_feed::appcast_url(base_url, arch),
+            url: base_url.appcast_url(arch),
             public_key: public_key.to_owned(),
         })
     }
 
-    /// The `Info.plist` entries that configure Sparkle.
     fn info_plist_entries(&self) -> [(&'static str, Value); 6] {
         [
             ("SUFeedURL", Value::String(self.url.clone())),
@@ -81,14 +80,12 @@ impl Feed {
     }
 }
 
-/// `Sparkle.framework` inside `app`.
 pub(super) fn framework(app: &Path) -> PathBuf {
     app.join("Contents/Frameworks/Sparkle.framework")
 }
 
-/// Sparkle's code in the inside-out order `codesign` must seal it, each with
-/// the hardened runtime and no `--deep` (Sparkle's own instructions); empty
-/// when `app` embeds no Sparkle.
+/// `codesign` must seal Sparkle's code in this inside-out order, each with the
+/// hardened runtime and no `--deep` (Sparkle's own instructions).
 pub(super) fn code_inside_out(app: &Path) -> Vec<PathBuf> {
     let framework = framework(app);
     if !framework.exists() {
@@ -102,9 +99,8 @@ pub(super) fn code_inside_out(app: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Embed the pinned Sparkle.framework into `app` and point it at `feed`,
-/// after checking that `app` carries `versions`. Runs before signing: the
-/// bundle's signature seals both.
+/// Runs before signing: the bundle's signature seals the framework and the feed
+/// keys.
 pub(super) fn embed(root: &Path, app: &Path, feed: &Feed, versions: &BundleVersions) -> Result<()> {
     println!("==> Sparkle {VERSION} ({})", feed.url);
     let release = fetch_release(root)?;
@@ -140,8 +136,6 @@ pub(super) fn embed(root: &Path, app: &Path, feed: &Feed, versions: &BundleVersi
     configure(&app.join("Contents/Info.plist"), feed, versions)
 }
 
-/// Stamp `feed`'s keys into `info_plist` and read every one back, after
-/// checking the bundle version Sparkle will compare.
 fn configure(info_plist: &Path, feed: &Feed, versions: &BundleVersions) -> Result<()> {
     // Sparkle offers an update only when the appcast's `sparkle:version` — the
     // release's build version — is newer than `CFBundleVersion`. cargo-bundle's
@@ -167,9 +161,8 @@ fn configure(info_plist: &Path, feed: &Feed, versions: &BundleVersions) -> Resul
     Ok(())
 }
 
-/// Unpack the pinned Sparkle release under `target/sparkle`, downloading it
-/// first unless a copy with the pinned hash is already there. Unpacks afresh
-/// every time, so nothing left in that directory can reach the bundle.
+/// Unpacks afresh every time, so nothing left in `target/sparkle` can reach the
+/// bundle.
 pub(crate) fn fetch_release(root: &Path) -> Result<PathBuf> {
     let dir = root.join("target/sparkle");
     fs_err::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;

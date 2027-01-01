@@ -1,5 +1,3 @@
-//! Force-button wire exchanges and capability-bound write regressions.
-
 use std::sync::Arc;
 
 use super::{
@@ -10,19 +8,25 @@ use crate::{
     channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
     feature::{CreatableFeature, registry},
     nibble::U4,
-    protocol::v20::{Hidpp20Error, Message, MessageHeader},
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error, Message, MessageHeader},
+    },
 };
 
 async fn device() -> (ForceSensingButtonFeature, MockRawHidHandle) {
     let (raw, handle) = MockRawHidChannel::new();
     let channel = Arc::new(channel_with_reader(raw).await);
-    (ForceSensingButtonFeature::new(channel, 3, 6), handle)
+    (
+        ForceSensingButtonFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(6)),
+        handle,
+    )
 }
 
 fn header(function: u8) -> MessageHeader {
     MessageHeader {
-        device_index: 3,
-        feature_index: 6,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(6),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(1),
     }
@@ -48,7 +52,7 @@ fn registry_provides_the_version_zero_implementation() {
     futures::executor::block_on(async {
         let (raw, _) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let (id, _) = (versions[0].producer)(channel, 3, 6);
+        let (id, _) = (versions[0].producer)(channel, DeviceIndex::new(3), FeatureIndex::new(6));
         assert_eq!(id, std::any::TypeId::of::<ForceSensingButtonFeature>());
     });
 }

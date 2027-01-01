@@ -1,7 +1,3 @@
-//! The link that Logi Options+ stores between a keyboard and the pointing
-//! devices that follow it, in the `ChangeHost` (`0x1814`) cookies of each
-//! pointing device.
-//!
 //! REVERSE-ENGINEERED from Logi Options+ 2.8 (`feature_1814_change_host`):
 //!
 //! - Options+ links a pointing device to a keyboard: it writes the
@@ -29,6 +25,8 @@ use hidpp::{
         change_host::{ANNOUNCEMENT_MIN_VERSION, ChangeHostFeature},
     },
 };
+use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 
 use super::{HostSwitchError, timed_hidpp};
 use crate::SharedChannel;
@@ -44,16 +42,11 @@ use crate::SharedChannel;
 pub struct LeadCookie(NonZeroU8);
 
 impl LeadCookie {
-    /// The byte for the keyboard whose `0x0003` unit ID is `unit_id`.
-    ///
-    /// Returns `None` for a zero unit ID, which names no keyboard, and for a
-    /// unit ID whose hash is 0: Options+ reads a zero cookie as "not linked".
+    /// `None` for a zero unit ID, which names no keyboard, and for a unit ID
+    /// whose hash is 0: Options+ reads a zero cookie as "not linked".
     #[must_use]
-    pub fn for_unit_id(unit_id: [u8; 4]) -> Option<Self> {
-        let serial = u32::from_be_bytes(unit_id);
-        if serial == 0 {
-            return None;
-        }
+    pub fn for_unit_id(unit_id: UnitId) -> Option<Self> {
+        let serial = u32::from_be_bytes(unit_id.known()?.into_inner());
         let hash = serial
             .to_string()
             .bytes()
@@ -78,8 +71,7 @@ pub enum FollowerLink {
         /// The number of cookies written.
         slots: usize,
     },
-    /// A cookie holds the byte of another keyboard, so OpenLogi wrote
-    /// nothing.
+    /// A cookie holds the byte of another keyboard, so nothing was written.
     LinkedToAnotherKeyboard {
         /// The byte that the device holds.
         cookie: u8,
@@ -106,10 +98,6 @@ pub enum FollowerRelease {
 
 /// Link the pointing device on `shared` to the keyboard of `lead`.
 ///
-/// The keyboard's byte goes into each cookie that holds 0, and only when no
-/// cookie holds the byte of another keyboard. A cookie that already holds the
-/// byte is not written again.
-///
 /// # Errors
 ///
 /// Returns [`HostSwitchError`] when the device does not answer, a HID++
@@ -133,9 +121,7 @@ pub async fn link_follower_cookies_on(
     Ok(FollowerLink::Linked { slots: slots.len() })
 }
 
-/// Clear the link between the pointing device on `shared` and the keyboard
-/// of `lead`: each cookie that holds the keyboard's byte gets 0. Cookies of
-/// other keyboards stay.
+/// Unlink the pointing device on `shared` from the keyboard of `lead`.
 ///
 /// # Errors
 ///
@@ -155,14 +141,12 @@ pub async fn release_follower_cookies_on(
     Ok(FollowerRelease::Released { slots: slots.len() })
 }
 
-/// The cookies of one pointing device, read once.
 struct FollowerCookies {
     feature: Arc<ChangeHostFeature>,
     values: Vec<u8>,
 }
 
 impl FollowerCookies {
-    /// `None` when the device has no `ChangeHost` of version 2 or later.
     async fn open(shared: &SharedChannel) -> Result<Option<Self>, HostSwitchError> {
         let mut device = timed_hidpp(
             "opening linked device",
@@ -187,11 +171,11 @@ impl FollowerCookies {
         Ok(Some(Self { feature, values }))
     }
 
-    async fn write(&self, slots: &[u8], cookie: u8) -> Result<(), HostSwitchError> {
+    async fn write(&self, slots: &[HostSlot], cookie: u8) -> Result<(), HostSwitchError> {
         for &slot in slots {
             timed_hidpp(
                 "writing follower cookie",
-                self.feature.set_cookie(slot, cookie),
+                self.feature.set_cookie(slot.get(), cookie),
             )
             .await?;
         }
@@ -203,7 +187,7 @@ impl FollowerCookies {
 enum LinkPlan {
     Linked,
     LinkedToAnotherKeyboard(u8),
-    Fill(Vec<u8>),
+    Fill(Vec<HostSlot>),
 }
 
 fn link_slots(cookies: &[u8], lead: LeadCookie) -> LinkPlan {
@@ -221,21 +205,23 @@ fn link_slots(cookies: &[u8], lead: LeadCookie) -> LinkPlan {
     }
 }
 
-fn release_slots(cookies: &[u8], lead: LeadCookie) -> Vec<u8> {
+fn release_slots(cookies: &[u8], lead: LeadCookie) -> Vec<HostSlot> {
     slots_holding(cookies, lead.get())
 }
 
-fn slots_holding(cookies: &[u8], value: u8) -> Vec<u8> {
-    (0..=u8::MAX)
+fn slots_holding(cookies: &[u8], value: u8) -> Vec<HostSlot> {
+    (0..u8::MAX)
         .zip(cookies)
         .filter(|&(_, &cookie)| cookie == value)
-        .map(|(slot, _)| slot)
+        .filter_map(|(slot, _)| HostSlot::new(slot))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{LeadCookie, LinkPlan, link_slots, release_slots};
+    use openlogi_core::device::UnitId;
+    use openlogi_core::hid::HostSlot;
 
     fn lead(byte: u8) -> LeadCookie {
         LeadCookie(std::num::NonZeroU8::new(byte).expect("test cookies are non-zero"))
@@ -252,7 +238,7 @@ mod tests {
             ([0x8a, 0x3f, 0x10, 0x02], 80),
         ] {
             assert_eq!(
-                LeadCookie::for_unit_id(unit_id).map(LeadCookie::get),
+                LeadCookie::for_unit_id(unit_id.into()).map(LeadCookie::get),
                 Some(byte),
                 "{unit_id:02x?}"
             );
@@ -261,18 +247,33 @@ mod tests {
 
     #[test]
     fn a_unit_id_that_cannot_be_told_from_unlinked_has_no_cookie() {
-        assert_eq!(LeadCookie::for_unit_id([0; 4]), None, "zero unit ID");
+        assert_eq!(
+            LeadCookie::for_unit_id(UnitId::UNKNOWN),
+            None,
+            "zero unit ID"
+        );
         // 275 hashes to 0, which Options+ reads as "not linked".
-        assert_eq!(LeadCookie::for_unit_id([0, 0, 1, 19]), None, "zero hash");
+        assert_eq!(
+            LeadCookie::for_unit_id([0, 0, 1, 19].into()),
+            None,
+            "zero hash"
+        );
     }
 
     #[test]
     fn linking_fills_only_zero_slots() {
         assert_eq!(
             link_slots(&[0, 0, 0], lead(7)),
-            LinkPlan::Fill(vec![0, 1, 2])
+            LinkPlan::Fill(vec![
+                HostSlot::new(0).unwrap(),
+                HostSlot::new(1).unwrap(),
+                HostSlot::new(2).unwrap()
+            ])
         );
-        assert_eq!(link_slots(&[7, 0, 7], lead(7)), LinkPlan::Fill(vec![1]));
+        assert_eq!(
+            link_slots(&[7, 0, 7], lead(7)),
+            LinkPlan::Fill(vec![HostSlot::new(1).unwrap()])
+        );
         assert_eq!(link_slots(&[7, 7, 7], lead(7)), LinkPlan::Linked);
     }
 
@@ -290,7 +291,10 @@ mod tests {
 
     #[test]
     fn releasing_clears_only_the_keyboard_byte() {
-        assert_eq!(release_slots(&[7, 9, 7], lead(7)), vec![0, 2]);
-        assert_eq!(release_slots(&[0, 9, 0], lead(7)), Vec::<u8>::new());
+        assert_eq!(
+            release_slots(&[7, 9, 7], lead(7)),
+            vec![HostSlot::new(0).unwrap(), HostSlot::new(2).unwrap()]
+        );
+        assert_eq!(release_slots(&[0, 9, 0], lead(7)), Vec::<HostSlot>::new());
     }
 }

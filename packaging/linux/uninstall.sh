@@ -26,8 +26,6 @@ done
 
 BINDIR="${PREFIX}/bin"
 
-# ── stop and disable the agent ────────────────────────────────────────────────
-
 # systemctl --user targets the session of whichever user is running this script.
 # When invoked via sudo, use SUDO_USER so the command targets the real user's
 # session, not root's (which has no agent running).
@@ -42,28 +40,21 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now openlogi-agent.service 2>/dev/null || true
 fi
 
-# ── remove binaries ───────────────────────────────────────────────────────────
-
 echo "Removing binaries …"
 sudo rm -f "${BINDIR}/openlogi" "${BINDIR}/openlogi-desktop" \
   "${BINDIR}/openlogi-overlay" "${BINDIR}/openlogi-agent"
-
-# ── udev rules ────────────────────────────────────────────────────────────────
 
 echo "Removing udev rules …"
 sudo rm -f /etc/udev/rules.d/70-openlogi.rules
 if command -v udevadm >/dev/null 2>&1; then
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=hidraw
-  sudo udevadm trigger --subsystem-match=misc --attr-match=name=uinput 2>/dev/null || true
+  sudo udevadm trigger --subsystem-match=input
+  sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
 fi
-
-# ── systemd user unit ─────────────────────────────────────────────────────────
 
 echo "Removing systemd user unit …"
 sudo rm -f /usr/lib/systemd/user/openlogi-agent.service
-
-# ── desktop entry + icon ──────────────────────────────────────────────────────
 
 echo "Removing desktop entry and icon …"
 sudo rm -f /usr/share/applications/openlogi.desktop

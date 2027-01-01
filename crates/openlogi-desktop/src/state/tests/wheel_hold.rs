@@ -1,26 +1,17 @@
-//! Wheel-hold: the inspector's switch for Back/Forward persists a binding
-//! shape and reloads the agent; it needs measured raw-wheel support to turn
-//! on, and it lives only in the global profile.
 use openlogi_core::binding::{Binding, WheelHoldBinding};
 
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::Command;
 
-/// The known mouse, with or without raw wheel on Back/Forward.
 fn mouse_state(raw_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .virtual_thumbwheel = raw_wheel;
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -28,7 +19,8 @@ fn mouse_state(raw_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiv
 fn stored(state: &AppState, button: ButtonId) -> Option<Binding> {
     state
         .config
-        .stored_bindings(KNOWN_MOUSE_KEY)
+        .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+        .bindings
         .get(&button)
         .cloned()
 }
@@ -102,12 +94,14 @@ fn wheel_hold_turns_on_only_where_raw_wheel_was_measured() {
 
 #[test]
 fn a_carried_over_wheel_hold_turns_off_without_raw_wheel() {
-    let mut config = Config::ephemeral();
-    config.set_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.set_wheel_hold(ButtonId::Back, true);
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(config, &resolver, commands)
     });
     assert!(state.wheel_hold_buttons().contains(&ButtonId::Back));
@@ -115,7 +109,12 @@ fn a_carried_over_wheel_hold_turns_off_without_raw_wheel() {
     let _ = state.commit_wheel_hold(ButtonId::Back, false);
 
     assert!(state.wheel_hold_buttons().is_empty());
-    assert!(!state.config.is_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back));
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .is_wheel_hold(ButtonId::Back)
+    );
 }
 
 #[test]
@@ -126,7 +125,12 @@ fn wheel_hold_is_not_editable_from_an_app_profile() {
 
     let _ = state.commit_wheel_hold(ButtonId::Back, true);
 
-    assert!(!state.config.is_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back));
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .is_wheel_hold(ButtonId::Back)
+    );
     assert!(state.wheel_hold_buttons().is_empty());
     assert!(drain(&mut receiver).is_empty());
 }
@@ -140,7 +144,10 @@ fn only_back_and_forward_offer_wheel_hold() {
     {
         let _ = state.commit_wheel_hold(button, true);
         assert!(
-            !state.config.is_wheel_hold(KNOWN_MOUSE_KEY, button),
+            !state
+                .config
+                .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+                .is_wheel_hold(button),
             "{button:?} held the wheel"
         );
     }
@@ -182,14 +189,16 @@ fn wheel_hold_takes_the_button_out_of_gesture_mode() {
 
 #[test]
 fn the_wheel_hold_projection_follows_the_selected_device() {
-    let mut config = Config::ephemeral();
-    config.set_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Forward, true);
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.set_wheel_hold(ButtonId::Forward, true);
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut other = direct_inventory([0x11, 0x22, 0x33, 0x44]);
+    let mut other = direct_inventory([0x11, 0x22, 0x33, 0x44].into());
     other.receiver.product_id = 0xb037;
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0]), other],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()), other],
         ..Sources::in_memory(config, &resolver, commands)
     });
     let mut seen = Vec::new();

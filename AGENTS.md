@@ -33,6 +33,8 @@ access devices directly.
 | `crates/openlogi-camera` | Cross-platform Logitech UVC enumeration, capture, controls, and Camera-permission APIs |
 | `crates/openlogi-assets` | Device-render registry + cached fetch from OpenLogi asset mirrors |
 | `crates/openlogi-cli` | CLI dispatch: agent-backed inventory when available, plus direct hardware diagnostics |
+| `crates/openlogi-flow` | Flow peer protocol: protobuf messages, framing, pairing, identity, and QUIC transport |
+| `crates/openlogi-clipboard` | Plain-text OS clipboard access for Flow clipboard sync |
 | `crates/openlogi-hook` | OS input capture: CGEventTap / evdev+uinput / WH_MOUSE_LL |
 | `crates/openlogi-inject` | OS input synthesis: CGEvent + virtual HID keyboard / uinput+MPRIS / SendInput |
 | `crates/openlogi-agent-core` | Shared agent orchestration: hook runtime, HID++ writes, DPI cycle, Actions Ring session state |
@@ -150,7 +152,7 @@ A skipped job is **not** a pass. These procedures do not authorize a push.
 
 ## Rust standards
 
-Edition 2024, MSRV = current stable (1.99), one shared workspace lint table. The
+Edition 2024, MSRV = current stable (1.100), one shared workspace lint table. The
 floor tracks stable instead of trailing it — raise it the day a release ships
 something worth using, and run `devenv update rust-overlay` with it so the local
 toolchain stops being older than CI's. The full standards — the
