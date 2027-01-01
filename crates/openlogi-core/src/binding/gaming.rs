@@ -347,17 +347,17 @@ mod tests {
     fn g502_x_slots_match_the_hardware_dump() {
         let layout = GamingLayout::for_model_key("0c099").unwrap();
         assert_eq!(layout, &G502_X);
-        for (slot, button) in [
-            (3, ButtonId::Back),
-            (4, ButtonId::G6),
-            (5, ButtonId::Forward),
-            (6, ButtonId::WheelTiltLeft),
-            (7, ButtonId::WheelTiltRight),
-            (8, ButtonId::G9),
-            (9, ButtonId::G8),
-            (10, ButtonId::G7),
+        for (number, button) in [
+            (4, ButtonId::Back),
+            (5, ButtonId::G6),
+            (6, ButtonId::Forward),
+            (7, ButtonId::WheelTiltLeft),
+            (8, ButtonId::WheelTiltRight),
+            (9, ButtonId::G9),
+            (10, ButtonId::G8),
+            (11, ButtonId::G7),
         ] {
-            assert_eq!(layout.slot_of(button), Some(slot), "{button:?}");
+            assert_eq!(layout.button_for_g_number(number), Some(button));
         }
     }
 
