@@ -1,6 +1,6 @@
 ---
 name: gpui-kit
-description: 'How to build desktop applications with GPUI Kit, the Rust framework published as the gpui-kit crate (GPUI plus gpui_kit::component, gpui_kit::base, gpui_kit::assets). Use when setting up a gpui-kit app, choosing or using a component (Button, Input, Select, Dialog, Sheet, Tabs, Sidebar, List, DataTable, Tree, Chart, etc.), handling component state, theming, or window overlays, and for GPUI mechanics: actions and keybindings, async tasks, contexts, custom elements, entities, events, focus, global state, layout and styling, ElementId, and tests including UI integration testing. Holds the normative Coding Guides: read them before any architecture, state-ownership, public API, naming, or testing decision. Pairs with the gpui-kit-design-guides skill for the Design Guides.'
+description: 'How to build desktop applications with GPUI Kit, the Rust framework published as the gpui-kit crate (GPUI plus gpui_kit::component, gpui_kit::base, gpui_kit::assets). Use when setting up a gpui-kit app, choosing or using a component (Button, Input, Select, Dialog, Sheet, Tabs, Sidebar, List, DataTable, Tree, Chart, etc.), handling component state, theming, or window overlays, and for GPUI mechanics: actions and keybindings, async tasks, contexts, custom elements, entities, events, focus, global state, layout and styling, ElementId, and tests including UI integration testing and driving the running app for screenshots. Holds the normative Coding Guides: read them before any architecture, state-ownership, public API, naming, or testing decision. Pairs with the gpui-kit-design-guides skill for the Design Guides.'
 ---
 
 # GPUI Kit
@@ -97,13 +97,15 @@ Setup and examples: [references/usage.md](references/usage.md).
 
 ```rust
 use gpui_kit::*;
-use gpui_kit::component::Root;
 
 gpui_kit::application()
     .with_assets(gpui_kit::assets::Assets)
     .run(|cx| {
         gpui_kit::init(cx);                       // first, before anything else
-        // ... open_window(..., |window, cx| cx.new(|cx| Root::new(view, window, cx)))
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| AppView::new(window, cx))
+        })
+        .detach_and_log_err(cx);
     });
 ```
 
@@ -131,6 +133,7 @@ fetch the component's `.md` doc.
 | `Editor`      | `input::{Editor, EditorState}`                  | Stateful. Code editor, `tree-sitter` feature |
 | `NumberInput` | `input::{NumberInput, NumberInputEvent}`        | Stateful. Numeric with step                  |
 | `OtpInput`    | `input::OtpInput`                               | Stateful. One-time password                  |
+| `SpeechButton` | `speech::{SpeechButton, SpeechState}`          | Stateful. Dictation, `speech` feature        |
 | `Select`      | `select::{Select, SelectState}`                 | Stateful. Dropdown picker                    |
 | `Combobox`    | `combobox::{Combobox, ComboboxState}`           | Stateful. Searchable select                  |
 | `Checkbox`    | `checkbox::Checkbox`                            | Stateless. `on_click` receives `&bool`       |
@@ -142,6 +145,7 @@ fetch the component's `.md` doc.
 | `Stepper`     | `stepper::Stepper`                              | Stateless. Multi-step progress               |
 | `ColorPicker` | `color_picker::{ColorPicker, ColorPickerState}` | Stateful.                                    |
 | `DatePicker`  | `date_picker::{DatePicker, DatePickerState}`    | Stateful.                                    |
+| `TimeField`   | `time_field::{TimeField, TimeFieldState}`       | Stateful. Time of day, 24/12-hour            |
 | `Calendar`    | `calendar::{Calendar, CalendarState}`           | Stateful. Inline month view                  |
 | `Form`        | `form::{v_form, h_form, field}`                 | Layout container for form fields             |
 
@@ -196,6 +200,7 @@ fetch the component's `.md` doc.
 | `Collapsible`     | `collapsible::Collapsible`                                               | Single collapsible        |
 | `GroupBox`        | `group_box::GroupBox`                                                    | Labeled container         |
 | `Resizable`       | `resizable::{h_resizable, v_resizable, resizable_panel, ResizableState}` | Draggable split panes     |
+| `ResizeHandle`    | `resizable::{resize_handle, HandleEdge}`                                 | Standalone resize edge    |
 | `Scrollbar`       | `scroll::Scrollbar`                                                      | Custom scrollbar          |
 
 ### Data Display
@@ -203,6 +208,7 @@ fetch the component's `.md` doc.
 | Component         | Import                                          | Notes                         |
 | ----------------- | ----------------------------------------------- | ----------------------------- |
 | `DataTable`       | `table::{DataTable, TableState, TableDelegate}` | Stateful. Full-featured table |
+| `Diff`            | `diff::{Diff, DiffState, DiffFile}`           | Retained state, `RenderOnce` element. Readonly unified/Git diff display of one or more files, merge conflicts and source files; application supplies the patch |
 | `Table`           | `table::{Table, ...}`                           | Simpler table                 |
 | `VirtualList`     | `{v_virtual_list, h_virtual_list}`              | High-perf large lists         |
 | `List`            | `list::{List, ListState, ListDelegate}`         | Stateful. Searchable list     |
@@ -238,6 +244,31 @@ For unit tests, GPUI context tests or UI integration tests, read
 runnable UI flow, scoped native interactions, frame/async handling and the
 limits of accessibility and geometry assertions. Use the production view and
 verify the action's outcome through normal Rust assertions.
+
+## Checking a UI change in the running app
+
+After changing a visible surface, look at it in the real application with
+`gpui_kit::driver` instead of reasoning from the code alone. Give the
+application a `driver = ["gpui-kit/driver"]` feature, write a short script,
+and read the screenshots back:
+
+```sh
+cat > /tmp/check.txt <<'EOF'
+click label:Settings
+appearance dark
+screenshot /tmp/settings-dark.png
+appearance light
+screenshot /tmp/settings-light.png
+EOF
+GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1200x800 cargo run --features driver < /tmp/check.txt
+```
+
+Each line gets a one-line JSON reply; `find role:button` lists what selectors
+can reach, and failures list the visible labels. The driver needs a debug
+build (or the `driver-in-release` feature), does not move the user's pointer (nor take the foreground on macOS), and saves
+screenshots on macOS and Linux only. Use it to see the result; keep behavior
+that must stay correct in a UI integration test. The full protocol is at
+`https://gpui-kit.com/docs/driver.md`.
 
 ## GPUI References
 

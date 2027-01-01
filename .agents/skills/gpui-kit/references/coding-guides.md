@@ -1,14 +1,14 @@
 ---
 title: Coding Guides
 description: Architecture and coding conventions for maintainable GPUI Kit applications
-order: -2.2
+order: -13
 ---
 
 # Coding Guides
 
 This guide describes the application architecture and code patterns that have
 proved durable in GPUI Kit. It is written for both engineers and coding
-agents. Read [Design Guides](./design-guides.md) first: code structure should
+agents. Read [Design Guides](https://gpui-kit.com/docs/design-guides) first: code structure should
 preserve product intent, not replace it.
 
 This is a normative guide. **Must** marks lifecycle, correctness, or ecosystem
@@ -105,14 +105,10 @@ Initialize GPUI Component once, before creating component-backed views, and put
 app.run(move |cx| {
     gpui_kit::init(cx);
 
-    cx.spawn(async move |cx| {
-        cx.open_window(WindowOptions::default(), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(window, cx));
-            cx.new(|cx| Root::new(workspace, window, cx))
-        })
-        .expect("failed to open window");
+    gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        cx.new(|cx| Workspace::new(window, cx))
     })
-    .detach();
+    .detach_and_log_err(cx);
 });
 ```
 
@@ -393,10 +389,16 @@ that state available to its components. Do not write a custom spacing snapshot
 into the global theme and expect a later `cx.theme().semantic_tokens()` call to
 return it.
 
-If code mutates the global GPUI Component theme directly, call
-`Theme::sync_base(cx)` afterward so Base-owned scrollbars and resize handles
-receive the new projection. `Theme::change(...)` performs this projection as
-part of a complete theme change.
+Edit the global GPUI Component theme through `Theme::update(cx, |theme| ...)`.
+The theme keeps the same colors twice (`colors` as solid colors, `tokens` as
+renderable backgrounds that may carry a gradient) and the Base layer holds a
+projection for its scrollbars and resize handles; `update` brings all three
+back in step after the closure and refreshes every window. An edit through
+`Theme::global_mut(cx)` updates only the field you touched — a sidebar can then
+paint its text from the new colors and its background from the old tokens —
+so it owns the rest: derive `tokens` from `colors`, call `Theme::sync_base(cx)`,
+refresh the windows. `Theme::change(...)` performs the projection as part of a
+complete theme change.
 
 An outward focus ring needs physical room. An ancestor with
 `overflow_hidden()` clips it. Prefer layouts that leave room; if a product must
@@ -405,18 +407,17 @@ instead of silently hiding all keyboard focus.
 
 ### Base font is the application zoom control
 
-`Root::render` calls `window.set_rem_size(cx.theme().font_size)`. Therefore the
-theme's base font is not only body typography; it is the reference length for
-the application's rem-based design scale. This deliberately follows the useful
-part of Tailwind's model: named type, spacing, and size steps share one relative
-base instead of becoming unrelated pixel constants.
+The Component Root plugin calls `window.set_rem_size(cx.theme().font_size)` from
+its `prepare` hook before the Root surface is rendered. Therefore the theme's
+base font is not only body typography; it is the reference length for the
+application's rem-based design scale. This deliberately follows the useful part
+of Tailwind's model: named type, spacing, and size steps share one relative base
+instead of becoming unrelated pixel constants.
 
 Change zoom by updating the base font and refreshing the window:
 
 ```rust
-Theme::global_mut(cx).font_size = px(18.);
-Theme::sync_base(cx);
-window.refresh();
+Theme::update(cx, |theme| theme.font_size = px(18.));
 ```
 
 The base font itself is a pixel value because it anchors the scale. Descendant
@@ -470,6 +471,13 @@ Only stop propagation when a nested interaction must prevent its parent from
 handling the same event. Blanket propagation stops break menus, selection,
 dragging, and window-level commands in ways that are difficult to diagnose.
 
+Bind keys before building the menu bar. `cx.set_menus` reads the keymap at
+the moment it is called and bakes each item's shortcut into the native menu,
+so a binding registered afterwards never shows next to its menu item and the
+item does not react to the key. Call `cx.bind_keys` first, then
+`cx.set_menus`; if the keymap changes later (a user keymap file, a locale
+switch that rebuilds the menus), call `cx.set_menus` again.
+
 Make focus ownership explicit:
 
 - retain a `FocusHandle` in the entity that owns keyboard interaction;
@@ -477,6 +485,14 @@ Make focus ownership explicit:
 - transfer focus when opening an overlay and restore it on dismissal;
 - render a visible `focus_visible` state;
 - do not request focus unconditionally from `render`.
+
+A tracked handle is a Tab stop only when it says so: build it with
+`cx.focus_handle().tab_stop(true)` (or `.tab_index(n)`), because the element's
+own `tab_index`/`tab_stop` settings do not apply to a handle passed to
+`track_focus`. A stateless component may create that handle in `render`
+through `window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))`;
+the keyed state survives re-renders, so the Tab order is stable — this is
+what `Button` does.
 
 Attach a `key_context` and its `on_action` handlers to the same focused region.
 Bindings are contextual: a registered Action without the intended focus path
@@ -568,6 +584,16 @@ but a plain `div` between it and the flex container still needs the minimum
 released. Avoid accidental nested scrolling; route wheel input to the intended
 axis and preserve platform/wasm differences when an API is not portable.
 
+A raw `overflow_*_scroll()` pane measures its scroll range from the layout
+bounds of its direct children only; overflow from deeper descendants does not
+count. A direct child sized with a percentage (`size_full()`, `h_full()`,
+`w_full()` on the scrolled axis) resolves to the pane's own size, so the
+range collapses to zero and the content is clipped but cannot be scrolled.
+Keep the scrolled child content-sized (`v_flex()` without `size_full()`), or
+use `Scrollable` (`overflow_*_scrollbar()`), which sizes its content wrapper
+with `min_h_full()` / `min_w_full()` on the scrolled axis so a `size_full()`
+view still fills the pane and scrolls past it.
+
 Attach `Scrollable` to the element that owns the full panel, editor, or window
 viewport so its scrollbar resolves against the region edge. Put content inset
 inside that scroll owner rather than wrapping the scroll owner in a padded
@@ -599,6 +625,39 @@ content changes. Keyboard selection and scroll-to-item must operate in model
 coordinates even when most elements do not exist in the current frame.
 
 ## Public API design
+
+Check the shape before the names. A good name does not save a shape with too
+many concepts. In this order, for every public API a change adds:
+
+1. **Can it not be added?** When existing API does it at small cost, show the
+   code instead. When a default can change and nobody reasonably wants the old
+   behavior, change the behavior instead of adding a switch. When something must
+   be added, extend what exists: a field on an existing event, then a new
+   callback, a new builder method, a new type, a new component.
+2. **Fewest concepts.** One need introduces at most one new name. A new type, a
+   new builder and several variants for one need is over-design: go back to the
+   need. A one-bit behavior never gets a mode enum (`*Mode`, `*Behavior`,
+   `*Strategy`); an enum is for three or more variants that will grow.
+   Preferring an enum to a negated boolean decides how a mode is spelled once
+   one is needed, not whether to add one.
+3. **The sibling's vocabulary.** Use the words the component already has, and
+   look up how sibling components answer the same question; answer it the same
+   way. Consistency beats a local optimum.
+4. **One sentence.** The first sentence of its documentation says completely
+   what it does. Needing "except" or "but when" means the shape is wrong.
+5. **References.** Name two or three mature projects' equivalents (AppKit,
+   SwiftUI, WinUI, established component libraries) and why this shape follows
+   or differs from them; with none, say why.
+
+Example: single-press opening in a tree was first proposed as an activation
+mode enum with double-press and single-press variants: a type, a builder and two
+variants for one bit, a word the tree did not use, and exceptions for folders,
+keys and double presses. It became one item press callback carrying the click
+count, the same shape as the data table's row press; the app decides whether a
+single press opens.
+
+A use case accepted in an issue does not settle the shape, and neither do
+passing tests. A shape problem is a blocking review finding.
 
 For reusable components:
 
@@ -726,9 +785,11 @@ could only hint at.
   activation result. Never use them interchangeably.
 - **open/close** describes an overlay or disclosure state; **show/hide** is for
   transient presentation requests; **expand/collapse** describes structure.
-- **disabled** prevents interaction; **read-only** permits navigation and
+- **disabled** prevents interaction; **readonly** permits navigation and
   selection but prevents editing; **loading** prevents duplicate work while an
-  operation is pending.
+  operation is pending. Spell the state `readonly` — one word, as the
+  `readonly(bool)` builder and `is_readonly()` reader do — in identifiers,
+  interface labels, and documentation alike; never `read-only` or `read only`.
 - **index** is a current positional coordinate; **id** is stable identity;
   `IndexPath` represents hierarchical position. Do not persist or key
   reorderable data by index.
@@ -784,7 +845,7 @@ must use current, compilable APIs and show stable IDs. Document defaults,
 platform limitations, focus behavior, callback ordering, and any requirement
 to call `notify`, `emit`, or a theme synchronization method.
 
-Follow the [interface-language rules](./design-guides.md#interface-language) for
+Follow the [interface-language rules](https://gpui-kit.com/docs/design-guides#interface-language) for
 labels, commands, confirmation dialogs, capitalization, and ellipses. Keep one
 canonical term for each domain object, command, and state.
 
@@ -889,5 +950,5 @@ Before opening a change for review, confirm that:
 - tests prove behavior at the appropriate layer;
 - formatting, Clippy, targeted tests, and relevant examples pass.
 
-See [Getting Started](./getting-started.md) for application setup and the
+See [Getting Started](https://gpui-kit.com/docs/getting-started) for application setup and the
 component pages for current API details.

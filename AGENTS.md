@@ -260,10 +260,11 @@ invariants in this file and the scoped rules; link to those rules from skills
 rather than maintaining a second policy.
 
 The GPUI skills are imported from
-[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit/tree/959ccc5ea1ec23be8283c2c326467699a9b44729/skills),
+[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit/tree/0e11398908127d4063964aa374ae8a934224fbb6/skills),
 with the upstream [Apache-2.0 license](.agents/skills/LICENSE-APACHE).
 Marked reference files only normalize whitespace for repository hooks; keep the
-upstream guidance intact. Review upstream changes before updating the files and
-the source revision above together. Other local skills remain ignored by Git.
+upstream guidance intact. Keep the source revision above equal to the `gpui-kit`
+revision in the root `Cargo.toml`, and update the files with it. Other local skills
+remain ignored by Git.
 
 The ast-grep skill is imported unchanged from [ast-grep/agent-skill](https://github.com/ast-grep/agent-skill/tree/f2175aff21f20cfb8e2db30c28febeb3a2d42b61/ast-grep/skills/ast-grep). Its [MIT license](.agents/skills/LICENSE-MIT-ast-grep) comes from [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/blob/4118186ecca8f4935ae8d85ee6d43c3211f3b763/LICENSE). Review upstream changes before updating the files and the source revision together.
