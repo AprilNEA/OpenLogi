@@ -41,6 +41,16 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 - IPC 协议版本 **v49 → v50**（`BacklightObservation` 新增 `effect` 字段）；
 - agent 与 overlay 重新编译后版本配套，overlay 现已稳定驻留。
 
+### 5. 修复：主界面程序（GUI）协议不配对、无法从任务栏打开 🐛
+原装的 `OpenLogi.exe` 还停在协议 v47，双击任务栏图标后窗口起不来。本次：
+
+- 主界面按同一份源码重新编译（协议 v50，与 agent/overlay 配套），设置界面里「切换灯效」动作正常显示；
+- 主界面现在**自己把日志写入文件**（`~/.local/state/openlogi/desktop.*.log`），不再依赖父进程的日志通道，任务栏启动、开机启动的实例同样有日志可查；
+- agent 从任务栏拉起主界面时改为**干净句柄启动**（不继承设备句柄、IPC 管道和日志文件），并在日志里记录主界面进程的退出码，方便日后排查。
+
+### 6. 排查结论：防病毒软件的拦截提示 ⚠️
+定制版程序没有官方签名，360 安全卫士等杀软可能对 `openlogi-agent.exe` 弹出拦截提示（尤其它拉起主界面/屏幕提示时）。**这是未签名软件的正常待遇，不是病毒**——在弹窗上点「允许程序运行」即可。
+
 ---
 
 ## 二、代码改动清单
@@ -59,6 +69,8 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 | `crates/openlogi-agent-core/src/runtime.rs` | 动作分发加 `CycleBacklightEffect` 分支 |
 | `crates/openlogi-ipc/src/ipc.rs` | `BacklightObservation` 加 `effect: Option<u8>` 字段；协议 v49→v50 |
 | `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | 把键盘上报通道接到 overlay 管理器 |
+| `crates/openlogi-agent/src/tray_windows.rs` | 任务栏拉起 GUI 改为干净句柄启动（`Stdio::null`），并记录子进程退出码 |
+| `crates/openlogi-desktop/src/main.rs` + `Cargo.toml` | 主界面新增每日文件日志（`tracing-appender`，与 agent 同一套目录） |
 | `crates/openlogi-overlay/src/backlight.rs` | 渲染「灯效：模式名」卡片；未知编号回退显示数字 |
 | `crates/openlogi-overlay/src/ipc.rs` | 适配新字段 |
 | `crates/openlogi-ui/locales/{en,zh-CN,zh-TW,zh-HK}.toml` | 新增 7 个灯效词条 |
@@ -69,12 +81,13 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 
 | 文件 | 状态 |
 |---|---|
-| `openlogi-agent.exe` | 已替换为新编译版本 |
+| `openlogi-agent.exe` | 已替换为新编译版本（含任务栏启动修复） |
 | `openlogi-overlay.exe` | 已替换为新编译版本 |
+| `OpenLogi.exe` | 已替换为新编译版本（协议 v50 + 文件日志） |
 | `bin\openlogi.exe` | 已替换（支持 `diag hidpp` 调试命令） |
 
 原版备份位于安装目录下：`backup-original-20270101\`
-（含 `openlogi-agent.exe.bak`、`openlogi.exe.bak`、`openlogi-overlay.exe.bak`）
+（含 `openlogi-agent.exe.bak`、`openlogi.exe.bak`、`openlogi-overlay.exe.bak`、`OpenLogi.exe.bak`）
 
 **回滚方法**：退出 OpenLogi 后，把备份文件夹里的 `.bak` 文件改回原名，覆盖回安装目录即可。
 
@@ -88,12 +101,15 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
   - Fn+F6 灯效循环切换正常
   - 灯效切换时屏幕悬浮提示正常弹出
   - agent 重启后 overlay 稳定驻留，不再崩溃
+  - 双击任务栏图标可正常打开主界面窗口
+  - 关闭 OpenLogi 后台后，键盘固件原生的 Fn+F6 灯效切换依然可用（说明该功能以固件为准，软件层提供的是提示与接管）
 
 ---
 
 ## 五、已知限制
 
-1. **GUI 桌面程序（OpenLogi.exe）未重建**：设置界面里新的「切换灯效」动作可能显示为未知条目，不影响实际功能。
-2. **直接按 F6 需先关闭 Fn 锁**（Fn+Esc 切换）；当前 Fn+F6 组合始终可用。
-3. 灯效切换不写入持久化配置，断电重连后回到固件默认灯效（与官方行为一致）。
-4. 请勿与罗技 Options+ 同时运行，两者会抢占键盘。
+1. **直接按 F6 需先关闭 Fn 锁**（Fn+Esc 切换）；当前 Fn+F6 组合始终可用。
+2. 灯效切换不写入持久化配置，断电重连后回到固件默认灯效（与官方行为一致）。
+3. 请勿与罗技 Options+ 同时运行，两者会抢占键盘。
+4. **防病毒软件可能拦截**：程序无官方签名，360 等杀软弹窗时点「允许程序运行」。部分杀软的"信任区"无法添加 AppData 下的目录，逐次允许即可。
+5. **更新设置已确认安全**：OpenLogi 默认只检查更新、不自动安装（`auto_install_updates = false`）。新版弹窗时点「暂不」即可保住定制功能；若要升级新版，请先合并主仓库改动并重新编译，直接安装官方新版会覆盖本定制版。
