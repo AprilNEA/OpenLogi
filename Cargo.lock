@@ -6410,9 +6410,9 @@ dependencies = [
 
 [[package]]
 name = "openlogi-async-hid"
-version = "0.5.3-openlogi.2"
+version = "0.5.3-openlogi.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aedb607d535f9c142e2cf714c1bb3957205aef31be44f76c53a64cc90d279cc0"
+checksum = "276601ce01703766c6947e06df8583051b92d876405f29b31236879291dc12ac"
 dependencies = [
  "async-io",
  "atomic-waker",

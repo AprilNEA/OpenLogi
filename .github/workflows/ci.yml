@@ -1,7 +1,7 @@
 name: CI
 
 # Reproduce every job locally: `cargo xtask ci`
-# Job → command map: `.agents/rules/ci.md`
+# Job → command map: `.github/AGENTS.md`
 # Changing a `run:` here without updating those two is a bug.
 
 on:

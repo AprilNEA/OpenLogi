@@ -24,7 +24,7 @@
 //!
 //! The API is exported by IOKit since 10.6 but declared only in Apple's
 //! open-source `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h`, hence the
-//! hand-written `extern` block (`.agents/rules/objc-ffi.md`). When the
+//! hand-written `extern` block (the `openlogi-macos-ffi` skill). When the
 //! connection cannot be opened the gate follows the console alone and says so
 //! at error level: a Mac without the SPI gets pre-0.8.2 behaviour — hardware
 //! usable, #656 unprotected — not an agent that can never touch hardware.

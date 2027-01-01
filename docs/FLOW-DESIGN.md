@@ -393,7 +393,7 @@ nothing.
 ## IPC integration
 
 Everything Flow needs from the local IPC is ordinary appending under the
-existing rules (`.agents/rules/ipc-protocol.md`): bump `PROTOCOL_VERSION`,
+existing rules (`crates/openlogi-ipc/AGENTS.md`): bump `PROTOCOL_VERSION`,
 append methods/fields, regenerate the golden tests.
 
 - RPCs: manual `switch_host(route, host)` (also the milestone-1 deliverable)

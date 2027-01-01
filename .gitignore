@@ -14,26 +14,8 @@ __pycache__/
 # never copied or vendored. Cloned at the project root for convenience.
 /local-reference/
 
-# Track the orb lifecycle and scripts, shared rules, and curated project skills.
-# Other agent state and skills stay local. Keep parent directories visible for
-# these exceptions.
-/.agents/*
-!/.agents/resume
-!/.agents/setup
-!/.agents/scripts/
-!/.agents/rules/
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/gpui-kit/
-!/.agents/skills/gpui-kit-design-guides/
-!/.agents/skills/testing-openlogi-ui/
-!/.agents/skills/diagnosing-openlogi-devices/
-!/.agents/skills/verifying-openlogi-changes/
-!/.agents/skills/contributing-device-fixtures/
-!/.agents/skills/openlogi-macos-permissions/
-!/.agents/skills/LICENSE-APACHE
-!/.agents/skills/ast-grep/
-!/.agents/skills/LICENSE-MIT-ast-grep
+# Personal agent skills. Everything else in .agents/ is shared.
+/.agents/skills/local/
 
 # Local planning docs — kept on disk, never committed.
 /UI.md
@@ -43,11 +25,7 @@ __pycache__/
 .worktrees/
 
 # Claude Code worktrees, transcripts, local settings — per-developer state.
-# Claude Code loads rules and skills only from here, so track one symlink for
-# each; the files live in .agents/.
-/.claude/*
-!/.claude/rules
-!/.claude/skills
+/.claude/
 
 # No Node project is tracked. This keeps an old install of the removed
 # release-notes script out of `git status`.

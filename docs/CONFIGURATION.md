@@ -204,6 +204,11 @@ Two identical Litra lights that report no serial number are listed separately, b
 their settings are not saved: the operating system's device node is all that tells
 them apart, and it can change when a light is plugged in again.
 
+On Windows, releases up to 0.9.2-beta.332 could save one USB device many times,
+each under a different one-character serial number such as `serial:m`. OpenLogi
+drops those entries when it loads the file, unless an entry holds a setting you
+made.
+
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,

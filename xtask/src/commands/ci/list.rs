@@ -25,7 +25,7 @@ Other PR workflows, not part of `cargo xtask ci`:
   Build       unsigned installers; only when touching xtask/packaging
 
 Exact commands: cargo xtask ci --dry-run
-Full map:       .agents/rules/ci.md
+Full map:       .github/AGENTS.md
 ";
 
 pub(crate) fn job_names_help() -> String {

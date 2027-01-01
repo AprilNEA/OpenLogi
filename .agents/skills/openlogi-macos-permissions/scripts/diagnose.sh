@@ -130,7 +130,8 @@ cat <<TXT
      "Failed to open device: Input Monitoring is granted ..."
                                                -> another app holds the device (quit Logi
                                                   Options+), or log out and back in
-     "opened HID++ channel" then a probe error -> the async-hid write bug is present; this
-                                                  run's permission was fine, but the launchd
-                                                  copy's grant is still unproven
+     "opened HID++ channel" then a probe error -> a transport failure (update a release before
+                                                  0.8.0 first); this run's permission was
+                                                  fine, but the launchd copy's grant is
+                                                  still unproven
 TXT

@@ -20,7 +20,7 @@ list). Classify before doing anything else. The discriminator is one log line:
 | `HID++ candidate interfaces count=0` | enumeration | **No.** The device's HID++ collection never matched — unsupported device, or not connected. |
 | `failed to open HID++ channel … Failed to open device: Input Monitoring is NOT granted to this process…` | open | **Yes.** The message classifies itself — grant Input Monitoring to the identity named in §2. |
 | `… Failed to open device: Input Monitoring is granted to this process — another app may hold the device exclusively (quit Logi Options+; in Karabiner-Elements → Settings → Devices, turn off "Modify events" for this device), or macOS is serving a stale permission session (log out and back in)` | open | **The grant is fine.** Quit the other app (usually Logi Options+). For a Bluetooth-direct keyboard, also check Karabiner-Elements: it seizes every device it modifies, and the seize covers the HID++ collection on the same `IOHIDDevice`. Otherwise log out and back in. See §5. |
-| `opened HID++ channel` … then `Device::new failed` / `enumerate_features failed` with `Channel(Timeout)` or `report writer callback error: 0xE00002D6` | probe | **No.** The open succeeded, so investigate the probe/transport path, including the current status of upstream `sidit77/async-hid#45`. |
+| `opened HID++ channel` … then `Device::new failed` / `enumerate_features failed` with `Channel(Timeout)` or `report writer callback error: 0xE00002D6` | probe | **No.** The open succeeded, so investigate the probe/transport path. Releases before 0.8.0 also carried `sidit77/async-hid#45`, which stopped input reports; update those first. |
 
 All of these lines are `debug`-level except the open failure, which is a
 `warn`. A log captured without `OPENLOGI_LOG=debug` can only ever show the
@@ -149,8 +149,13 @@ every grant on that machine is being ignored.
 - `IOHIDRequestAccess` — prompts. **Blocks the calling thread** until the user
   answers, so it must not run on the async runtime. It is also not real-time:
   after a grant or revoke the calling process keeps seeing the old answer until
-  it restarts. That is why the agent calls
-  `binary_watch::relaunch_after_input_monitoring_grant()`.
+  it restarts. The agent therefore asks a probe, a throwaway instance of itself
+  that reports what a new process sees, and relaunches once the probe holds the
+  grant (`openlogi-agent/src/input_monitoring.rs`). Two warnings in the agent log
+  name what blocks that:
+  - `Input Monitoring probe failed` — restart the agent by hand after the grant.
+  - `the agent relaunched for it less than a minute ago and still cannot use it` —
+    log out of macOS and back in.
 - `IOHIDDeviceOpen` — **denial is silent**. There is no TCC-specific error, so
   the transport pairs every open failure with
   `openlogi_hid::permissions::has_access()` and says which case it is (§1).
@@ -188,7 +193,8 @@ Do not carry a "currently fixed/broken" snapshot in this skill. Query the curren
 tracker and latest release notes, identify the reporter's release, and read the
 matching report, comments, current code, and logs. Treat the report's diagnosis as a
 claim until the provenance and direct evidence in §§1–4 establish the root cause.
-Re-check linked upstream transport issues before attributing a probe timeout to them.
+Before you attribute a probe timeout to an upstream transport issue, check which
+`openlogi-async-hid` version the reporter's release pins.
 
 ## 8. What this cannot fix
 

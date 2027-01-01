@@ -959,7 +959,7 @@ Three things decided the API:
 - **It is an SPI, and that is accepted.** The functions are exported by IOKit
   since 10.6 and prototyped only in Apple's open-source `IOKitUser`; the
   shipping `pmset` is built on them. The hand-written `extern` is confined to
-  `activity_macos.rs` and inventoried in `.agents/rules/objc-ffi.md`. OpenLogi
+  `activity_macos.rs` and inventoried in the `openlogi-macos-ffi` skill. OpenLogi
   is not App Store distributed.
 - **Losing the SPI fails open.** If the subscription cannot be made the gate
   is told "permanent full wake" and follows the console alone, at error level.

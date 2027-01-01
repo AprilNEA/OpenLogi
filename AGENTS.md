@@ -9,8 +9,8 @@ Dual-licensed MIT/Apache-2.0; the `design/` brand assets are proprietary.
 The developer handbook (toolchain, packaging, release pipeline) is
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). This file is the agent-facing contract:
 the architecture map plus the global workflow. Everything subsystem-specific lives in
-the path-scoped rule files indexed at the bottom — read the matching one before
-touching an area.
+an `AGENTS.md` beside the code or in a skill, both indexed at the bottom — read the
+matching one before touching an area.
 
 ## Architecture
 
@@ -52,10 +52,11 @@ access devices directly.
 - Three processes ship in the bundle — GUI, agent, overlay — and the overlay is a
   *sibling* of the GUI, not a part of it: it links `openlogi-ui`, never
   `openlogi-desktop`. Anything both need goes in `openlogi-ui`, and every dependency
-  added there lands in the overlay too (`.agents/rules/gui.md` has the rule).
+  added there lands in the overlay too ([GUI rules](crates/openlogi-desktop/AGENTS.md#gui-rules)).
 - Platform code is cfg-gated per crate (`[target.'cfg(target_os = …)'.dependencies]`).
-  `.agents/rules/objc-ffi.md` is the contract for the workspace's macOS native FFI and
-  maintains the canonical file-by-file inventory — read it before editing that surface.
+  The [openlogi-macos-ffi](.agents/skills/openlogi-macos-ffi/SKILL.md) skill is the
+  contract for the workspace's macOS native FFI and keeps the file-by-file inventory —
+  load it before editing that surface.
 
 ## Evidence and root-cause discipline
 
@@ -75,11 +76,12 @@ access devices directly.
 - The second copy is the trigger, not the third. About to write a decision that already
   exists elsewhere — in another crate, in a test, in a different shape — stop, move the
   first copy to its owner, and consume it from both sites. Copies that differ are an
-  investigation signal (`.agents/rules/rust.md`), never a licence to keep both.
+  investigation signal ([house style](crates/AGENTS.md)), never a licence to keep both.
 - Every consolidation ships its guard: an ast-grep rule beside its owner that
   names the owner and fails on the ingredients anywhere else, so the next copy is a red
   `ast-grep` CI job (`cargo xtask ci ast-grep`; the prek hook runs it at commit), not a
-  review comment. Follow the [guard workflow](.agents/rules/ci.md#ast-grep-rules) for placement and verification.
+  review comment. Load [adding-ast-grep-guards](.agents/skills/adding-ast-grep-guards/SKILL.md)
+  to write, place, and verify one.
   Token-level clone detectors were evaluated for this and rejected:
   they find copied text, and these copies were re-derivations that shared none.
 
@@ -125,7 +127,7 @@ one; report the targeted verification that was actually relevant.
 
 ### Local gate (hard stop before push — scale it to the affected graph)
 
-Before any push, read and follow the [local gate and push checklist](.agents/rules/ci.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
+Before any push, read and follow the [local gate and push checklist](.github/AGENTS.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
 That file owns tier selection, commands, and the CI job map. Run the applicable
 gate on the final tree; do not push a known-red tree or bypass the hooks.
 A skipped job is **not** a pass. These procedures do not authorize a push.
@@ -157,8 +159,8 @@ floor tracks stable instead of trailing it — raise it the day a release ships
 something worth using, and run `devenv update rust-overlay` with it so the local
 toolchain stops being older than CI's. The full standards — the
 lint table and what it changes day to day, typed-invariant style, house rules on
-refactoring, dependencies, and module layout — live in `.agents/rules/rust.md`,
-loaded for any Rust or `Cargo.toml` edit.
+refactoring, dependencies, and module layout — live in
+[crates/AGENTS.md](crates/AGENTS.md); read it for any Rust or `Cargo.toml` edit.
 
 ## Git & GitHub
 
@@ -197,12 +199,11 @@ never re-run a failed release job or re-dispatch on an existing tag.
 
 ## Maintaining agent guidance
 
-- Keep one source for each instruction. The root `AGENTS.md` owns global guidance.
-  Shared rules live in `.agents/rules/` and skills in `.agents/skills/`;
-  `.claude/rules` and `.claude/skills` are only relative symlinks to those
-  directories. Edit and link the canonical files. Keep crate-specific contracts
-  in their own `AGENTS.md` and task procedures in skills. Link shared skills
-  instead of copying them.
+- Keep one source for each instruction, and link to it. Put global guidance here, a
+  rule about a directory in the `AGENTS.md` of that directory, and a task procedure
+  in a skill. Amp and Claude Code load the `AGENTS.md` above a file when they read the
+  file, so a rule stored anywhere else is read only when an index sends the agent
+  there. Do not add a client-specific copy or symlink.
 - Do not add a `CLAUDE.md`. Claude Code reads `AGENTS.md` directly, and by default
   ignores it when a `CLAUDE.md` exists in the working directory or above it.
 - Add a rule only for a **non-obvious, recurring, actionable** problem. Cite the
@@ -214,62 +215,51 @@ never re-run a failed release job or re-dispatch on an existing tag.
   request to edit guidance authorizes that work directly.
 - Prefer an existing lint, test, or ast-grep guard for a mechanically checkable
   invariant. Do not add prose as a substitute for enforcement or duplicate a rule
-  that already has an owner. Keep imported skills intact.
+  that already has an owner.
 
 ## Subsystem rules — read before touching
 
-All agents must read the matching rules below and a crate's own `AGENTS.md`
-before editing that area. `.agents/rules/` is the canonical store, not a
-cross-client automatic loader. Claude Code discovers those files through the
-`.claude/rules` symlink and applies their `paths` metadata. Other clients use
-this index; do not assume they interpret Claude's `paths` field.
-Keep this index as ordinary links, not unconditional imports of every rule.
-See [agent guidance setup](docs/DEVELOPMENT.md#agent-guidance) for checkout and
-client-loading checks, including Windows symlink requirements.
+Before you edit an area, read every `AGENTS.md` between the root and the file. Amp
+subagents and some other clients load only the root file, and some rules reach past
+their own directory:
 
-| Area | Rule file |
+| When you change | Read |
 |---|---|
-| reproducing CI jobs locally (every `ci.yml` job → command) | [.agents/rules/ci.md](.agents/rules/ci.md) |
-| `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` (the single-source-of-truth guards) | [.agents/rules/ci.md](.agents/rules/ci.md) |
-| any `*.rs` / `Cargo.toml` (workspace Rust standards) | [.agents/rules/rust.md](.agents/rules/rust.md) |
-| `crates/openlogi-desktop/**`, `crates/openlogi-ui/**`, `crates/openlogi-overlay/**` (GPUI) | [.agents/rules/gui.md](.agents/rules/gui.md) |
-| `crates/openlogi-desktop/**` (that crate's own contract and map) | `crates/openlogi-desktop/AGENTS.md` |
-| locale catalogs/negotiation and each binary's `rust_i18n::i18n!` wiring | [.agents/rules/i18n.md](.agents/rules/i18n.md) |
-| `crates/openlogi-ipc/**`, plus every crate whose serde types ride the wire (`openlogi-agent-core`, `openlogi-agent`, `openlogi-core`, `openlogi-hid`) | `crates/openlogi-ipc/AGENTS.md` |
-| cfg-gated platform code, including hook/inject/hid, camera, and agent autostart/resume | [.agents/rules/cross-platform.md](.agents/rules/cross-platform.md) |
-| `crates/openlogi-hidpp/**` (hard fork of `hidpp`) | `crates/openlogi-hidpp/AGENTS.md` |
-| `crates/openlogi-device/**`, `crates/openlogi-hid/**` (the HID++ layer seam) | `crates/openlogi-device/AGENTS.md` |
-| `crates/openlogi-hook/**` (event taps) | `crates/openlogi-hook/AGENTS.md` |
-| `xtask/**`, `packaging/**`, `.github/scripts/**` | `xtask/AGENTS.md` (+ `xtask/README.md`) |
-| macOS native FFI (the rule carries the canonical path inventory) | [.agents/rules/objc-ffi.md](.agents/rules/objc-ffi.md) |
+| any `*.rs` or `Cargo.toml`, in `crates/` or `xtask/`: Rust standards and cfg-gated platform code | [crates/AGENTS.md](crates/AGENTS.md) |
+| `openlogi-desktop`, `openlogi-ui`, or `openlogi-overlay` (GPUI) | [GUI rules](crates/openlogi-desktop/AGENTS.md#gui-rules) |
+| user-facing text, a locale catalog, or a binary's `rust_i18n::i18n!` wiring | [openlogi-ui](crates/openlogi-ui/AGENTS.md) |
+| `openlogi-ipc`, or a serde type in `openlogi-core` that an RPC carries (device model, actions, config, HID errors) | [openlogi-ipc](crates/openlogi-ipc/AGENTS.md) |
+| `openlogi-hidpp` (hard fork of `hidpp`) | [openlogi-hidpp](crates/openlogi-hidpp/AGENTS.md) |
+| `openlogi-device` or `openlogi-hid` (the HID++ layer seam) | [openlogi-device](crates/openlogi-device/AGENTS.md) |
+| `openlogi-hook` (event taps) | [openlogi-hook](crates/openlogi-hook/AGENTS.md) |
+| `.github/workflows/`, or the checks to run before a push | [.github/AGENTS.md](.github/AGENTS.md) |
+| `xtask/`, `packaging/`, or `.github/scripts/` | [xtask/AGENTS.md](xtask/AGENTS.md) and [xtask/README.md](xtask/README.md) |
 
 ## Task skills — invoke when the task matches
 
 Load the skill when its task matches. If the client cannot invoke skills, read
 the linked `SKILL.md` and the references it requires. For GPUI work, use the
-upstream skills as the default design and coding practice; `.agents/rules/gui.md`
-contains only OpenLogi integration constraints and verification entrypoints.
+upstream skills as the default design and coding practice; the
+[GUI rules](crates/openlogi-desktop/AGENTS.md#gui-rules) contain only OpenLogi
+integration constraints and verification entrypoints.
 
 | Task | Skill |
 |---|---|
-| structural code search, rewrites, or ast-grep guard authoring | [ast-grep](.agents/skills/ast-grep/SKILL.md); follow the [OpenLogi guard workflow](.agents/rules/ci.md#ast-grep-rules) |
-| GPUI implementation, components, state, lifecycle, or testing | [gpui-kit](.agents/skills/gpui-kit/SKILL.md) |
-| GUI layout, styling, interaction, copy, or design review | [gpui-kit-design-guides](.agents/skills/gpui-kit-design-guides/SKILL.md) |
+| adding an HID++ feature, function, or event, or exposing a device setting | [adding-hidpp-features](.agents/skills/adding-hidpp-features/SKILL.md) |
+| adding, changing, or moving a single-source-of-truth guard | [adding-ast-grep-guards](.agents/skills/adding-ast-grep-guards/SKILL.md) |
+| structural code search or rewrites | [ast-grep](.agents/skills/external/ast-grep/SKILL.md) |
+| GPUI implementation, components, state, lifecycle, or testing | [gpui-kit](.agents/skills/external/gpui-kit/SKILL.md) |
+| GUI layout, styling, interaction, copy, or design review | [gpui-kit-design-guides](.agents/skills/external/gpui-kit-design-guides/SKILL.md) |
 | native UI verification, component gallery, mock-agent workflows, or visual/interaction regression tests | [testing-openlogi-ui](.agents/skills/testing-openlogi-ui/SKILL.md) |
 | missing HID devices, failed opens or pairing, stale inventory, reconnect failures, unsupported features, or CLI/GUI disagreement | [diagnosing-openlogi-devices](.agents/skills/diagnosing-openlogi-devices/SKILL.md) |
 | planning a regression test, selecting checks after changes, or verifying an authorized commit/push | [verifying-openlogi-changes](.agents/skills/verifying-openlogi-changes/SKILL.md) |
 | recording, reviewing, or contributing device profiles and HID++ cassettes | [contributing-device-fixtures](.agents/skills/contributing-device-fixtures/SKILL.md) |
+| Objective-C, AppKit, Core Graphics, IOKit, Accessibility, or private macOS symbols in Rust | [openlogi-macos-ffi](.agents/skills/openlogi-macos-ffi/SKILL.md) |
 | a macOS report of no devices / "Failed to open device" / which permission to grant, and any change to the permission, helper-launch, or bundle-signing code | [openlogi-macos-permissions](.agents/skills/openlogi-macos-permissions/SKILL.md) |
 
-The OpenLogi skills are maintained locally with the code. Keep mandatory
-invariants in this file and the scoped rules; link to those rules from skills
-rather than maintaining a second policy.
-
-The GPUI skills are imported from
-[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit/tree/959ccc5ea1ec23be8283c2c326467699a9b44729/skills),
-with the upstream [Apache-2.0 license](.agents/skills/LICENSE-APACHE).
-Marked reference files only normalize whitespace for repository hooks; keep the
-upstream guidance intact. Review upstream changes before updating the files and
-the source revision above together. Other local skills remain ignored by Git.
-
-The ast-grep skill is imported unchanged from [ast-grep/agent-skill](https://github.com/ast-grep/agent-skill/tree/f2175aff21f20cfb8e2db30c28febeb3a2d42b61/ast-grep/skills/ast-grep). Its [MIT license](.agents/skills/LICENSE-MIT-ast-grep) comes from [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/blob/4118186ecca8f4935ae8d85ee6d43c3211f3b763/LICENSE). Review upstream changes before updating the files and the source revision together.
+Skills directly in `.agents/skills/` are our own: keep them current with the code, keep
+mandatory invariants in the `AGENTS.md` files, and link to those from a skill rather than
+maintaining a second policy. Skills in
+[`.agents/skills/external/`](.agents/skills/external/README.md) are unmodified copies from
+other projects; the README there records the source and version of each copy and how to
+update it. Git ignores `.agents/skills/local/`, which is for personal skills.
