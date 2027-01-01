@@ -149,16 +149,21 @@ impl AppState {
         let Some(newest) = self.finish_ordered_device_write::<DpiInfo>(key, write) else {
             return StateEvents::none();
         };
+        let refresh = self.take_device_write_refresh::<DpiInfo>(key);
         // `None` shows the DPI the device is known to run at.
         let reported = match result {
             Ok(()) => {
-                self.pointer.reads.set_dpi_current(key, dpi);
+                if newest && !refresh {
+                    self.pointer.reads.set_dpi_current(key, dpi);
+                }
                 self.persist_dpi(key, dpi);
                 Some(dpi)
             }
             Err(WriteError::DpiNotApplied { actual, .. }) => {
                 warn!(key = %key, requested = %dpi, %actual, "device kept another DPI — not saving the request");
-                self.pointer.reads.set_dpi_current(key, actual);
+                if newest && !refresh {
+                    self.pointer.reads.set_dpi_current(key, actual);
+                }
                 Some(actual)
             }
             Err(error @ WriteError::DpiUnsupported { .. }) => {
@@ -171,7 +176,9 @@ impl AppState {
                 None
             }
         };
-        if newest && self.is_current_device(key) {
+        if refresh {
+            self.pointer.reads.refresh::<DpiInfo>(key);
+        } else if newest && self.is_current_device(key) {
             self.pointer.dpi = reported.unwrap_or_else(|| self.dpi_for_current());
         }
         StateEvent::DpiChanged(key.clone()).into()

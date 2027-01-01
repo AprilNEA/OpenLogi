@@ -355,6 +355,7 @@ impl AppState {
             return StateEvents::none();
         }
         let events = StateEvents::from(StateEvent::DisableKeysChanged(key.clone()));
+        let refresh = self.take_device_write_refresh::<DisableKeysState>(&key);
         let confirmed = match result {
             Ok(confirmed) => confirmed,
             Err(error) => {
@@ -367,6 +368,9 @@ impl AppState {
         };
 
         self.disable_keys_reads.set_confirmed(&key, confirmed);
+        if refresh {
+            self.disable_keys_reads.reconcile_after_write(&key);
+        }
         let known = confirmed_known_set(confirmed);
         self.config.edit(|config| {
             config.edit_device(key.as_ref(), |device| device.disabled_keys = Some(known));
@@ -945,6 +949,61 @@ mod tests {
             set,
             BTreeSet::from([DisableKey::CapsLock, DisableKey::WindowsCommand])
         );
+    }
+
+    #[gpui::test]
+    fn a_device_change_overtaking_a_disable_keys_receipt_survives_reload_failure(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
+        let (state, mut receiver, key) =
+            test_state(ConfigPersistence::MemoryOnly, &[inventory.clone()]);
+        install_reads(state, cx);
+        let actual = DisableKeysState {
+            supported: DisableKeysMask::CAPS_LOCK,
+            disabled: DisableKeysMask::EMPTY,
+        };
+        take_read(&mut receiver).reply.send(Ok(actual)).unwrap();
+        cx.run_until_parked();
+        let context = cx.update(|cx| AppState::update(cx, |state, _| begin(state, &mut receiver)));
+        inventory.paired[0].settings_revision = 1;
+        let _ = refresh_inventory(&inventory, cx);
+        take_read(&mut receiver).reply.send(Ok(actual)).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                state.apply_disable_keys_write_result(
+                    context.clone(),
+                    Ok(DisableKeysState {
+                        disabled: DisableKeysMask::CAPS_LOCK,
+                        ..actual
+                    }),
+                )
+            });
+        });
+        let reload = take_disable_keys_reload(&mut receiver);
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                state.apply_disable_keys_reload_result(
+                    reload,
+                    Err(openlogi_ipc::ConfigReloadError {
+                        message: "agent unavailable".into(),
+                    }),
+                )
+            });
+        });
+        cx.run_until_parked();
+        take_read(&mut receiver)
+            .reply
+            .send(Ok(actual))
+            .expect("the receipt must not suppress the device change");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                AppState::try_read(cx).unwrap().disable_keys_load_for(&key),
+                Load::Ready(std::sync::Arc::new(actual))
+            );
+        });
     }
 
     #[test]

@@ -532,3 +532,130 @@ fn a_probed_mouse_without_adjustable_dpi_is_not_read(cx: &mut gpui::TestAppConte
         (false, DpiLoad::Unknown)
     );
 }
+
+#[gpui::test]
+fn device_changes_fence_pending_dpi_and_rate_reads_and_receipts(cx: &mut gpui::TestAppContext) {
+    use openlogi_core::hid::{ReportRate, ReportRateInfo};
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
+    inventory.paired[0]
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .report_rate = true;
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory.clone()]);
+    let key = mouse_key(&state);
+    let route = state.current_record().unwrap().route.clone().unwrap();
+    install_reads(state, cx);
+    let take = |receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+        let (mut dpi, mut rate) = (None, None);
+        for command in drain(receiver) {
+            match command {
+                Command::ReadDpi(read) => dpi = Some(read),
+                Command::ReadReportRate(read) => rate = Some(read),
+                _ => {}
+            }
+        }
+        (dpi.expect("DPI read"), rate.expect("report-rate read"))
+    };
+    let dpi = |current| DpiInfo {
+        current: Dpi::new(current),
+        capabilities: DpiCapabilities::new(vec![800, 1600, 3200]).unwrap(),
+    };
+    let rate = |current| ReportRateInfo {
+        current: ReportRate::new(current),
+        supported: [125, 500, 1000].map(ReportRate::new).to_vec(),
+    };
+    let (old_dpi, old_rate) = take(&mut receiver);
+    inventory.paired[0].settings_revision = 1;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory.clone()], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    let (fresh_dpi, fresh_rate) = take(&mut receiver);
+    fresh_dpi.reply.send(Ok(dpi(3200))).unwrap();
+    fresh_rate.reply.send(Ok(rate(1000))).unwrap();
+    let _ = old_dpi.reply.send(Ok(dpi(800)));
+    let _ = old_rate.reply.send(Ok(rate(125)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.dpi(), Dpi::new(3200));
+        assert_eq!(
+            state.current_report_rate_load(),
+            Load::Ready(Arc::new(rate(1000)))
+        );
+    });
+
+    cx.update(|cx| {
+        AppState::apply(cx, |state| state.commit_dpi(Dpi::new(1600)));
+        AppState::apply(cx, |state| {
+            state.write_report_rate(ReportRate::new(500), rate(500).supported)
+        });
+    });
+    let (mut dpi_write, mut rate_write) = (None, None);
+    for command in drain(&mut receiver) {
+        match command {
+            Command::SetDpi(write) => dpi_write = Some(write.write),
+            Command::SetReportRate(write) => rate_write = Some(write.write),
+            _ => {}
+        }
+    }
+    inventory.paired[0].settings_revision = 2;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory.clone()], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    let (fresh_dpi, fresh_rate) = take(&mut receiver);
+    fresh_dpi.reply.send(Ok(dpi(800))).unwrap();
+    fresh_rate.reply.send(Ok(rate(125))).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.apply_dpi_written(&key, dpi_write.unwrap(), Dpi::new(1600), Ok(()))
+        });
+        AppState::apply(cx, |state| {
+            state.apply_report_rate_written(&key, &route, rate_write.unwrap(), Ok(rate(500)))
+        });
+    });
+    cx.run_until_parked();
+    let (fresh_dpi, fresh_rate) = take(&mut receiver);
+    fresh_dpi.reply.send(Ok(dpi(800))).unwrap();
+    fresh_rate.reply.send(Ok(rate(125))).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.dpi(), Dpi::new(800));
+        assert_eq!(
+            state.current_report_rate_load(),
+            Load::Ready(Arc::new(rate(125)))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_mouse_reconnecting_on_the_same_route_reloads_its_dpi(cx: &mut gpui::TestAppContext) {
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory.clone()]);
+    install_reads(state, cx);
+    answer_dpi_read(&mut receiver, Dpi::new(3200), &[800, 1600, 3200]);
+    cx.run_until_parked();
+    for online in [false, true] {
+        inventory.paired[0].online = online;
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                state.refresh_inventories(&[inventory.clone()], &[], &AssetResolver::new(), &[])
+            });
+        });
+        cx.run_until_parked();
+    }
+    answer_dpi_read(&mut receiver, Dpi::new(1600), &[800, 1600, 3200]);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.dpi(), Dpi::new(1600));
+    });
+}

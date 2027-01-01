@@ -345,6 +345,14 @@ impl Runtime {
                     state.apply_disable_keys_write_result(context, result)
                 });
             }),
+            ipc::GuiUpdate::SmartShiftWritten {
+                key,
+                route,
+                write,
+                result,
+            } => cx.update(|cx| {
+                AppState::smartshift_written(cx, key, route, write, result);
+            }),
             ipc::GuiUpdate::PairingUndeliverable(failure) => {
                 cx.update(|cx| windows::add_device::apply_undeliverable(cx, failure));
             }

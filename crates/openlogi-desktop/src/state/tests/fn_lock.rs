@@ -332,6 +332,135 @@ fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpu
 }
 
 #[gpui::test]
+fn device_changes_fence_pending_fn_lock_reads_and_write_receipts(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = keyboard_state(true);
+    let key = state.current_record().unwrap().device_key();
+    install(state, cx);
+    let old = take_read(&mut receiver).unwrap();
+    let value = |fn_lock| FnLockState {
+        fn_lock,
+        default_fn_lock: None,
+    };
+    let mut inventory = keyboard_inventory(true);
+    inventory.paired[0].settings_revision = 1;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory.clone()], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    let fresh = take_read(&mut receiver).expect("a device change must not join the old read");
+    fresh.reply.send(Ok(value(true))).unwrap();
+    let _ = old.reply.send(Ok(value(false)));
+    cx.run_until_parked();
+    assert!(matches!(current_load(cx), Load::Ready(state) if state.fn_lock));
+
+    cx.update(|cx| AppState::apply(cx, |state| state.commit_fn_lock(true)));
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetFnLock(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    inventory.paired[0].settings_revision = 2;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    take_read(&mut receiver)
+        .unwrap()
+        .reply
+        .send(Ok(value(false)))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.apply_fn_lock_written(&key, write.write, Ok(value(true)))
+        });
+    });
+    cx.run_until_parked();
+    take_read(&mut receiver)
+        .expect("a late receipt must read after pending writes")
+        .reply
+        .send(Ok(value(false)))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(current_load(cx), Load::Ready(state) if !state.fn_lock));
+}
+
+#[gpui::test]
+fn the_first_ready_snapshot_after_reconnect_retries_unavailable_reads(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut receiver = keyboard_with_an_unread_fn_lock(cx);
+    let mut snapshot = openlogi_ipc::testing::snapshot();
+    snapshot.status.inventory = InventoryHealth::Scanning;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            let _ = state.set_agent_link(super::super::AgentLink::Unreachable { retrying: true });
+            state
+                .apply_agent_snapshot(&snapshot, &AssetResolver::new(), &[])
+                .events
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        take_read(&mut receiver).is_none(),
+        "scanning must preserve the refresh intent"
+    );
+    snapshot.status.inventory = InventoryHealth::Ready;
+    snapshot.inventory = vec![keyboard_inventory(true)];
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state
+                .apply_agent_snapshot(&snapshot, &AssetResolver::new(), &[])
+                .events
+        });
+        AppState::load_current_device_reads(cx);
+    });
+    cx.run_until_parked();
+    let value = FnLockState {
+        fn_lock: true,
+        default_fn_lock: None,
+    };
+    take_read(&mut receiver)
+        .expect("the returned agent retries the same route and revision")
+        .reply
+        .send(Ok(value))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(value)));
+
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.set_agent_link(super::super::AgentLink::Unreachable { retrying: true })
+        });
+    });
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state
+                .apply_agent_snapshot(&snapshot, &AssetResolver::new(), &[])
+                .events
+        });
+    });
+    cx.run_until_parked();
+    let value = FnLockState {
+        fn_lock: false,
+        default_fn_lock: None,
+    };
+    take_read(&mut receiver)
+        .expect("an agent restart invalidates ready values even at the same revision")
+        .reply
+        .send(Ok(value))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(value)));
+}
+
+#[gpui::test]
 fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui::TestAppContext) {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
