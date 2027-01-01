@@ -286,8 +286,12 @@ client-specific copy. No rule generator or install step is required.
 The root [AGENTS.md](../AGENTS.md) holds global instructions and indexes the rest.
 Amp and Claude Code load a directory's `AGENTS.md` when they read a file below it.
 Amp subagents and some other clients load only the root file, so they follow the
-index. Keep the index as ordinary Markdown links: importing
-every guide from the root would load unrelated guidance into the context.
+index. Keep the index as ordinary Markdown links: importing every guide from the root
+would load unrelated guidance into the context.
+
+Skills copied from other projects are in
+[`.agents/skills/external/`](../.agents/skills/external/README.md), unmodified. Put a
+personal skill in `.agents/skills/local/<name>/`, which Git ignores.
 
 Claude Code 2.1.277 and later reads the root and crate `AGENTS.md` files directly.
 It does not discover `.agents/skills/`, so open the `SKILL.md` that the root index
@@ -312,7 +316,7 @@ The runner sets `RUSTFLAGS=-D warnings` the way CI does. Jobs that need another
 OS are reported as skipped; a skip is not a pass. The full job map (and which
 diff requires which job) is [`.github/AGENTS.md`](../.github/AGENTS.md).
 
-To add or change a single-source-of-truth guard, follow the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill: it defines placement beside the owner, registration, and verification. For structural searches, use the [ast-grep](../.agents/skills/ast-grep/SKILL.md) skill.
+To add or change a single-source-of-truth guard, follow the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill: it defines placement beside the owner, registration, and verification. For structural searches, use the [ast-grep](../.agents/skills/external/ast-grep/SKILL.md) skill.
 
 ### Pre-push gate
 

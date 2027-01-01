@@ -50,8 +50,8 @@ These rules cover `openlogi-desktop`, `openlogi-ui`, and `openlogi-overlay`.
 
 ### Skills
 
-- Load [`gpui-kit`](../../.agents/skills/gpui-kit/SKILL.md) for GPUI implementation and review.
-- Load [`gpui-kit-design-guides`](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
+- Load [`gpui-kit`](../../.agents/skills/external/gpui-kit/SKILL.md) for GPUI implementation and review.
+- Load [`gpui-kit-design-guides`](../../.agents/skills/external/gpui-kit-design-guides/SKILL.md)
   before layout, styling, interaction, copy, or design review.
 - Follow their Coding Guides and Design Guides as the default practice. Prefer
   those guides over conflicting reference examples or existing OpenLogi patterns.

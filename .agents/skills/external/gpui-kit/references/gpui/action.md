@@ -1,5 +1,3 @@
-<!-- OpenLogi modification: normalized trailing whitespace and final newlines. -->
-
 # Actions & Keybindings
 
 **Contents:** [Overview](#overview) · [Quick Start](#quick-start) · [Key Formats](#key-formats) · [Menu Bar Shortcuts](#menu-bar-shortcuts) · [Action Naming](#action-naming) · [Context-Aware Bindings](#context-aware-bindings) · [Best Practices](#best-practices)
@@ -207,3 +205,4 @@ impl MyComponent {
 
 div().on_action(cx.listener(Self::on_action_save))
 ```
+

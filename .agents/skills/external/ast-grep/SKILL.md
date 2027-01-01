@@ -53,6 +53,7 @@ Translate the pattern into an ast-grep rule. Start simple and add complexity as 
 - Always use `stopBy: end` for relational rules (`inside`, `has`) to ensure search goes to the end of the direction
 - Use `pattern` for simple structures
 - Use `kind` with `has`/`inside` for complex structures
+- `kind` also accepts ESQuery-style selectors (ast-grep 0.39.1+), e.g. `kind: call_expression > identifier` matches an `identifier` child of `call_expression`
 - Break complex queries into smaller sub-rules using `all`, `any`, or `not`
 
 **Example rule file (test_rule.yml):**
@@ -133,6 +134,9 @@ ast-grep run --pattern 'async function example() { await fetch(); }' \
 - `cst`: Concrete Syntax Tree (shows all nodes including punctuation)
 - `ast`: Abstract Syntax Tree (shows only named nodes)
 - `pattern`: Shows how ast-grep interprets your pattern
+- `sexp`: S-expression form of the parsed pattern (compact)
+
+Note: `--debug-query` requires an explicit `--lang` (it cannot infer the language for a bare pattern).
 
 **Use this to:**
 - Find the correct `kind` values for nodes
@@ -152,7 +156,7 @@ ast-grep run --pattern 'class $NAME { $$$BODY }' \
   --debug-query=pattern
 ```
 
-### Test Rules (scan with --stdin)
+### Quick Inline Test (scan --stdin)
 
 Test a rule against code snippet without creating files:
 
@@ -188,6 +192,14 @@ ast-grep run --pattern 'function $NAME($$$)' --lang javascript --json .
 - Quick searches without complex logic
 - When you don't need relational rules (inside/has)
 
+**Pattern strictness (`--strictness`):**
+- `cst`: match the exact CST, including unnamed nodes/punctuation
+- `smart` (default): match all pattern nodes, skipping extra unnamed nodes and comments in target code
+- `ast`: ignore all unnamed nodes
+- `relaxed`: match named AST nodes and their text, ignoring comments and unnamed nodes
+- `signature`: match named AST node kinds, ignoring text, comments, and unnamed nodes
+- `template`: like `smart` but match text only, ignore node kinds
+
 ### Reading `--json` Output
 
 `--json` prints a bare JSON **array** of matches (no `matches` wrapper). For pattern `foo($ARG, $$$REST)`:
@@ -205,6 +217,8 @@ ast-grep run --pattern 'function $NAME($$$)' --lang javascript --json .
 ```
 
 `scan --json` uses the same schema.
+
+`--json` accepts an optional style via `--json=<STYLE>`: `pretty` (default, the bare array above), `stream` (one compact object per line, good for piping), and `compact` (single-line array).
 
 (Each match also includes `lines` and `language`.) `range.start.line` is 0-based. Named metavariables (`$ARG`) land in `single`, list metavariables (`$$$REST`) in `multi` as a list (empty if nothing captured). Extract with jq:
 
@@ -242,6 +256,46 @@ ast-grep scan --rule my_rule.yml --json /path/to/project
 
 **Tip:** For relational rules (inside/has), always add `stopBy: end` to ensure complete traversal.
 
+### Test Rules (ast-grep test)
+
+Run rule unit tests written as YAML test files with an `id` referencing a separately configured rule, plus `valid`/`invalid` snippets. The rule is loaded from the project's `ruleDirs` in `sgconfig.yml`:
+
+```yaml
+id: my-rule
+valid:
+  - bar(1)
+invalid:
+  - foo(1)
+```
+
+For example, this test file expects `my-rule` to match `foo(1)` and leave `bar(1)` unmatched.
+
+```bash
+ast-grep test -t tests/                # run all rule tests under tests/
+ast-grep test --skip-snapshot-tests    # check match/no-match expectations without comparing snapshots
+ast-grep test -U                       # update changed snapshots
+ast-grep test -f 'my-rule'             # only run test cases whose id matches regex
+```
+
+Since 0.51.2, `ast-grep test` fails when a test file's `id` has no matching rule or when no test cases run. Rules without tests do not cause failure if other test cases run and pass. Use `-i` for interactive snapshot review and `--include-off` to also test `severity: off` rules.
+
+### Project Config & File Traversal
+
+For multi-rule projects use `sgconfig.yml` (discovered upward from cwd, or pass `-c <file>`):
+
+```bash
+ast-grep new project    # scaffold sgconfig.yml + rule/test dirs
+ast-grep scan           # scan using ruleDirs from sgconfig.yml
+```
+
+Common traversal options on `run`/`scan`/`outline`:
+- `--globs '<glob>'`: include/exclude paths, e.g. `--globs '!**/test/**'`
+- `--no-ignore <TYPE>`: don't honor an ignore source; `TYPE` is one of `hidden`, `dot`, `exclude`, `global`, `parent`, `vcs`
+- `--follow`: follow symbolic links
+- `--files-with-matches`: print only file paths that contain a match (`run`)
+- `--inspect <nothing|summary|entity>`: show file/rule discovery and scan details
+- `--custom-languages <allow|ignore|trust|revoke>`: control loading native custom-language parsers; `trust` remembers the project, and parsers run native code so review before trusting
+
 ## Tips for Writing Effective Rules
 
 ### Always Use stopBy: end
@@ -268,6 +322,7 @@ Begin with the simplest rule that could work:
 
 - **Pattern**: For simple, direct code matching (e.g., `console.log($ARG)`)
 - **Kind + Relational**: For complex structures (e.g., "function containing await")
+- **kind with ESQuery** (ast-grep 0.39.1+): `kind: call_expression > identifier` selects a child of a given kind and is internally converted to a `has` relational rule
 - **Composite**: For logical combinations (e.g., "function with await but not in try-catch")
 
 ### Debug with AST Inspection
@@ -283,6 +338,10 @@ When rules don't match:
 `run --pattern` matches complete AST nodes, not text substrings, so zero matches can mean "code absent" or "pattern has the wrong node shape":
 
 - Qualified paths are whole nodes: `env::var($ENV)` does NOT match `std::env::var("X")`. Try both bare and fully-qualified forms, or use `$$$` to absorb extra intermediate nodes.
+- Go qualified calls are ambiguous: `os.Exit($$$)` or `fmt.Println($$$)` parse as a `type_conversion_expression`/`qualified_type` (not a call) when used as a standalone pattern, so they match nothing. Fix with an object pattern using context + selector, e.g. `pattern: { context: 'func _(){ os.Exit($$$) }', selector: call_expression }`; or match generically with `$F($$$)` (which matches `os.Exit(1)`) and filter the callee separately.
+- TypeScript function patterns without a body become `function_signature` (overload signature) and match nothing: `function $F($$$)` / `async function $F($$$)` miss real `function_declaration`s. Add the body (`async function $F($$$) { $$$ }`) or use `kind: function_declaration` with `has`.
+- Kind names are language-specific: a kind/ESQuery copied from one language often fails in another. E.g. Kotlin uses `simple_identifier` / `navigation_expression`, not `identifier` / `member_expression`, so `call_expression > identifier` matches nothing in Kotlin (use `call_expression > simple_identifier`). Confirm node kinds with `--debug-query=sexp` for the target language before writing kind-based rules.
+- `--debug-query` may show `(ERROR (UNEXPECTED '$'))` where metavariables sit; that is normal and does not mean the pattern is broken. Verify real behavior by running the pattern against a known snippet.
 - To tell them apart: test the pattern on a snippet known to contain the code, and inspect how ast-grep parsed it with `--debug-query=pattern` (works for `run`, not just `scan`/rules). For zero matches from rules instead, follow the Step 4 debugging checklist.
 
 ### Escaping in Inline Rules
@@ -354,3 +413,12 @@ Contains detailed documentation for ast-grep rule syntax:
 - `rule_reference.md`: Comprehensive ast-grep rule documentation covering atomic rules, relational rules, composite rules, and metavariables
 
 Load these references when detailed rule syntax information is needed.
+
+### Online documentation
+When a rule still fails after `--debug-query` and the rule reference, read
+the official docs:
+- `https://ast-grep.github.io/llms.txt` indexes every docs page; fetch the
+  one page you need (each is linked as a `.md` file, such as
+  `https://ast-grep.github.io/guide/rule-config/relational-rule.md`).
+- `https://ast-grep.github.io/llms-full.txt` holds all the docs in one
+  file of about 850 KB. Download it and search it; never read it whole.

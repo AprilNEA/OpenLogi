@@ -1,5 +1,3 @@
-<!-- OpenLogi modification: normalized trailing whitespace and final newlines. -->
-
 # Global State
 
 **Contents:** [Overview](#overview) · [Quick Start](#quick-start) · [Common Use Cases](#common-use-cases) · [Best Practices](#best-practices) · [When to Use](#when-to-use)
@@ -195,3 +193,4 @@ let user_entity = cx.new(|_| UserState { ... });
 - Component-specific state
 - State that changes frequently
 - State that needs notifications
+

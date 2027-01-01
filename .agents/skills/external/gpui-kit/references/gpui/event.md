@@ -1,5 +1,3 @@
-<!-- OpenLogi modification: normalized trailing whitespace and final newlines. -->
-
 # Events & Subscriptions
 
 **Contents:** [Overview](#overview) · [Quick Start](#quick-start) · [Common Patterns](#common-patterns) · [subscribe_in](#subscribe_in--subscription-with-window-access) · [observe_window_activation](#observe_window_activation) · [observe_global](#observe_global) · [Subscription Lifetime](#subscription-lifetime) · [Best Practices](#best-practices)
@@ -237,3 +235,4 @@ entity2.subscribe(entity1) → emits event → infinite loop!
 ```
 
 ## Reference Documentation
+

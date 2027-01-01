@@ -1,5 +1,3 @@
-<!-- OpenLogi modification: normalized trailing whitespace and final newlines. -->
-
 # Async & Background Tasks
 
 **Contents:** [Overview](#overview) · [Quick Start](#quick-start) · [Core Patterns](#core-patterns) · [Common Pitfalls](#common-pitfalls)
@@ -224,3 +222,4 @@ cx.spawn(async move |this, cx| {
 
 GPUI has no `Task::then`. Await the background task inside `cx.spawn`. The
 closure receives `(WeakEntity<Self>, &mut AsyncApp)`, not the background result.
+

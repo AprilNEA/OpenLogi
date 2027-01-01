@@ -7,7 +7,7 @@ description: "Writes, places, and verifies the ast-grep rules that keep an OpenL
 
 A guard names the owner of a decision and fails on the ingredients of that decision
 anywhere else. [Single source of truth](../../../AGENTS.md#single-source-of-truth) says
-when a consolidation needs a guard. Load the [ast-grep](../ast-grep/SKILL.md) skill for
+when a consolidation needs a guard. Load the [ast-grep](../external/ast-grep/SKILL.md) skill for
 rule syntax.
 
 ## Decide what to match

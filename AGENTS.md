@@ -215,7 +215,7 @@ never re-run a failed release job or re-dispatch on an existing tag.
   request to edit guidance authorizes that work directly.
 - Prefer an existing lint, test, or ast-grep guard for a mechanically checkable
   invariant. Do not add prose as a substitute for enforcement or duplicate a rule
-  that already has an owner. Keep imported skills intact.
+  that already has an owner.
 
 ## Subsystem rules — read before touching
 
@@ -246,9 +246,9 @@ integration constraints and verification entrypoints.
 | Task | Skill |
 |---|---|
 | adding, changing, or moving a single-source-of-truth guard | [adding-ast-grep-guards](.agents/skills/adding-ast-grep-guards/SKILL.md) |
-| structural code search or rewrites | [ast-grep](.agents/skills/ast-grep/SKILL.md) |
-| GPUI implementation, components, state, lifecycle, or testing | [gpui-kit](.agents/skills/gpui-kit/SKILL.md) |
-| GUI layout, styling, interaction, copy, or design review | [gpui-kit-design-guides](.agents/skills/gpui-kit-design-guides/SKILL.md) |
+| structural code search or rewrites | [ast-grep](.agents/skills/external/ast-grep/SKILL.md) |
+| GPUI implementation, components, state, lifecycle, or testing | [gpui-kit](.agents/skills/external/gpui-kit/SKILL.md) |
+| GUI layout, styling, interaction, copy, or design review | [gpui-kit-design-guides](.agents/skills/external/gpui-kit-design-guides/SKILL.md) |
 | native UI verification, component gallery, mock-agent workflows, or visual/interaction regression tests | [testing-openlogi-ui](.agents/skills/testing-openlogi-ui/SKILL.md) |
 | missing HID devices, failed opens or pairing, stale inventory, reconnect failures, unsupported features, or CLI/GUI disagreement | [diagnosing-openlogi-devices](.agents/skills/diagnosing-openlogi-devices/SKILL.md) |
 | planning a regression test, selecting checks after changes, or verifying an authorized commit/push | [verifying-openlogi-changes](.agents/skills/verifying-openlogi-changes/SKILL.md) |
@@ -256,16 +256,9 @@ integration constraints and verification entrypoints.
 | Objective-C, AppKit, Core Graphics, IOKit, Accessibility, or private macOS symbols in Rust | [openlogi-macos-ffi](.agents/skills/openlogi-macos-ffi/SKILL.md) |
 | a macOS report of no devices / "Failed to open device" / which permission to grant, and any change to the permission, helper-launch, or bundle-signing code | [openlogi-macos-permissions](.agents/skills/openlogi-macos-permissions/SKILL.md) |
 
-The OpenLogi skills are maintained locally with the code. Keep mandatory
-invariants in this file and the scoped rules; link to those rules from skills
-rather than maintaining a second policy.
-
-The GPUI skills are imported from
-[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit/tree/0e11398908127d4063964aa374ae8a934224fbb6/skills),
-with the upstream [Apache-2.0 license](.agents/skills/LICENSE-APACHE).
-Marked reference files only normalize whitespace for repository hooks; keep the
-upstream guidance intact. Keep the source revision above equal to the `gpui-kit`
-revision in the root `Cargo.toml`, and update the files with it. Other local skills
-remain ignored by Git.
-
-The ast-grep skill is imported unchanged from [ast-grep/agent-skill](https://github.com/ast-grep/agent-skill/tree/f2175aff21f20cfb8e2db30c28febeb3a2d42b61/ast-grep/skills/ast-grep). Its [MIT license](.agents/skills/LICENSE-MIT-ast-grep) comes from [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/blob/4118186ecca8f4935ae8d85ee6d43c3211f3b763/LICENSE). Review upstream changes before updating the files and the source revision together.
+Skills directly in `.agents/skills/` are our own: keep them current with the code, keep
+mandatory invariants in the `AGENTS.md` files, and link to those from a skill rather than
+maintaining a second policy. Skills in
+[`.agents/skills/external/`](.agents/skills/external/README.md) are unmodified copies from
+other projects; the README there records the source and version of each copy and how to
+update it. Git ignores `.agents/skills/local/`, which is for personal skills.

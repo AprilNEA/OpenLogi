@@ -69,7 +69,7 @@ pattern: console.log($ARG)
 
 * `context`: Provides surrounding code context for correct parsing.
 
-* `strictness`: Modifies the pattern's matching algorithm (`cst`, `smart`, `ast`, `relaxed`, `signature`).
+* `strictness`: Modifies the pattern's matching algorithm (`cst`, `smart`, `ast`, `relaxed`, `signature`, `template`). `smart` is the default; `template` matches text only and ignores node kinds.
   ```yaml
   pattern:
     context: foo($BAR)
@@ -82,6 +82,12 @@ The `kind` rule matches an AST node by its `tree_sitter_node_kind` name, derived
 
 ```yaml
 kind: call_expression
+```
+
+From ast-grep v0.39.1, `kind` also accepts ESQuery-style selectors. For example, `kind: call_expression > identifier` matches the `identifier` node that is a direct child of a `call_expression` node; ast-grep internally converts it to a relational `has` rule.
+
+```yaml
+kind: call_expression > identifier
 ```
 
 ### regex: Text-Based Node Matching
