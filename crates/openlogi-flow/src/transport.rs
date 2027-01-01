@@ -40,6 +40,10 @@ const CLOSE_PROTOCOL: VarInt = VarInt::from_u32(1);
 const STOP_OVERSIZED: VarInt = VarInt::from_u32(2);
 const CLOSE_PAIRING_BUSY: VarInt = VarInt::from_u32(3);
 const STOP_TIMEOUT: VarInt = VarInt::from_u32(4);
+/// How much of one stream may be on its way here. All of it can wait in a slow
+/// link's queue, in front of a handoff, so copied files must not take more than a
+/// fast link needs: this is 200 Mbit/s at a round trip of 10 ms.
+const STREAM_WINDOW: VarInt = VarInt::from_u32(256 * 1024);
 
 /// Deadlines that keep one slow or silent peer from holding local resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1086,7 +1090,8 @@ fn quic_configs(
     let mut transport = quinn::TransportConfig::default();
     transport
         .max_idle_timeout(Some(idle_timeout))
-        .keep_alive_interval(Some(limits.idle_timeout / 3));
+        .keep_alive_interval(Some(limits.idle_timeout / 3))
+        .stream_receive_window(STREAM_WINDOW);
     let transport = Arc::new(transport);
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());

@@ -220,8 +220,10 @@ compatibility hazard that no golden test covers.
 
 - One long-lived QUIC connection per peer pair. Multiplexed streams mean the
   latency-critical handoff exchange never queues behind a clipboard/file
-  transfer (no head-of-line blocking); connection migration and fast resume
-  cover the daily realities of laptops (sleep/wake, Wi-Fi roam, IP change).
+  transfer (no head-of-line blocking), and a receive window of 256 KiB per
+  stream keeps a transfer from filling a slow link's queue. Connection
+  migration and fast resume cover the daily realities of laptops (sleep/wake,
+  Wi-Fi roam, IP change).
 - Identity is a persistent per-machine Ed25519 key. TLS uses self-signed
   certificates carrying that key; a custom `rustls` verifier accepts exactly
   the pinned peer keys from the trust store, **in both directions** (mutual
