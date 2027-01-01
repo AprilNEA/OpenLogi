@@ -11,6 +11,8 @@ use crate::config::{Config, ConfigKey, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
 use crate::device::{Capabilities, UnitId};
+#[cfg(feature = "fs")]
+use crate::device_order::DeviceKeyParts;
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
@@ -73,6 +75,35 @@ impl Config {
                 );
                 false
             });
+        }
+    }
+
+    /// Windows builds up to 0.9.2-beta.332 could read a USB device's serial number
+    /// as one random character, a new one on each scan, and the settings app saved
+    /// each as another device (#3020). Nothing ties such an entry to the real
+    /// device, so an entry without a user setting goes.
+    ///
+    /// A real device with a one-character serial number loses nothing: the next
+    /// time it connects, the settings app saves the same entry again.
+    #[cfg(feature = "fs")]
+    pub(super) fn drop_misread_serials(&mut self) {
+        let before = self.devices.len();
+        self.devices.retain(|key, device| {
+            let key = PhysicalDeviceKey::parse(key.as_str());
+            let serial = match key.as_ref().map(PhysicalDeviceKey::parts) {
+                Some(DeviceKeyParts::Identity(DeviceIdentity::Serial(serial))) => {
+                    Some(serial.as_str())
+                }
+                Some(DeviceKeyParts::Route(DeviceStableId::RawHid { identity, .. })) => {
+                    identity.strip_prefix("serial:")
+                }
+                _ => None,
+            };
+            serial.is_none_or(|serial| serial.chars().count() != 1) || device.holds_settings()
+        });
+        let dropped = before - self.devices.len();
+        if dropped > 0 {
+            tracing::info!(dropped, "dropped devices saved under a misread serial");
         }
     }
 

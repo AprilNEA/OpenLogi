@@ -314,6 +314,7 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
         config.migrate_thumbwheel_native_direction();
     }
     config.repair_duplicate_routes();
+    config.drop_misread_serials();
     if let Some((device, key)) = config.undefined_app_alias() {
         return Err(ConfigError::UndefinedAppAlias {
             path: path.to_path_buf(),
