@@ -9,6 +9,7 @@ paths:
   - "rust-toolchain.toml"
   - "prek.toml"
   - "**/.ast-grep/**"
+  - ".config/ast-grep/**"
   - "sgconfig.yml"
 ---
 
@@ -182,7 +183,7 @@ The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. 
 
 Load the [ast-grep skill](../skills/ast-grep/SKILL.md) for structural searches, rewrites, and rule authoring. The following constraints govern OpenLogi guards:
 
-- Store each rule in the owning crate's `.ast-grep/rules/`, or `xtask/.ast-grep/rules/` for an xtask owner. A workspace-wide policy that no crate owns, such as the lint table in the root `Cargo.toml`, goes in the root `.ast-grep/rules/`. Cross-crate guards live with the owner, even when they inspect other crates.
+- Store each rule in the owning crate's `.ast-grep/rules/`, or `xtask/.ast-grep/rules/` for an xtask owner. A workspace-wide policy that no crate owns, such as the lint table in the root `Cargo.toml`, goes in `.config/ast-grep/rules/`. Cross-crate guards live with the owner, even when they inspect other crates.
 - Register each rule directory in the root `sgconfig.yml`. Keep one project config. Rule `files` and `ignores` selectors are relative to that project root, not the YAML file.
 - Preserve unique rule IDs and name the owner in the diagnostic. For the consolidation trigger, follow [Single source of truth](../../AGENTS.md#single-source-of-truth).
 - Choose traversal depth for the intended relationship. Use `stopBy: end` only when the rule must search all ancestors or descendants.
@@ -219,7 +220,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | Diff | Run |
 |---|---|
 | anything Rust | the local-gate tier above; the pre-push hook always runs full-workspace Clippy and non-GUI rustdoc; `ast-grep` (the prek hook runs it over the staged files at commit) |
-| `**/.ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
+| `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
 | crate publish flags, workspace path dependencies, `release-plz.toml` | `publish-closure` |
 | any `*.sh`, any file with a shell shebang, the `shellcheck` or `shfmt` hook in `prek.toml` | `shell` (it runs the same two prek hooks as a commit, over every script) |
 | `#[cfg(target_os = …)]`, hook/inject/hid/camera platform files | `clippy-windows` proxy + the linux-musl recipe; say so if you cannot |
