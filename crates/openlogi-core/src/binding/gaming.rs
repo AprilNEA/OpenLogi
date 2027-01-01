@@ -368,7 +368,7 @@ mod tests {
     fn g502_hero_resolves_and_has_eleven_slots() {
         assert_eq!(GamingLayout::for_model_key("0c08b"), Some(&G502_HERO));
         assert_eq!(G502_HERO.slots.len(), 11);
-        assert_eq!(G502_HERO.slot_of(ButtonId::G6), Some(5));
+        assert_eq!(G502_HERO.button_for_g_number(6), Some(ButtonId::G6));
         assert!(G502_HERO.needs_host_mode(ButtonId::G6));
         assert!(!G502_HERO.needs_host_mode(ButtonId::Back));
     }
