@@ -328,11 +328,7 @@ fn clicking_the_dial_selects_its_direction_for_binding(cx: &mut gpui::TestAppCon
         assert_eq!(view.highlight.selected.as_ref(), Some(&clockwise));
     });
 
-    cx.update(|_, cx| {
-        AppState::apply(cx, |state| {
-            commit_key_action(state, &clockwise, Some(Action::VolumeUp))
-        });
-    });
+    super::native_function::selection::click(cx, "panel-action-VolumeUp");
     cx.update(|_, cx| {
         let state = AppState::try_read(cx).unwrap();
         assert_eq!(bound_action(state, &clockwise), Some(Action::VolumeUp));

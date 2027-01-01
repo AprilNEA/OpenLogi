@@ -30,8 +30,9 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Callers hold `LOCALE_LOCK`.
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+/// Click an action row, scrolling it into view first. Callers hold
+/// `LOCALE_LOCK`.
+pub(in super::super) fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     let list = cx
         .debug_bounds("scrollbar-overlay")
         .expect("the action list is rendered");

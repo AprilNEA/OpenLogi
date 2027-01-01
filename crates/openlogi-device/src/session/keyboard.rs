@@ -1742,52 +1742,56 @@ mod tests {
                 Some(response)
             }
         });
-        let channel = scripted_channel(raw).await;
-        let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
-            .await
-            .expect("the scripted dialpad answers");
-        let dial = (RollerId(1), NonZeroU8::new(180).unwrap());
-        let armed = ArmedKeys {
-            controls: None,
-            table: Vec::new(),
-            keys: Arc::default(),
-            grid: Arc::default(),
-            root: device.root(),
-            shared: SharedChannel::new(
-                Arc::clone(&channel),
-                DeviceRoute::Direct {
-                    vendor_id: 0x046d,
-                    product_id: 0xbc00,
-                },
-            ),
-            gaming: Arc::default(),
-            rollers: Some(ArmedRollers {
-                feature: MultiRollerFeature::new(channel, DeviceIndex::DIRECT, G),
-                feature_index: G,
-                rollers: BTreeMap::from([(Rotary::Dial, dial)]),
-                dispatch: Arc::new(Mutex::new(BTreeMap::from([(
-                    dial.0,
-                    (Rotary::Dial, dial.1),
-                )]))),
-            }),
-            wanted: watch::channel(KeyboardWanted::default()).1,
-        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let channel = scripted_channel(raw).await;
+            let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
+                .await
+                .expect("the scripted dialpad answers");
+            let dial = (RollerId(1), NonZeroU8::new(180).unwrap());
+            let armed = ArmedKeys {
+                controls: None,
+                table: Vec::new(),
+                keys: Arc::default(),
+                grid: Arc::default(),
+                root: device.root(),
+                shared: SharedChannel::new(
+                    Arc::clone(&channel),
+                    DeviceRoute::Direct {
+                        vendor_id: 0x046d,
+                        product_id: 0xbc00,
+                    },
+                ),
+                gaming: Arc::default(),
+                rollers: Some(ArmedRollers {
+                    feature: MultiRollerFeature::new(channel, DeviceIndex::DIRECT, G),
+                    feature_index: G,
+                    rollers: BTreeMap::from([(Rotary::Dial, dial)]),
+                    dispatch: Arc::new(Mutex::new(BTreeMap::from([(
+                        dial.0,
+                        (Rotary::Dial, dial.1),
+                    )]))),
+                }),
+                wanted: watch::channel(KeyboardWanted::default()).1,
+            };
 
-        armed
-            .rearm(std::future::pending())
-            .await
-            .expect("a diverted dial keeps the session");
-        std::assert_matches!(
-            armed.rearm(std::future::ready(())).await,
-            Err(CaptureError::DeviceNotFound),
-            "a withdrawn channel stops the dial's rearm"
-        );
-        divert_fails.store(true, Ordering::Relaxed);
-        std::assert_matches!(
-            armed.rearm(std::future::pending()).await,
-            Err(_),
-            "a native dial must restart capture"
-        );
+            armed
+                .rearm(std::future::pending())
+                .await
+                .expect("a diverted dial keeps the session");
+            std::assert_matches!(
+                armed.rearm(std::future::ready(())).await,
+                Err(CaptureError::DeviceNotFound),
+                "a withdrawn channel stops the dial's rearm"
+            );
+            divert_fails.store(true, Ordering::Relaxed);
+            std::assert_matches!(
+                armed.rearm(std::future::pending()).await,
+                Err(_),
+                "a native dial must restart capture"
+            );
+        })
+        .await
+        .expect("every rearm after the wake ends before the test deadline");
     }
 
     #[tokio::test]
