@@ -95,7 +95,6 @@ jobs:
               - '.config/release-plz.toml'
               - 'devenv.*'
               - '.envrc'
-              - 'flake.*'
               - '!**/*.md'
             proofs:
               - 'proofs/**'
