@@ -581,7 +581,6 @@ impl Actor {
                 match self.ledger.cancel(peer, cancel.transfer_id) {
                     CancelOutcome::Disarmed => {
                         info!(transfer = cancel.transfer_id, "Flow handoff cancelled");
-                        self.pointer.stop_waiting();
                     }
                     CancelOutcome::Ignored => {
                         info!(
@@ -666,9 +665,6 @@ impl Actor {
     fn expire(&mut self) {
         if let Some(done) = self.ledger.expire(Instant::now()) {
             self.finish(&done);
-        } else if self.ledger.deadline().is_none() {
-            // Given up, also on the devices that were late.
-            self.pointer.stop_waiting();
         }
     }
 

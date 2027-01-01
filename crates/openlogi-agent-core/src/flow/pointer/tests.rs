@@ -11,6 +11,7 @@ use super::{
     GEOMETRY_REFRESH, PointerLoop, PointerSettings, PointerThread, PointerWaker, entry_position,
 };
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EntrySpot};
+use crate::flow::handoff::LATE_ARRIVAL;
 use crate::flow::test_support::FakeSession;
 
 const ONE_DISPLAY: &[(f64, f64, f64, f64)] = &[(0.0, 0.0, 100.0, 100.0)];
@@ -175,7 +176,7 @@ fn refresh_replaces_the_edges_only_when_the_layout_changed() {
 fn place_moves_the_cursor_to_the_entry_point() {
     let fake = FakeSession::with_displays(ONE_DISPLAY);
     let mut state = pointer_loop(&fake);
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     assert_eq!(fake.warps(), [(2.0, 50.0)]);
 }
 
@@ -183,7 +184,7 @@ fn desktop_between_two_peers() -> (FakeSession, PointerLoop) {
     let fake = FakeSession::with_displays(&[(0.0, 0.0, 1920.0, 1080.0)]);
     let mut state = pointer_loop(&fake);
     state.configure(right_edge(false));
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     // Windows and X11 round to whole pixels.
     fake.at(2.0, 540.5, false);
     (fake, state)
@@ -258,7 +259,7 @@ fn a_burst_across_displays_never_leaves_them() {
     let fake =
         FakeSession::with_displays(&[(0.0, 0.0, 200.0, 1_000.0), (200.0, 900.0, 1_000.0, 1_000.0)]);
     let mut state = pointer_loop(&fake);
-    state.place(&entry(proto::Side::Left, 0.25));
+    state.place(&entry(proto::Side::Left, 0.25), ms(0));
     fake.at(1_100.0, 910.0, false);
     assert!(state.sample(ms(10)).is_none());
     assert_eq!(fake.warps(), [(2.0, 475.0), (2.0, 475.0)]);
@@ -295,7 +296,7 @@ fn the_shortest_move_back_to_the_entry_edge_crosses() {
             sides: ArmedSides::ALL,
             require_modifier: false,
         });
-        state.place(&entry(side, 0.5));
+        state.place(&entry(side, 0.5), ms(0));
         let (x, y) = last_pixel;
         fake.at(x, y, false);
         for at in [1_000, 1_100] {
@@ -316,11 +317,22 @@ fn a_mouse_that_came_back_can_leave_again_at_once() {
     assert!(state.sample(ms(0)).is_none());
     assert!(state.sample(ms(250)).is_some(), "it left");
 
-    state.place(&entry(proto::Side::Right, 0.5));
+    state.place(&entry(proto::Side::Right, 0.5), ms(0));
     for at in [2_000, 2_100] {
         assert!(state.sample(ms(at)).is_none());
     }
     assert!(state.sample(ms(2_350)).is_some(), "it leaves again");
+}
+
+/// The peer cancelled, or the mouse got lost on the way.
+#[test]
+fn another_mouse_is_not_held_back_once_the_arrival_is_given_up() {
+    for (at, warps) in [(LATE_ARRIVAL.saturating_sub(ms(1)), 2), (LATE_ARRIVAL, 1)] {
+        let (fake, mut state) = desktop_between_two_peers();
+        fake.at(1_500.0, 540.0, false);
+        assert!(state.sample(at).is_none());
+        assert_eq!(fake.warps().len(), warps, "{at:?}");
+    }
 }
 
 /// A Bluetooth mouse takes seconds to connect, and a display can go meanwhile.
@@ -328,7 +340,7 @@ fn a_mouse_that_came_back_can_leave_again_at_once() {
 fn a_burst_after_the_entry_display_is_gone_is_left_alone() {
     let fake = FakeSession::with_displays(&[(0.0, 0.0, 1_000.0, 1_000.0)]);
     let mut state = pointer_loop(&fake);
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     fake.set_displays(&[(1_000.0, 0.0, 1_000.0, 1_000.0)]);
     fake.at(1_900.0, 500.0, false);
     assert!(state.sample(ms(10)).is_none());
@@ -347,7 +359,7 @@ fn a_corner_arrival_does_not_touch_the_neighboring_edge() {
     });
 
     for (t, start) in [(0.0, ms(0)), (1.0, ms(1_000))] {
-        state.place(&entry(proto::Side::Left, t));
+        state.place(&entry(proto::Side::Left, t), ms(0));
         let (x, y) = *fake.warps().last().expect("the cursor was placed");
         fake.at(x, y, false);
         assert!(state.sample(start).is_none());
@@ -590,12 +602,12 @@ fn a_crossing_the_window_system_decided_on_needs_no_dwell() {
 fn an_arrival_is_placed_on_the_layout_of_that_moment() {
     let fake = FakeSession::default();
     let mut state = pointer_loop(&fake);
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     assert!(fake.warps().is_empty(), "no display is known");
 
     fake.set_displays(&[(0.0, 0.0, 100.0, 40.0)]);
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     fake.set_displays(&[]);
-    state.place(&entry(proto::Side::Left, 0.5));
+    state.place(&entry(proto::Side::Left, 0.5), ms(0));
     assert_eq!(fake.warps(), [(2.0, 20.0)]);
 }

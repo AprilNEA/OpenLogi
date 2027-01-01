@@ -29,6 +29,7 @@ use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tracing::{debug, warn};
 
 use super::edge::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, EntrySpot};
+use super::handoff::LATE_ARRIVAL;
 
 pub(crate) const GEOMETRY_REFRESH: Duration = Duration::from_secs(2);
 /// The hook reports motion before the desktop applies it, and on Linux before
@@ -64,8 +65,6 @@ pub(crate) struct PointerSettings {
 enum Command {
     Configure(PointerSettings),
     Place(EntrySpot),
-    /// The mouse that the cursor was placed for does not come.
-    StopWaiting,
     /// Answered once no modifier is held.
     AwaitRelease(oneshot::Sender<()>),
     Stop,
@@ -185,11 +184,6 @@ impl PointerThread {
         self.send(Command::Place(entry));
     }
 
-    /// Ends the wait that [`Self::place`] started: the mouse does not come.
-    pub(crate) fn stop_waiting(&self) {
-        self.send(Command::StopWaiting);
-    }
-
     /// Blocks for at most one pointer query.
     pub(crate) fn stop(mut self) {
         self.send(Command::Stop);
@@ -231,8 +225,7 @@ fn run(
         loop {
             match commands.try_recv() {
                 Ok(Command::Configure(settings)) => state.configure(settings),
-                Ok(Command::Place(entry)) => state.place(&entry),
-                Ok(Command::StopWaiting) => state.arrival = Arrival::Over,
+                Ok(Command::Place(entry)) => state.place(&entry, epoch.elapsed()),
                 Ok(Command::AwaitRelease(released)) => state.awaiting_release.push(released),
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => break,
@@ -273,8 +266,12 @@ fn run(
 enum Arrival {
     #[default]
     Over,
-    /// The cursor waits at `entry` for it.
-    Waiting { entry: DesktopPoint },
+    /// The cursor waits at `entry` for it, for as long as the transfer does. Motion
+    /// after that is another mouse's.
+    Waiting {
+        entry: DesktopPoint,
+        until: Duration,
+    },
     /// It moves the cursor. For [`ARRIVAL_HOLD`] that can be motion it gathered on
     /// the way.
     Holding {
@@ -422,19 +419,22 @@ impl PointerLoop {
     /// Returns whether the mouse is still arriving. Its first motion is no
     /// approach to an edge, and must not carry the cursor across the screen.
     fn arrives(&mut self, now: Duration) -> bool {
-        let (entry, holding) = match std::mem::take(&mut self.arrival) {
+        let arrival = std::mem::take(&mut self.arrival);
+        let (entry, since) = match arrival {
             Arrival::Over => return false,
-            Arrival::Waiting { entry } => (entry, None),
-            Arrival::Holding { entry, since } => (entry, Some(since)),
+            Arrival::Waiting { until, .. } if now >= until => return false,
+            Arrival::Waiting { entry, .. } => (entry, now),
+            Arrival::Holding { entry, since } => (entry, since),
         };
         let Some(Sighting::At(PointerState { position, .. })) = self.probe.observe() else {
             return false;
         };
-        if holding.is_none() && distance(entry, position) <= PLACEMENT_ERROR {
-            self.arrival = Arrival::Waiting { entry };
+        if matches!(arrival, Arrival::Waiting { .. })
+            && distance(entry, position) <= PLACEMENT_ERROR
+        {
+            self.arrival = arrival;
             return true;
         }
-        let since = holding.unwrap_or(now);
         let moving = now.saturating_sub(since);
         // Further with time, so a hand that goes on is never held back. The sample
         // that ends the hold counts too: the jump can show only then.
@@ -498,7 +498,7 @@ impl PointerLoop {
         open
     }
 
-    fn place(&mut self, entry: &EntrySpot) {
+    fn place(&mut self, entry: &EntrySpot, now: Duration) {
         // A session that just became usable has not shown its layout yet, and
         // the entry point must not come from an outdated one.
         self.read_layout();
@@ -515,7 +515,10 @@ impl PointerLoop {
             // there is over, and the jump is not motion.
             Ok(()) => {
                 self.detector.leave_edges();
-                self.arrival = Arrival::Waiting { entry: target };
+                self.arrival = Arrival::Waiting {
+                    entry: target,
+                    until: now + LATE_ARRIVAL,
+                };
             }
             Err(error @ WarpError::Unsupported) => debug!(%error, "the cursor stays"),
             Err(error) => warn!(%error, "Flow could not place the cursor"),
