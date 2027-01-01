@@ -65,6 +65,8 @@ pub struct AgentServer {
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
+    /// Held by one reload from its read of the file to its last effect.
+    reloads: Arc<Mutex<()>>,
 }
 
 impl AgentServer {
@@ -125,6 +127,7 @@ impl AgentServer {
                 ring_haptics,
                 backlight_overlay,
                 demand,
+                reloads: Arc::default(),
             },
             declarations,
         )
@@ -136,7 +139,23 @@ impl AgentServer {
         &self,
         saved: Option<&SavedConfig>,
     ) -> Result<ConfigRevision, ConfigReloadError> {
-        match ConfigFile::load_or_default() {
+        self.reload_from(saved, ConfigFile::load_or_default).await
+    }
+
+    async fn reload_from(
+        &self,
+        saved: Option<&SavedConfig>,
+        load: impl FnOnce() -> Result<
+            (openlogi_core::config::Config, ConfigFile),
+            openlogi_core::config::ConfigError,
+        >,
+    ) -> Result<ConfigRevision, ConfigReloadError> {
+        // Concurrent RPCs and Flow pairing must read in the same order they
+        // apply and publish, including the effects below. The orchestrator is
+        // locked only to apply: an effect can wait for the OS, and device work
+        // must not wait with it.
+        let _reload = self.reloads.lock().await;
+        match load() {
             Ok((config, file)) => {
                 let revision = file.revision();
                 let launch_at_login = config.app_settings.launch_at_login;
@@ -1235,6 +1254,112 @@ mod tests {
             SavedConfigVerdict::FileChangedAfterSave,
             "the server must not acknowledge the earlier saved revision"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn concurrent_reloads_leave_the_latest_file_applied_and_published() {
+        const CHILD: &str = "OPENLOGI_RELOAD_ORDER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::tests::concurrent_reloads_leave_the_latest_file_applied_and_published",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", directory.path().join("config"))
+                .env("XDG_DATA_HOME", directory.path().join("data"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "isolated reload test failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let observable = Arc::new(ObservableState::new("reload-test".into()));
+        let orchestrator = Arc::new(tokio::sync::Mutex::new(Orchestrator::new(
+            Config::default(),
+            Arc::clone(&observable),
+        )));
+        let shared = orchestrator.lock().await.shared();
+        let (requests, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut runtime = openlogi_agent_core::runtime::ActionRuntime::new(
+            shared.dpi_cycle.clone(),
+            shared.pointer_speeds(),
+            shared.device_access(),
+            requests,
+        )
+        .unwrap();
+        let pairing = Arc::new(crate::pairing::PairingManager::new(
+            shared.clone(),
+            Arc::clone(&observable),
+        ));
+        let (server, _demand) = super::AgentServer::new(
+            orchestrator,
+            shared,
+            Arc::clone(&observable),
+            pairing,
+            Arc::new(openlogi_agent_core::event_monitor::EventMonitor::default()),
+            Arc::default(),
+            runtime.dispatcher(),
+            openlogi_agent_core::backlight_overlay::BacklightOverlayManager::default(),
+        );
+        let path = openlogi_core::paths::config_path().unwrap();
+        let mut config = Config::default();
+        config.app_settings.microphone_indicator_show_text = false;
+        config.save_to_path(&path).unwrap();
+        let (read, was_read) = tokio::sync::oneshot::channel();
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let older_server = server.clone();
+        let older_release = Arc::clone(&release);
+        let older = tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(older_server.reload_from(None, || {
+                    let loaded = ConfigFile::load_or_default();
+                    read.send(()).unwrap();
+                    // An OS thread can be descheduled after reading, before it applies.
+                    older_release.wait();
+                    loaded
+                }))
+            })
+            .await
+            .unwrap()
+        });
+        was_read.await.unwrap();
+        config.app_settings.microphone_indicator_show_text = true;
+        config.save_to_path(&path).unwrap();
+        let (_, latest) = ConfigFile::load_from_path(&path).unwrap();
+        let saved = SavedConfig {
+            revision: latest.revision(),
+            chosen: Vec::new(),
+        };
+        let newer = server.reload(Some(&saved));
+        tokio::pin!(newer);
+        let first_poll = futures::poll!(newer.as_mut());
+        release.wait();
+        older.await.unwrap().unwrap();
+        let applied = match first_poll {
+            std::task::Poll::Ready(result) => result.unwrap(),
+            std::task::Poll::Pending => newer.await.unwrap(),
+        };
+        assert_eq!(applied, latest.revision());
+        let (_, appearance, _) = server
+            .orchestrator
+            .lock()
+            .await
+            .microphone_indicator_settings();
+        assert!(
+            appearance.show_text,
+            "the older load must not undo the newer one"
+        );
+        assert_eq!(observable.snapshot().config_revision, latest.revision());
+        runtime.shutdown();
     }
 
     #[tokio::test]

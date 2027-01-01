@@ -1,6 +1,7 @@
 module -- shake: keep-all -- deprecated_module: ignore
 
 public import OpenLogi.ClipboardSync
+public import OpenLogi.ConfigSync
 public import OpenLogi.CursorEntry
 public import OpenLogi.DeviceLocks.DeadlockFree
 public import OpenLogi.DeviceLocks.Model
