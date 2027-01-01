@@ -56,6 +56,14 @@ impl Orchestrator {
 
     fn replace_config_from(&mut self, config: Config, source: ConfigSource<'_>) -> Vec<LightWrite> {
         let previous_lights = self.effective_online_lights();
+        for device in &mut self.devices {
+            if let Some(key) = device.resolve_config_key(&config)
+                && config.devices.contains_key(key.as_ref())
+            {
+                device.config_key = key.into();
+            }
+        }
+        self.follower_cookies().remember_leads(&self.devices);
         let previous = std::mem::replace(&mut self.config, config);
         self.forget_saved_light_changes(&previous, source);
         self.shared.scroll_preferences.publish(
