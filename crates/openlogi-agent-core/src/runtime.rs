@@ -862,15 +862,18 @@ impl ActionDispatcher {
         );
     }
 
+    /// `device_key` is the mouse its device actions act on, the selected device
+    /// if `None`.
     pub(crate) fn try_hook_button_down(
         &self,
         device: Option<&openlogi_hook::EventDevice>,
+        device_key: Option<ConfigKey>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(device, button, binding, target)
+            .try_hook_down_with_target(device, device_key, button, binding, target)
     }
 
     pub(crate) fn try_hook_button_up(

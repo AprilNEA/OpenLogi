@@ -120,7 +120,7 @@ impl BindingState {
         self.button_bindings = button_bindings;
         self.gesture_bindings = persistent_key.map_or_else(BTreeMap::new, |key| {
             let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
-            maps.extend(oshook_gestures_for(config, Some(key), None));
+            maps.extend(oshook_gestures_for(config, Some(key), None, layout));
             maps
         });
         self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
@@ -627,7 +627,8 @@ impl AppState {
     /// rebuild, and refreshes the projected maps the UI reads.
     pub fn commit_gesture_mode(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        if enabled && !button.supports_gesture_mode() {
+        let layout = self.current_gaming_layout();
+        if enabled && !GamingLayout::offers_gestures(layout, button) {
             debug!(?button, "gesture mode is not supported for this control");
             return events;
         }
@@ -661,7 +662,9 @@ impl AppState {
             return events;
         }
         self.config.edit(|config| {
-            config.edit_device(&key, |device| device.set_gesture_mode(button, enabled));
+            config.edit_device(&key, |device| {
+                device.set_gesture_mode_on(layout, button, enabled);
+            });
         });
         // The mode change shuffles bindings between the single + gesture maps.
         self.refresh_binding_projections();

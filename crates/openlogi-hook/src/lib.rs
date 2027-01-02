@@ -105,6 +105,15 @@ impl EventDevice {
         })
     }
 
+    /// The vendor and product id pair, when the platform exposes both.
+    #[must_use]
+    pub fn usb_id(&self) -> Option<UsbId> {
+        Some(UsbId {
+            vendor: u16::try_from(self.vendor_id?).ok()?,
+            product: u16::try_from(self.product_id?).ok()?,
+        })
+    }
+
     /// Whether this is a Logitech product OpenLogi may remap buttons for.
     #[must_use]
     pub fn is_logitech(&self) -> bool {
@@ -148,13 +157,7 @@ impl ScrollInversion {
     /// Whether `device`'s events are reversed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn covers(&self, device: &EventDevice) -> bool {
-        let Some((vendor, product)) = device.vendor_id.zip(device.product_id) else {
-            return false;
-        };
-        match (u16::try_from(vendor), u16::try_from(product)) {
-            (Ok(vendor), Ok(product)) => self.contains(UsbId { vendor, product }),
-            _ => false,
-        }
+        device.usb_id().is_some_and(|usb| self.contains(usb))
     }
 }
 

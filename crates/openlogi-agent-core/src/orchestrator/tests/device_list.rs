@@ -55,6 +55,7 @@ fn adoption_reload_preserves_bindings_links_and_follower_cookies_without_a_scan(
             .hook_maps
             .read()
             .unwrap()
+            .selected
             .bindings
             .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))

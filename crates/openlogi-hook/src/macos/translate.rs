@@ -17,7 +17,8 @@ use super::sender::{SenderDeviceInfo, event_sender_id, sender_device_info};
 use super::senderless_button::{ButtonSender, SenderlessButtonResolver};
 use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 
-/// The numbering is Logi's convention.
+/// The numbering is Logi's convention. 5 is HID button 6, which a G-series
+/// mouse in host mode sends for its G6.
 fn button_number_to_id(n: i64) -> Option<ButtonId> {
     match n {
         0 => Some(ButtonId::LeftClick),
@@ -25,6 +26,7 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
         2 => Some(ButtonId::MiddleClick),
         3 => Some(ButtonId::Back),
         4 => Some(ButtonId::Forward),
+        5 => Some(ButtonId::G6),
         _ => None,
     }
 }
@@ -492,6 +494,13 @@ mod tests {
     fn key_down(vk: u16) -> CGEvent {
         let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
         CGEvent::new_keyboard_event(source, vk, true).expect("a keyboard event")
+    }
+
+    /// macOS counts buttons from 0, so HID button 6 arrives as 5.
+    #[test]
+    fn hid_button_six_is_g6() {
+        assert_eq!(super::button_number_to_id(5), Some(ButtonId::G6));
+        assert_eq!(super::button_number_to_id(6), None);
     }
 
     #[test]

@@ -171,6 +171,9 @@ pub fn hidpp_gesture_maps_for(
 /// nothing. The dedicated gesture button has no entry here: it never reaches
 /// the OS hook (it's captured over HID++).
 ///
+/// The one seeded arm is a G button's click. Its stock function is the model's,
+/// so `layout` fills it in here, for the hook and the GUI alike.
+///
 /// A per-app override of a gesture button turns it into a [`Binding::Single`]
 /// for that app, so it stops being a gesture button there and falls through to
 /// the single-action path (which applies the override).
@@ -179,6 +182,7 @@ pub fn oshook_gestures_for(
     config: &Config,
     config_key: Option<&ConfigKey>,
     app_bundle: Option<AppContext<'_>>,
+    layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
         return BTreeMap::new();
@@ -188,7 +192,12 @@ pub fn oshook_gestures_for(
         .into_iter()
         .filter(|(id, _)| id.is_os_hook_button())
         .filter_map(|(id, binding)| match binding {
-            Binding::Gesture(map) => Some((id, map)),
+            Binding::Gesture(mut map) => {
+                if let Some(stock) = layout.and_then(|layout| layout.stock_action(id)) {
+                    map.entry(GestureDirection::Click).or_insert(stock);
+                }
+                Some((id, map))
+            }
             Binding::Single(_)
             | Binding::LongPress(_)
             | Binding::WheelHold(_)
@@ -342,7 +351,7 @@ mod tests {
             );
         });
 
-        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
+        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert_eq!(oshook.len(), 1, "only the gesture-mode Back belongs here");
         assert_eq!(
             oshook.get(&ButtonId::Back),
@@ -368,7 +377,7 @@ mod tests {
             device.set_gesture_direction(ButtonId::MiddleClick, GestureDirection::Up, Action::Copy);
         });
 
-        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
+        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert!(oshook.contains_key(&ButtonId::Back), "got: {oshook:?}");
         assert!(oshook.contains_key(&ButtonId::Forward), "got: {oshook:?}");
         assert_eq!(
@@ -426,7 +435,7 @@ mod tests {
             device.set_gesture_mode(ButtonId::Back, true);
         });
         assert!(
-            oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None)
+            oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None)
                 .contains_key(&ButtonId::Back),
             "Back gestures globally"
         );
@@ -442,7 +451,8 @@ mod tests {
             oshook_gestures_for(
                 &cfg,
                 Some(&ConfigKey::legacy_model("2b042")),
-                Some(AppContext::Foreground(&"com.apple.Safari".into()))
+                Some(AppContext::Foreground(&"com.apple.Safari".into())),
+                None,
             )
             .is_empty(),
             "a per-app override of the owner removes it from the gesture set"
@@ -451,7 +461,8 @@ mod tests {
             oshook_gestures_for(
                 &cfg,
                 Some(&ConfigKey::legacy_model("2b042")),
-                Some(AppContext::Foreground(&"com.other.App".into()))
+                Some(AppContext::Foreground(&"com.other.App".into())),
+                None,
             )
             .contains_key(&ButtonId::Back)
         );

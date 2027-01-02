@@ -16,6 +16,10 @@ pub struct Slot {
     /// Set for a button whose stock function differs per model. `None` takes
     /// [`default_binding`](super::default_binding).
     pub stock: Option<Action>,
+    /// Whether host mode can hand this otherwise silent slot to the OS as its
+    /// own HID button, checked on this model. Holding it can then gesture
+    /// through the OS hook, which the spy's motionless reports cannot do.
+    pub hook_gestures: bool,
 }
 
 impl Slot {
@@ -26,6 +30,7 @@ impl Slot {
             button,
             host_silent: false,
             stock: None,
+            hook_gestures: false,
         }
     }
 
@@ -36,6 +41,7 @@ impl Slot {
             button,
             host_silent: true,
             stock: None,
+            hook_gestures: false,
         }
     }
 
@@ -47,6 +53,19 @@ impl Slot {
             button,
             host_silent: true,
             stock: Some(stock),
+            hook_gestures: false,
+        }
+    }
+
+    /// [`Self::stock`] on a model checked to report the slot as a HID button
+    /// when host mode lets it.
+    #[must_use]
+    pub const fn stock_or_gesture(button: ButtonId, stock: Action) -> Self {
+        Self {
+            button,
+            host_silent: true,
+            stock: Some(stock),
+            hook_gestures: true,
         }
     }
 }
@@ -109,6 +128,24 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
+/// G309 LIGHTSPEED (BTLE pid `0xb03c`, LIGHTSPEED wpid `0x40b1`), dumped with
+/// `openlogi diag mouse-buttons` over Bluetooth.
+pub const G309_LIGHTSPEED: GamingLayout = GamingLayout {
+    // `1b03c` is the white unit dumped. `0b03c` is the unit in #2776, whose
+    // slots nobody has dumped: assumed to be the same mouse in another coat.
+    model_keys: &["0b03c", "1b03c"],
+    slots: &[
+        Slot::native(ButtonId::LeftClick),
+        Slot::native(ButtonId::RightClick),
+        Slot::native(ButtonId::MiddleClick),
+        Slot::native(ButtonId::Back),
+        Slot::native(ButtonId::Forward),
+        Slot::stock_or_gesture(ButtonId::G6, Action::CycleDpiPresets),
+    ],
+    // Read from the white unit's factory profile (sector `0x0101`).
+    stock_dpi_presets: &[400, 800, 1200, 1600, 2400],
+};
+
 /// A gaming mouse whose layout nobody has dumped. Its first five slots are
 /// the standard HID buttons, which the OS input hook remaps without host
 /// mode. G6 and up differ per model and are not guessed.
@@ -127,7 +164,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED, &G309_LIGHTSPEED];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -196,6 +233,18 @@ impl GamingLayout {
     #[must_use]
     pub fn needs_host_mode(&self, button: ButtonId) -> bool {
         self.slot(button).is_some_and(|slot| slot.host_silent)
+    }
+
+    /// Whether `button` can enter gesture mode on a mouse with `layout`, or on
+    /// one without a layout. A G button needs the OS hook to see it, and only
+    /// a model checked to show it one qualifies.
+    #[must_use]
+    pub fn offers_gestures(layout: Option<&Self>, button: ButtonId) -> bool {
+        button.supports_gesture_mode()
+            && (!ButtonId::G_BUTTONS.contains(&button)
+                || layout
+                    .and_then(|layout| layout.slot(button))
+                    .is_some_and(|slot| slot.hook_gestures))
     }
 
     /// The stock function of `button` on this model, if it differs per model.
@@ -372,14 +421,46 @@ mod tests {
         }
     }
 
-    /// Gesture mode and wheel hold resolve defaults without a layout, which
-    /// is right only while no G-series button offers them.
+    /// G6 is the only one the OS hook can see, and only on macOS.
     #[test]
-    fn g_buttons_offer_neither_gesture_mode_nor_wheel_hold() {
+    fn only_g6_offers_gesture_mode_and_no_g_button_offers_wheel_hold() {
         for button in ButtonId::G_BUTTONS {
-            assert!(!button.supports_gesture_mode(), "{button:?}");
+            assert_eq!(
+                button.supports_gesture_mode(),
+                cfg!(target_os = "macos") && button == ButtonId::G6,
+                "{button:?}"
+            );
             assert!(!button.supports_wheel_hold(), "{button:?}");
         }
+    }
+
+    #[test]
+    fn g309_slots_match_the_hardware_dump() {
+        for key in ["0b03c", "1b03c"] {
+            let layout = GamingLayout::for_model_key(key).unwrap();
+            assert_eq!(layout, &G309_LIGHTSPEED);
+            assert_eq!(layout.button_for_g_number(3), Some(ButtonId::MiddleClick));
+            assert_eq!(layout.button_for_g_number(4), Some(ButtonId::Back));
+            assert_eq!(layout.button_for_g_number(5), Some(ButtonId::Forward));
+            assert_eq!(layout.button_for_g_number(6), Some(ButtonId::G6));
+            assert_eq!(layout.button_for_g_number(7), None);
+            assert!(layout.needs_host_mode(ButtonId::G6));
+        }
+    }
+
+    /// Nobody has checked that a G502 or G903 reports button 6 in host mode.
+    #[test]
+    fn only_a_checked_model_gestures_on_g6() {
+        for layout in LAYOUTS {
+            assert_eq!(
+                GamingLayout::offers_gestures(Some(layout), ButtonId::G6),
+                cfg!(target_os = "macos") && *layout == &G309_LIGHTSPEED,
+                "{:?}",
+                layout.model_keys
+            );
+            assert!(GamingLayout::offers_gestures(Some(layout), ButtonId::Back));
+        }
+        assert!(!GamingLayout::offers_gestures(None, ButtonId::G6));
     }
 
     #[test]

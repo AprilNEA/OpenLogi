@@ -16,6 +16,7 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
 use openlogi_core::config::{ConfigKey, FunctionKey, KeyTrigger};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -32,51 +33,93 @@ use crate::event_monitor::SharedEventMonitor;
 use crate::flow::FlowInput;
 pub(crate) use diverted::DivertedButtons;
 
-/// Kept behind ONE lock so a config rebuild publishes one coherent snapshot. A
-/// callback during a device/app switch can never combine one device's bindings
-/// with another device's capture state.
+/// One device's side of [`HookMaps`]: what its buttons do in its context.
 #[derive(Default)]
-pub struct HookMaps {
+pub struct DeviceHookMaps {
     /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
     /// HID++ gesture sources use the gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// `None` for the focused policy.
     pub(crate) pointer: Option<PointerSelection>,
-    pub(crate) selected_device: Option<ConfigKey>,
-    /// Names that device's capture sessions in `diverted_buttons`.
+    pub(crate) device: Option<ConfigKey>,
+    pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
+}
+
+/// Kept behind ONE lock so a config rebuild publishes one coherent snapshot. A
+/// callback during a device/app switch can never combine one device's bindings
+/// with another device's capture state.
+#[derive(Default)]
+pub struct HookMaps {
+    /// For every press no entry of `others` owns.
+    pub selected: DeviceHookMaps,
+    /// `None` while the selected device shares its source with another mouse.
+    pub(crate) selected_source: Option<UsbId>,
+    /// The other mice the hook can name, by event source, so each runs its own
+    /// bindings whichever one is selected.
+    pub(crate) others: Vec<(UsbId, DeviceHookMaps)>,
+    /// Names the selected device's capture sessions in `diverted_buttons`.
     pub(crate) selected_route: Option<DeviceRoute>,
     /// Reported by the HID++ capture sessions themselves. These are hardware
     /// observations, not configuration, so they survive map rebuilds.
     pub(crate) diverted_buttons: DivertedButtons,
-    pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
     /// Set by HID++ capture. Survives map rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<ConfigKey>,
 }
 
 impl HookMaps {
-    fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
-        self.selected_device
+    /// The maps of the mouse `source` names, unless that is the selected device.
+    fn other_maps(&self, source: Option<&EventDevice>) -> Option<&DeviceHookMaps> {
+        let source = source.and_then(EventDevice::usb_id)?;
+        self.others
+            .iter()
+            .find_map(|(other, maps)| (*other == source).then_some(maps))
+    }
+
+    fn maps_for(&self, source: Option<&EventDevice>) -> &DeviceHookMaps {
+        self.other_maps(source).unwrap_or(&self.selected)
+    }
+
+    /// `None` where a press falls back to the selected device.
+    fn named_device(&self, source: Option<&EventDevice>) -> Option<ConfigKey> {
+        self.other_maps(source)?.device.clone()
+    }
+
+    /// Whether these maps speak for a press of `id` from `source`. Only a mouse
+    /// that was told to send its G6 as button 6 owns that one, so a mouse the
+    /// hook cannot name never borrows the selected device's.
+    fn covers(&self, id: ButtonId, source: Option<&EventDevice>) -> bool {
+        id != ButtonId::G6
+            || self.other_maps(source).is_some()
+            || self
+                .selected_source
+                .is_some_and(|selected| source.and_then(EventDevice::usb_id) == Some(selected))
+    }
+
+    fn shift_binding(&self, id: ButtonId, source: Option<&EventDevice>) -> Option<&Binding> {
+        let maps = self.maps_for(source);
+        maps.device
             .as_ref()
             .filter(|device| self.shift_held.contains(*device))
-            .and_then(|_| self.shift_bindings.get(&id))
+            .and_then(|_| maps.shift_bindings.get(&id))
     }
 
     /// The `bool` is whether `id` is a gesture button.
-    fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool) {
-        if let Some(binding) = self.shift_binding(id) {
+    fn press_binding(&self, id: ButtonId, source: Option<&EventDevice>) -> (Option<Binding>, bool) {
+        if let Some(binding) = self.shift_binding(id, source) {
             return (Some(binding.clone()), false);
         }
+        let maps = self.maps_for(source);
         (
-            self.bindings.get(&id).cloned(),
-            self.gestures.contains_key(&id),
+            maps.bindings.get(&id).cloned(),
+            maps.gestures.contains_key(&id),
         )
     }
 
     /// Judged on the layer that [`Self::press_binding`] reads.
-    fn pointer_press(&self, id: ButtonId) -> Option<PointerPress> {
-        let pointer = self.pointer.as_ref()?;
-        Some(if self.shift_binding(id).is_some() {
+    fn pointer_press(&self, id: ButtonId, source: Option<&EventDevice>) -> Option<PointerPress> {
+        let pointer = self.maps_for(source).pointer.as_ref()?;
+        Some(if self.shift_binding(id, source).is_some() {
             pointer.unscoped_press()
         } else {
             pointer.press(id)
@@ -341,17 +384,17 @@ impl ButtonPresses {
     }
 
     /// `None` while still too short, already fired, or not holding.
-    fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
-        let (button, hold) =
-            self.phases
-                .iter_mut()
-                .find_map(|(&(button, _), phase)| match phase {
-                    PressPhase::HeldAsGesture { hold } => Some((button, hold)),
-                    _ => None,
-                })?;
+    fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, PressKey, GestureDirection)> {
+        let (key, hold) = self
+            .phases
+            .iter_mut()
+            .find_map(|(key, phase)| match phase {
+                PressPhase::HeldAsGesture { hold } => Some((key, hold)),
+                _ => None,
+            })?;
         hold.swipe
             .accumulate(dx, dy)
-            .map(|dir| (hold.press.clone(), button, dir))
+            .map(|dir| (hold.press.clone(), key.clone(), dir))
     }
 }
 
@@ -476,21 +519,28 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-            )
-        });
+    let (binding, is_gesture, pointer, diverted, device_key) =
+        hooks
+            .try_read()
+            .map_or((None, false, None, None, None), |maps| {
+                if !maps.covers(id, device) {
+                    return (None, false, None, None, None);
+                }
+                let (binding, is_gesture) = maps.press_binding(id, device);
+                (
+                    binding,
+                    is_gesture,
+                    maps.pointer_press(id, device),
+                    maps.diverted_press(id, device),
+                    maps.named_device(device),
+                )
+            });
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
             id,
             device,
+            device_key,
             binding,
             is_gesture,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
@@ -523,6 +573,7 @@ fn handle_button(
 fn start_press(
     id: ButtonId,
     device: Option<&EventDevice>,
+    device_key: Option<ConfigKey>,
     binding: Option<Binding>,
     is_gesture: bool,
     target: ActionDispatchTarget,
@@ -541,7 +592,7 @@ fn start_press(
                     dispatcher.cancel_stale_hook_press(stale);
                 }
                 return dispatcher
-                    .try_hook_button_down(device, id, None, target)
+                    .try_hook_button_down(device, device_key, id, None, target)
                     .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
                         hold: GestureHold::new(press, now),
                     });
@@ -550,7 +601,9 @@ fn start_press(
     }
     let accepted = binding.and_then(|binding| {
         (!binding_is_native_click(id, &binding))
-            .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), target))
+            .then(|| {
+                dispatcher.try_hook_button_down(device, device_key, id, Some(&binding), target)
+            })
             .flatten()
     });
     if let Some(press) = accepted {
@@ -578,7 +631,7 @@ fn end_press(
                 let action = hooks
                     .try_read()
                     .ok()
-                    .map(|m| resolve_gesture_click(&m.gestures, id));
+                    .map(|m| resolve_gesture_click(&m.maps_for(device).gestures, id));
                 if let Some(action) = action {
                     dispatcher.try_dispatch_while_pressed(&press, &action);
                 }
@@ -619,10 +672,11 @@ fn handle_moved(
     dispatcher: &ActionDispatcher,
 ) -> EventDisposition {
     let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
-    if let Some((press, button, dir)) = commit {
+    if let Some((press, (button, source), dir)) = commit {
         let action = hooks.try_read().ok().and_then(|m| {
-            m.gestures.get(&button).map_or_else(
-                || Some(resolve_gesture_click(&m.gestures, button)),
+            let gestures = &m.maps_for(source.as_ref()).gestures;
+            gestures.get(&button).map_or_else(
+                || Some(resolve_gesture_click(gestures, button)),
                 |directions| directions.get(&dir).cloned(),
             )
         });
