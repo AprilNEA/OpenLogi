@@ -111,7 +111,7 @@ pub(super) async fn probe_direct(
     }
     // A genuine directly-attached device is either wireless/Bluetooth — which
     // reports a battery — or exposes a configuration feature (buttons / pointer
-    // / lighting). A Bolt receiver's secondary HID interface also answers
+    // / lighting / Fn lock). A Bolt receiver's secondary interface also answers
     // DeviceInformation at 0xff, but exposes neither battery nor those features,
     // so it's filtered out here. Without this guard a Bolt setup ends up with two
     // entries in `device_list`: the real mouse (via the Bolt path) and a phantom
@@ -129,7 +129,8 @@ pub(super) async fn probe_direct(
     let is_peripheral = !matches!(probe.battery, BatteryRead::Unavailable)
         || caps.buttons
         || caps.pointer
-        || caps.lighting;
+        || caps.lighting
+        || caps.fn_lock;
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
     // empty probe and reject a real mouse as a receiver's secondary interface.
