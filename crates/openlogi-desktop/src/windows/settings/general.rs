@@ -91,6 +91,8 @@ pub(super) fn general_page(
     let group = group
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
+    #[cfg(windows)]
+    let group = group.item(dpi_notifications_item());
 
     let momentum_group = SettingGroup::new()
         .title(tr!("pointer.momentum_title"))
@@ -194,6 +196,16 @@ fn low_battery_notifications_item() -> SettingItem {
         AppState::commit_low_battery_notifications,
     )
     .description(tr!("app.low_battery_notifications_description"))
+}
+
+#[cfg(windows)]
+fn dpi_notifications_item() -> SettingItem {
+    switch_item(
+        tr!("app.dpi_notifications"),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().dpi_notifications),
+        AppState::commit_dpi_notifications,
+    )
+    .description(tr!("app.dpi_notifications_description"))
 }
 
 fn lock_key_notifications_item() -> SettingItem {

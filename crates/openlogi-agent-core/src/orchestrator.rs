@@ -180,6 +180,10 @@ impl Orchestrator {
             observable,
             low_battery: LowBatteryWatch::default(),
         };
+        orch.shared
+            .pointer_speeds
+            .dpi_notifications
+            .set_enabled(orch.config.app_settings.dpi_notifications);
         orch.rebuild();
         orch.observable
             .set_launch_at_login(orch.config.app_settings.launch_at_login);

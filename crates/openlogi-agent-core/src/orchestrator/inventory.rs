@@ -1,12 +1,15 @@
 //! Applying an inventory snapshot, and publishing the devices it holds.
 
-use openlogi_core::device::{DeviceInventory, StandaloneDevice, prettify_codename};
+use openlogi_core::config::{Config, ConfigKey};
+use openlogi_core::device::{DeviceInventory, StandaloneDevice, UnitId, prettify_codename};
+use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{InventoryHealth, NoticeKind};
 use tracing::info;
 
 use super::devices::{
-    build_devices, os_layout_appeared, pick_current, same_device_lifecycle, settings_moved,
+    build_devices, os_layout_appeared, pick_current, reapply_targets, same_device_lifecycle,
+    settings_moved,
 };
 use super::{AgentDevice, Orchestrator};
 use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
@@ -30,6 +33,26 @@ enum InventoryState {
     Ready(InventorySnapshot),
     /// Enumeration has never succeeded (broken HID backend / dead watcher).
     Unavailable,
+}
+
+/// The same precedence the tray and the GUI use.
+fn display_name(
+    config: &Config,
+    key: Option<&ConfigKey>,
+    codename: Option<&str>,
+) -> Option<String> {
+    key.and_then(|key| {
+        let device = config.device(key);
+        device.custom_name.as_deref().or_else(|| {
+            device
+                .identity
+                .as_ref()
+                .map(|identity| identity.display_name.trim())
+                .filter(|name| !name.is_empty())
+        })
+    })
+    .map(str::to_owned)
+    .or_else(|| codename.map(prettify_codename))
 }
 
 impl Orchestrator {
@@ -82,6 +105,7 @@ impl Orchestrator {
                 && !devices.iter().any(|dev| same_device_lifecycle(old, dev))
             {
                 self.shared.write_orders.disabled_keys.retire(route);
+                self.shared.sensor_dpis.connection_ended(route);
             }
         }
         self.reapply
@@ -111,6 +135,11 @@ impl Orchestrator {
         self.reapply
             .panel_generations
             .refresh(&self.devices, &devices, forced.budget().is_some());
+        for idx in reapply_targets(&self.devices, &devices, forced.budget().is_some()) {
+            if let Some(route) = &devices[idx].route {
+                self.shared.sensor_dpis.connection_ended(route);
+            }
+        }
         // Manual cancellation can happen long after the boot/reconnect ladder
         // drained. Its owner requests only a Disable Keys recovery, and does
         // not consume a request while a successor still owns the setting.
@@ -182,22 +211,11 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            // The same precedence the tray and the GUI use.
-            let name = self
-                .config
-                .device(&device.config_key)
-                .custom_name
-                .as_deref()
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.config
-                        .device(&device.config_key)
-                        .identity
-                        .as_ref()
-                        .map(|identity| identity.display_name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                })
-                .or_else(|| device.codename.as_deref().map(prettify_codename));
+            let name = display_name(
+                &self.config,
+                Some(&device.config_key),
+                device.codename.as_deref(),
+            );
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
                 NoticeKind::LowBattery {
@@ -208,6 +226,37 @@ impl Orchestrator {
                 self.config.app_settings.language.clone(),
             );
         }
+    }
+
+    /// Name the current mouse for a DPI notification. The caller supplies a
+    /// localized fallback when the device has no known display name.
+    pub fn dpi_notification_label(
+        &self,
+        route: &DeviceRoute,
+        fallback: impl FnOnce(u8) -> String,
+    ) -> Option<String> {
+        self.observable.read(|snapshot| {
+            // Two identical mice on a direct link share a route.
+            let device = snapshot.inventory.iter().find_map(|inventory| {
+                route
+                    .find_in(std::slice::from_ref(inventory))
+                    .filter(|device| device.online)
+            })?;
+            let model = device.model_info.as_ref();
+            let serial = model.and_then(|model| model.serial_number.as_deref());
+            let unit = model.map_or(UnitId::UNKNOWN, |model| model.unit_id);
+            let stable = DeviceStableId::from_parts(Some(route), device.slot, serial, unit);
+            let identity = DeviceIdentity::from_parts(serial, unit);
+            let key = self.config.resolve_device_key(&stable, Some(&identity));
+            Some(
+                display_name(
+                    &self.config,
+                    key.as_ref().map(AsRef::<ConfigKey>::as_ref),
+                    device.codename.as_deref(),
+                )
+                .unwrap_or_else(|| fallback(device.slot)),
+            )
+        })
     }
 
     /// Empty until the first enumeration completes — pair it with

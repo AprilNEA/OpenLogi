@@ -351,6 +351,17 @@ impl AppState {
         )
     }
 
+    /// The agent posts the notifications, so it reads the new value on config
+    /// reload.
+    #[cfg(windows)]
+    pub fn commit_dpi_notifications(&mut self, enabled: bool) -> StateEvents {
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.dpi_notifications,
+            |s| s.persist_and_reload("DPI notifications setting"),
+        )
+    }
+
     /// Persist whether the microphone mute badge is enabled.
     pub fn commit_microphone_mute_indicator(&mut self, enabled: bool) -> StateEvents {
         self.commit_app_setting(

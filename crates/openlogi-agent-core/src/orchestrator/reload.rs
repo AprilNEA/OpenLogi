@@ -65,6 +65,10 @@ impl Orchestrator {
         }
         self.follower_cookies().remember_leads(&self.devices);
         let previous = std::mem::replace(&mut self.config, config);
+        self.shared
+            .pointer_speeds
+            .dpi_notifications
+            .set_enabled(self.config.app_settings.dpi_notifications);
         self.forget_saved_light_changes(&previous, source);
         self.shared.scroll_preferences.publish(
             self.config.app_settings.smooth_scroll,

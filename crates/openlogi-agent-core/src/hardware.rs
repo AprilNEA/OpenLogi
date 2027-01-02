@@ -40,6 +40,7 @@ use tracing::{debug, info, warn};
 
 use crate::capture_plan::SharedCapturePlans;
 use crate::dpi::DpiBeforeShift;
+use crate::dpi_notifications::DpiNotifications;
 use crate::pointer_speed::SpeedTarget;
 use crate::receiver_access::ReceiverAccess;
 
@@ -52,7 +53,7 @@ mod write_order;
 
 pub use context::HardwareContext;
 pub(crate) use disable_keys::{write_disabled_keys_in_background, write_manual_disable_keys};
-pub(crate) use sensor_dpi::SensorDpis;
+pub(crate) use sensor_dpi::{ConnectedSensor, SensorDpis};
 pub(crate) use write_order::{WriteOrder, WriteTicket};
 
 /// `hidpp` bounds each request, but not a write that sends several; a write to
@@ -177,9 +178,10 @@ where
     SupersededFut: Future<Output = Result<T, WriteError>>,
 {
     let turn = op.access.transport_turns.turn_for(&op.route);
-    within_turn(
+    within_turn_with_dpi_probe(
         ticket,
         &turn,
+        op.dpi_probe(),
         || async { write(op.resolve()?).await },
         superseded,
     )
@@ -283,6 +285,7 @@ impl DeviceAccess {
             route: route.clone(),
             unit: None,
             settings_invalidation: None,
+            dpi_notifications: None,
         }
     }
 }
@@ -298,6 +301,7 @@ pub struct DeviceOp {
     /// whichever device is there.
     unit: Option<UnitId>,
     settings_invalidation: Option<Arc<SettingsInvalidation>>,
+    dpi_notifications: Option<DpiFeedback>,
 }
 
 struct SettingsInvalidation {
@@ -308,6 +312,30 @@ struct SettingsInvalidation {
 impl Drop for SettingsInvalidation {
     fn drop(&mut self) {
         self.observable.announce_settings_changed(&self.route);
+    }
+}
+
+struct DpiFeedback {
+    notifications: Arc<DpiNotifications>,
+    probe: Option<openlogi_hid::write::DpiProbe>,
+    /// The connection the last attempt of this write ran on.
+    attempted_on: Mutex<Option<ConnectedSensor>>,
+}
+
+impl DpiFeedback {
+    /// A repeated write compares against the DPI before its first attempt, but
+    /// not against one read on an earlier connection.
+    fn attempt_on(&self, sensor: &ConnectedSensor) {
+        let previous = self
+            .attempted_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(sensor.clone());
+        if let (Some(previous), Some(probe)) = (previous, &self.probe)
+            && !previous.is_same_connection(sensor)
+        {
+            probe.forget_previous();
+        }
     }
 }
 
@@ -349,6 +377,86 @@ impl DeviceOp {
             route: self.route.clone(),
         }));
         self
+    }
+
+    /// A DPI step already reads the sensor to choose its target.
+    pub(crate) fn notifying_dpi_changes(mut self, notifications: &Arc<DpiNotifications>) -> Self {
+        self.dpi_notifications = notifications.enabled().then(|| DpiFeedback {
+            notifications: Arc::clone(notifications),
+            probe: None,
+            attempted_on: Mutex::default(),
+        });
+        self
+    }
+
+    /// A direct DPI write may need a separately budgeted sensor reading.
+    pub(crate) fn notifying_dpi_changes_with_probe(
+        self,
+        notifications: &Arc<DpiNotifications>,
+    ) -> Self {
+        let mut op = self.notifying_dpi_changes(notifications);
+        if let Some(feedback) = op.dpi_notifications.as_mut() {
+            feedback.probe = Some(openlogi_hid::write::DpiProbe::default());
+        }
+        op
+    }
+
+    fn dpi_probe(&self) -> Option<&openlogi_hid::write::DpiProbe> {
+        self.dpi_notifications
+            .as_ref()
+            .and_then(|feedback| feedback.probe.as_ref())
+    }
+
+    /// Give the precision LED its ordinary budget after an optional DPI read.
+    pub(crate) async fn show_precision_led_after_write(
+        &self,
+        channel: &SharedChannel,
+        on: bool,
+        started: tokio::time::Instant,
+    ) {
+        let started = self
+            .dpi_probe()
+            .map_or(started, |probe| probe.exclude_from(started));
+        show_precision_led(channel, on, started).await;
+    }
+
+    /// Runs inside the transport turn, so the before/after readings describe
+    /// this write and a stale result cannot publish after a newer write.
+    /// `previous` is a reading taken before, with the connection it was
+    /// requested on: one from before a reconnect says nothing about a change.
+    pub(crate) async fn write_dpi(
+        &self,
+        channel: &SharedChannel,
+        ticket: &WriteTicket,
+        target: DpiTarget,
+        previous: Option<(Dpi, ConnectedSensor)>,
+    ) -> Result<Option<Dpi>, WriteError> {
+        use openlogi_hid::write::DpiChangeSource;
+
+        let sensor = self.access.sensor_dpis.connected(channel);
+        if let Some(feedback) = self
+            .dpi_notifications
+            .as_ref()
+            .filter(|feedback| feedback.notifications.enabled())
+            && let Some(source) = match previous {
+                Some((dpi, read_on)) => read_on
+                    .is_same_connection(&sensor)
+                    .then_some(DpiChangeSource::Known(dpi)),
+                None => feedback.probe.as_ref().map(DpiChangeSource::Probe),
+            }
+        {
+            feedback.attempt_on(&sensor);
+            let result = sensor
+                .write_tracking_change(channel, target, source)
+                .await?;
+            if let Some(dpi) = result.changed {
+                feedback
+                    .notifications
+                    .publish(channel, &self.access.registry, sensor, dpi, ticket);
+            }
+            return Ok(result.written);
+        }
+        self.access.sensor_dpis.write(channel, target).await
     }
 
     /// The unit ID is read on the channel the write goes through, after the
@@ -426,7 +534,7 @@ impl DeviceOp {
     /// its full budget once that write gives up. Resolving after the wait keeps
     /// [`Self::run`]'s rule of never queueing on an already-resolved channel.
     pub(crate) async fn run_in_turn<V, W, WriteFut, S, SupersededFut, T>(
-        self,
+        &self,
         op: HidppOperation,
         ticket: &WriteTicket<V>,
         write: W,
@@ -447,9 +555,10 @@ impl DeviceOp {
             .receiver_access
             .acquire_for_io(&self.route)
             .await;
-        within_turn(
+        within_turn_with_dpi_probe(
             ticket,
             &turn,
+            self.dpi_probe(),
             || async { write(self.reach(op).await?).await },
             || async { superseded(self.reach(op).await?).await },
         )
@@ -711,10 +820,36 @@ where
     S: FnOnce() -> SupersededFut,
     SupersededFut: Future<Output = T>,
 {
+    within_turn_with_dpi_probe(ticket, transport, None, write, superseded).await
+}
+
+async fn within_turn_with_dpi_probe<V, T, W, WriteFut, S, SupersededFut>(
+    ticket: &WriteTicket<V>,
+    transport: &TransportTurn,
+    probe: Option<&openlogi_hid::write::DpiProbe>,
+    write: W,
+    superseded: S,
+) -> Result<T, Elapsed>
+where
+    W: FnOnce() -> WriteFut,
+    WriteFut: Future<Output = T>,
+    S: FnOnce() -> SupersededFut,
+    SupersededFut: Future<Output = T>,
+{
     ticket
         .write_or(
             transport.lock(),
-            || async { tokio::time::timeout(WRITE_TIMEOUT, write()).await },
+            || async {
+                match probe {
+                    // Boxed: inline, it would enlarge the future of every
+                    // ordered write, and few of them carry a probe.
+                    Some(probe) => {
+                        let write = Box::pin(write());
+                        probe.within_write_budget(WRITE_TIMEOUT, write).await
+                    }
+                    None => tokio::time::timeout(WRITE_TIMEOUT, write()).await,
+                }
+            },
             || async { tokio::time::timeout(WRITE_TIMEOUT, superseded()).await },
         )
         .await
@@ -904,12 +1039,12 @@ pub(crate) fn write_pointer_speed_in_background(
                         SpeedTarget::Scaled(speed) => openlogi_hid::set_pointer_speed_on(&shared, speed)
                             .await
                             .map(Landed::Speed)?,
-                        SpeedTarget::Dpi(dpi) => op.access.sensor_dpis.write(&shared, dpi)
+                        SpeedTarget::Dpi(dpi) => op.write_dpi(&shared, &ticket, dpi, None)
                             .await?
                             .map_or(Landed::NoDefaultDpi, Landed::Dpi),
                     };
                     if let Some(on) = led {
-                        show_precision_led(&shared, on, started).await;
+                        op.show_precision_led_after_write(&shared, on, started).await;
                     }
                     Ok(Some(landed))
                 },
@@ -1276,6 +1411,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
         route: op.route.clone(),
         unit: None,
         settings_invalidation: op.settings_invalidation.clone(),
+        dpi_notifications: None,
     };
     let index = op.route.device_index();
     let capture_plans = capture_plans.clone();
@@ -1458,12 +1594,13 @@ pub(crate) fn step_dpi_in_background(
         "DPI step",
         move |op| async move {
             let recheck = ticket.clone();
-            let sensor_dpis = op.access.sensor_dpis.clone();
+            let op = &op;
             timed_in_turn(
-                &op,
+                op,
                 &ticket,
                 async move |shared| {
                     let started = tokio::time::Instant::now();
+                    let read_on = op.access.sensor_dpis.connected(&shared);
                     let reading = openlogi_hid::get_dpi_info_on(&shared).await?.current;
                     // A write requested during the read holds the newer DPI;
                     // `step` must not overwrite what it cached.
@@ -1476,7 +1613,13 @@ pub(crate) fn step_dpi_in_background(
                     *picked_by_step
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = Some(dpi);
-                    sensor_dpis.write(&shared, DpiTarget::Value(dpi)).await?;
+                    op.write_dpi(
+                        &shared,
+                        &recheck,
+                        DpiTarget::Value(dpi),
+                        Some((reading, read_on)),
+                    )
+                    .await?;
                     if let Some(on) = led {
                         show_precision_led(&shared, on, started).await;
                     }
