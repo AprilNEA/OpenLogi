@@ -180,6 +180,14 @@ impl SharedHandles {
         self.access_through(&self.keyboard_channel)
     }
 
+    /// The shared backlight write order, for the keyboard watcher's
+    /// effect-cycle writes: each cycle takes a ticket and lands in the route's
+    /// backlight sequence next to the settings writes.
+    #[must_use]
+    pub fn backlight_order(&self) -> crate::watchers::keyboard::BacklightOrder {
+        crate::watchers::keyboard::BacklightOrder(self.write_orders.backlight.clone())
+    }
+
     fn access_through(&self, channel: &CaptureChannelSlot) -> DeviceAccess {
         DeviceAccess {
             channel: channel.clone(),

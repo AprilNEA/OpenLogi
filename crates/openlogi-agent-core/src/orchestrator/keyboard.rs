@@ -126,6 +126,7 @@ impl Orchestrator {
                 gaming: chosen.gaming,
                 gaming_mode: self.config.device(&chosen.dev.config_key).gaming_key_mode,
                 bindings: chosen.bindings,
+                unit_id: chosen.dev.unit_id,
             });
         }
         specs

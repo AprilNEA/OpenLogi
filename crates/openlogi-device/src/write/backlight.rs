@@ -15,6 +15,7 @@ use crate::backlight::{
     BacklightState, BacklightStatus,
 };
 use crate::channel::route::DeviceRoute;
+use openlogi_core::device::UnitId;
 
 use super::{
     HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version, with_route,
@@ -338,9 +339,19 @@ fn effect_cycle_list(config: &BacklightConfig) -> Vec<BacklightEffect> {
 /// `getBacklightInfo`, the next one is written with `setBacklightEffect`
 /// (volatile, RAM-only — a firmware-set effect never clobbers the stored
 /// config). Returns the applied effect's byte.
-pub async fn cycle_backlight_effect_on(shared: &SharedChannel) -> Result<u8, WriteError> {
+///
+/// A receiver slot can be paired to another device between the key press and
+/// this queued write, and the route alone cannot tell. The write therefore
+/// reads the device's `0x0003` unit ID first and refuses a different device
+/// with [`WriteError::DeviceNotFound`]; an unknown `unit_id`, or a device that
+/// reports none, skips the comparison.
+pub async fn cycle_backlight_effect_on(
+    shared: &SharedChannel,
+    unit_id: UnitId,
+) -> Result<u8, WriteError> {
     let index = shared.device_index();
     let mut device = shared.open().await?;
+    ensure_unit_id(&mut device, unit_id).await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
     let (config, info) = read_raw(&feature, version).await?;
     let list = effect_cycle_list(&config);
@@ -356,6 +367,25 @@ pub async fn cycle_backlight_effect_on(shared: &SharedChannel) -> Result<u8, Wri
         .map_err(|e| classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID))?;
     debug!(index = index.get(), effect = u8::from(next), "cycled backlight effect");
     Ok(next.into())
+}
+
+/// The same preflight [`crate::session::host_switch`] runs before its writes:
+/// a known expected unit against a device that reports a different one fails
+/// before anything is written.
+async fn ensure_unit_id(device: &mut hidpp::device::Device, expected: UnitId) -> Result<(), WriteError> {
+    if !expected.is_known() {
+        return Ok(());
+    }
+    let Some(reported) = crate::write::unit_id(device, HidppOperation::WriteBacklight).await?
+    else {
+        return Ok(());
+    };
+    if reported == expected {
+        Ok(())
+    } else {
+        debug!(expected = %expected, reported = %reported, "another device answers on the route; not cycling the backlight effect");
+        Err(WriteError::DeviceNotFound)
+    }
 }
 
 #[cfg(test)]
@@ -808,5 +838,124 @@ mod tests {
             status_from_firmware(FirmwareStatus::AlsSaturated),
             BacklightStatus::AlsSaturated
         );
+    }
+
+    const DEVICE_INFORMATION_INDEX: u8 = 0x09;
+    const UNIT: UnitId = UnitId::new([0, 1, 0xe2, 0x40]);
+    const REPLACEMENT_UNIT: UnitId = UnitId::new([0, 9, 0x00, 0x01]);
+
+    /// The scripted keyboard for the effect cycle: it answers the `0x0003`
+    /// unit preflight with `unit`, reports `info_effect` as the current one in
+    /// `getBacklightInfo`, and records every `setBacklightEffect` write.
+    fn cycle_keyboard(
+        unit: UnitId,
+        info_effect: u8,
+    ) -> (
+        ScriptedRawHidChannel,
+        crate::replay::ReplayChannelHandle,
+        std::sync::Arc<Mutex<Vec<u8>>>,
+    ) {
+        let keyboard = Keyboard::v3();
+        let config = Mutex::new(keyboard.config);
+        let effect_writes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&effect_writes);
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                // Feature resolve for `0x0003` (DeviceInformation).
+                (0x00, 0x00) if request[4..6] == [0x00, 0x03] => {
+                    return Some(crate::channel::scripted::short_reply(
+                        request,
+                        [DEVICE_INFORMATION_INDEX, 0, 0],
+                    ));
+                }
+                // `getDeviceInfo` — what the preflight compares against.
+                (DEVICE_INFORMATION_INDEX, 0x00) => {
+                    let mut response = vec![0u8; 20];
+                    response[0] = 0x11;
+                    response[1..4].copy_from_slice(&request[1..4]);
+                    response[5..9].copy_from_slice(unit.as_bytes());
+                    return Some(response);
+                }
+                (0x00, 0x00) => {
+                    payload[0] = BACKLIGHT_INDEX;
+                    payload[2] = keyboard.version;
+                    false
+                }
+                (BACKLIGHT_INDEX, 0x00) => {
+                    payload = *config.lock().expect("backlight config");
+                    true
+                }
+                (BACKLIGHT_INDEX, 0x02) => {
+                    payload[..4].copy_from_slice(&[
+                        NB_LEVELS,
+                        SHOWN_LEVEL,
+                        u8::from(FirmwareStatus::AlsAutomatic),
+                        info_effect,
+                    ]);
+                    true
+                }
+                (BACKLIGHT_INDEX, 0x03) => {
+                    recorded.lock().expect("effect writes").push(request[4]);
+                    return Some(crate::channel::scripted::short_reply(request, [0, 0, 0]));
+                }
+                _ => return None,
+            };
+            Some(if long {
+                crate::channel::scripted::long_reply(request, payload)
+            } else {
+                crate::channel::scripted::short_reply(request, [payload[0], payload[1], payload[2]])
+            })
+        });
+        (raw, handle, effect_writes)
+    }
+
+    async fn cycle_against(unit: UnitId, reported: UnitId) -> (Result<u8, WriteError>, Vec<u8>) {
+        let (raw, handle, effect_writes) = cycle_keyboard(reported, u8::from(BacklightEffect::Static));
+        let channel = scripted_channel(raw).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Bolt {
+                receiver_uid: "AABB".into(),
+                slot: 1,
+            },
+        );
+        let result = cycle_backlight_effect_on(&shared, unit).await;
+        (result, effect_writes.lock().expect("effect writes").clone())
+    }
+
+    #[tokio::test]
+    async fn the_cycle_writes_the_next_effect() {
+        // Static (0) is the reported effect, so the walk lands on breathing.
+        let (result, writes) = cycle_against(UNIT, UNIT).await;
+        assert_eq!(result.expect("the cycle applies"), u8::from(BacklightEffect::Breathing));
+        assert_eq!(writes, vec![u8::from(BacklightEffect::Breathing)]);
+    }
+
+    #[tokio::test]
+    async fn a_replacement_device_on_the_route_is_not_cycled() {
+        // A receiver slot paired to another keyboard between the key press
+        // and the queued write answers on the same route; only the unit ID
+        // tells it apart, and the preflight must refuse before any write.
+        let (result, writes) = cycle_against(UNIT, REPLACEMENT_UNIT).await;
+        assert!(
+            matches!(result, Err(WriteError::DeviceNotFound)),
+            "got {result:?}"
+        );
+        assert!(writes.is_empty(), "a refused cycle writes nothing");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_unit_id_skips_the_cycle_comparison() {
+        let (result, writes) = cycle_against(UnitId::UNKNOWN, REPLACEMENT_UNIT).await;
+        assert!(result.is_ok(), "got {result:?}");
+        assert_eq!(writes, vec![u8::from(BacklightEffect::Breathing)]);
     }
 }

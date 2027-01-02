@@ -225,6 +225,7 @@ pub(crate) fn spawn_hidpp_watchers(
         &shared.keyboard_specs,
         shared.keyboard_access(),
         inputs.dispatcher.clone(),
+        shared.backlight_order(),
         backlight_effects,
     );
     // Keypad LCD tiles go through the keyboard session's channel, like

@@ -450,6 +450,40 @@ mod tests {
         }
     }
 
+    /// The effect cycle and the settings writes share one backlight order (see
+    /// `SharedHandles::backlight_order`): a cycle requested while a settings
+    /// write runs waits, instead of writing out of request order.
+    #[tokio::test(start_paused = true)]
+    async fn a_cycle_requested_beside_a_settings_write_waits_in_request_order() {
+        let backlight = WriteOrder::default();
+        let settings = backlight.request(&route(1));
+        let cycle = backlight.request(&route(1));
+        let settings_write = tokio::spawn(async move {
+            settings
+                .in_order(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                })
+                .await;
+        });
+        let mut cycle_write = std::pin::pin!(cycle.in_order(|| async {}));
+        assert!(
+            futures_lite::future::poll_once(cycle_write.as_mut())
+                .await
+                .is_none(),
+            "the cycle does not jump the settings write's queue"
+        );
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        settings_write
+            .await
+            .expect("the settings write worker finished");
+        assert!(
+            futures_lite::future::poll_once(cycle_write.as_mut())
+                .await
+                .is_some(),
+            "the cycle proceeds once the settings write finished"
+        );
+    }
+
     #[tokio::test]
     async fn read_reservations_wait_for_dispatched_writes_without_new_intent() {
         let order = WriteOrder::default();
