@@ -296,34 +296,6 @@ impl BacklightConfig {
             duration_not_powered: u16::from_le_bytes([payload[12], payload[13]]),
         })
     }
-
-    /// Version 4 layout (measured on the Signature Mechanical K868):
-    /// `[enabled, options, nb_levels, current_level, hands_out, hands_in,
-    /// powered, not_powered]` — the effect list is gone and `nb_levels` sits
-    /// where v3 carries the options' high byte. v4 defines no capability word:
-    /// only the low options byte is decoded, so a `nb_levels` of `0xff` cannot
-    /// advertise the v3 supported-capability bits — automatic brightness
-    /// included — that the v4 firmware does not honor (a mode write comes
-    /// back `None`, see [`BacklightFeature::set_backlight_config`]).
-    fn from_payload_v4(payload: &[u8; 16]) -> Self {
-        let options_byte = u16::from(payload[1]);
-        Self {
-            enabled: payload[0] & 1 != 0,
-            options: BacklightOptions::from_bits_retain(options_byte & !MODE_MASK),
-            // v4 firmware refuses mode bits on write, so anything beyond the
-            // zero ("no mode selected") value the measured firmware reports
-            // degrades to `None` and a round-trip write never sets rejected
-            // bits.
-            mode: BacklightMode::try_from(((options_byte & MODE_MASK) >> MODE_SHIFT) as u8)
-                .unwrap_or(BacklightMode::None),
-            effect_list: BacklightEffectList::empty(),
-            current_level: payload[3],
-            duration_hands_out: u16::from_le_bytes([payload[4], payload[5]]),
-            duration_hands_in: u16::from_le_bytes([payload[6], payload[7]]),
-            duration_powered: u16::from_le_bytes([payload[8], payload[9]]),
-            duration_not_powered: u16::from_le_bytes([payload[10], payload[11]]),
-        }
-    }
 }
 
 impl SetBacklightConfig {
@@ -376,22 +348,22 @@ impl BacklightFeature {
     }
 
     /// `get_backlight_config` for the device's own reported feature version.
-    /// Version 4 reshuffles `getConfig` (measured on the Signature Mechanical
-    /// K868): the effect list is gone — effects report through
-    /// `getBacklightInfo` — and a `nb_levels` byte sits where v3 carries the
-    /// second options byte.
+    ///
+    /// The Signature Mechanical K868 reports feature version 4 but answers
+    /// `getConfig` in the version-3 layout (captured reply
+    /// `01 25 45 7d 00 05 06 00 06 00 3c 00 06 00 00 00`: enabled, options
+    /// `0x4525`, effect list `0x007d`, level 5, durations 6/6/60/6 units), so
+    /// the payload is decoded the same way for every version. The version
+    /// itself only matters where the K868 truly diverges — its
+    /// `getBacklightInfo` / `setBacklightConfig` behaviour.
     pub async fn get_backlight_config_versioned(
         &self,
-        version: u8,
+        _version: u8,
     ) -> Result<BacklightConfig, Hidpp20Error> {
         let v20::Message::Long(_, payload) = self.endpoint.call(0, [0; 3]).await? else {
             return Err(Hidpp20Error::UnsupportedResponse);
         };
-        if version >= 4 {
-            Ok(BacklightConfig::from_payload_v4(&payload))
-        } else {
-            BacklightConfig::from_payload(&payload)
-        }
+        BacklightConfig::from_payload(&payload)
     }
 
     /// Writes the backlight configuration persistently (to non-volatile memory).
@@ -446,8 +418,8 @@ impl BacklightInfoUpdate {
 #[cfg(test)]
 mod tests {
     use super::{
-        BacklightConfig, BacklightEffect, BacklightFeature, BacklightInfoUpdate, BacklightMode,
-        BacklightOptions, BacklightStatus, SetBacklightConfig,
+        BacklightConfig, BacklightEffect, BacklightEffectList, BacklightFeature,
+        BacklightInfoUpdate, BacklightMode, BacklightOptions, BacklightStatus, SetBacklightConfig,
     };
 
     const WOW: u8 = 1 << 0;
@@ -586,29 +558,30 @@ mod tests {
         }
     }
 
-    /// The v4 boundary: `nb_levels` sits where v3 carries the options' high
-    /// byte, and the measured keyboard reports `0xff`. Decoding the byte pair
-    /// as a v3 word would advertise every supported-capability bit — automatic
-    /// brightness included — that v4 firmware never honors, so only the low
-    /// options byte may become flags.
+    /// The captured Signature Mechanical K868 reply (feature version 4) uses
+    /// the standard `getConfig` layout, not a reshuffled one. Decoding it
+    /// through a v4-specific layout shifted the durations by two bytes and
+    /// reported 6400 s instead of the stored 30 s.
     #[test]
-    fn v4_nb_levels_never_decodes_into_supported_capabilities() {
-        let mut payload = config_reply(WOW | AUTOMATIC);
-        payload[2] = 0xff; // The K868's `nb_levels`.
+    fn v4_config_decodes_through_the_standard_layout() {
+        let mut payload = [0u8; 16];
+        payload[..14].copy_from_slice(&[
+            0x01, 0x25, 0x45, 0x7d, 0x00, 0x05, 0x06, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x06, 0x00,
+        ]);
 
-        let config = BacklightConfig::from_payload_v4(&payload);
+        let config = BacklightConfig::from_payload(&payload).expect("the captured reply decodes");
+        assert!(config.enabled);
+        assert_eq!(config.options.bits(), 0x4525);
+        assert_eq!(config.mode, BacklightMode::None);
         assert_eq!(
-            config.options,
-            BacklightOptions::from_bits_retain(u16::from(WOW)),
-            "v4 advertises no supported-capability bits"
+            config.effect_list,
+            BacklightEffectList::from_bits_retain(0x007d)
         );
-        assert_eq!(config.mode, BacklightMode::Automatic);
-        assert_eq!(config.current_level, payload[3]);
-
-        // The v3 boundary stays: the same byte pair in a v3 reply is a real
-        // capability word.
-        let v3 = BacklightConfig::from_payload(&payload).unwrap();
-        assert!(v3.options.contains(BacklightOptions::AUTO_MODE_SUPPORTED));
+        assert_eq!(config.current_level, 5);
+        assert_eq!(config.duration_hands_out, 6);
+        assert_eq!(config.duration_hands_in, 6);
+        assert_eq!(config.duration_powered, 60);
+        assert_eq!(config.duration_not_powered, 6);
     }
 
     #[test]

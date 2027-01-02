@@ -74,11 +74,11 @@ fn controls_from(
     version: u8,
     nb_levels: u8,
 ) -> BacklightControls {
-    // v4 defines no capability word (see `from_payload_v4` in `openlogi-hidpp`):
-    // what works is what the write path measured on the Signature Mechanical
-    // K868 — the level and duration bytes apply while the mode bits are
-    // refused (see `update_backlight_on`), so automatic brightness and the
-    // power-save capability stay unoffered there.
+    // The K868 reports feature version 4 but answers `getConfig` in the v3
+    // layout (see `get_backlight_config_versioned`). Its capability word does
+    // not advertise the manual-mode bits, yet the level and duration bytes
+    // were measured to apply, so v4 offers exactly those two controls —
+    // automatic brightness and the power-save toggle stay unoffered.
     if version >= 4 {
         let manual = matches!(mode, BacklightMode::PermanentManual | BacklightMode::None);
         let mut controls = BacklightControls::empty();
@@ -211,8 +211,8 @@ fn carries(
     version: u8,
 ) -> bool {
     let mode = mode_from_firmware(config.mode);
-    // v4 firmware keeps the options byte's mode bits cleared (see
-    // `update_backlight_on`); a held level must verify against that too.
+    // The K868 v4 keeps reporting `None` as its mode (options bits 3..4 stay
+    // clear), which is the state a held level lives in on that firmware.
     let manual_held =
         mode == BacklightMode::PermanentManual || (version >= 4 && mode == BacklightMode::None);
     match change {
@@ -294,9 +294,9 @@ pub async fn update_backlight_on(
     let held = held_level(change, &info, before.controls);
     let mut request = request_for(&config, change, held);
     if version >= 4 {
-        // Measured v4 firmware (Signature Mechanical K868) rejects any write
-        // whose options byte carries mode bits; keep the mode byte as read —
-        // the level, duration and effect bytes still apply.
+        // Measured on the Signature Mechanical K868: its v4 firmware answers
+        // `InvalidArgument` to any `setConfig` whose options byte carries
+        // mode bits 3..4, so a level or duration write keeps the byte as read.
         request.mode = FirmwareMode::None;
     }
     feature.set_backlight_config(request).await.map_err(|e| {
@@ -313,8 +313,8 @@ pub async fn update_backlight_on(
 /// The predefined effects the cycle walks, in Logi Options+ order. `None`
 /// (v3 effect byte 1) is excluded: it is the "no effect" sentinel, not a
 /// mode. A v3 `getConfig` effect list narrower than the full set narrows the
-/// walk; a v4 device (whose `getConfig` carries no list) or a list without
-/// any known effect walks the full measured set.
+/// walk; a device whose `getConfig` carries no list (or a list without any
+/// known effect) walks the full measured set.
 fn effect_cycle_list(config: &BacklightConfig) -> Vec<BacklightEffect> {
     const ALL: [BacklightEffect; 6] = [
         BacklightEffect::Static,
@@ -473,16 +473,15 @@ mod tests {
             self
         }
 
-        /// The captured Signature Mechanical K868 layout: the mode byte sits
-        /// cleared, `nb_levels` (`0xff`) sits where v3 carries the capability
-        /// byte, and the level and durations follow one byte earlier each.
+        /// The captured Signature Mechanical K868 layout: feature version 4
+        /// answers `getConfig` in the standard v3 layout — enabled, options
+        /// (`0x4525`), effect list (`0x007d`), level 5, durations 6/6/60/6
+        /// units (30 s / 30 s / 300 s / 30 s).
         fn v4() -> Self {
             let mut config = [0u8; 16];
-            config[0] = 1;
-            config[1] = u8::from(FirmwareMode::None) << 3;
-            config[2] = 0xff;
-            config[3] = 4;
-            config[4..12].copy_from_slice(&[0x01, 0, 0x02, 0, 0x03, 0, 0x05, 0x04]);
+            config[..14].copy_from_slice(&[
+                0x01, 0x25, 0x45, 0x7d, 0x00, 0x05, 0x06, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x06, 0x00,
+            ]);
             Self {
                 config,
                 version: 4,
@@ -526,31 +525,22 @@ mod tests {
                     let mut current = state.lock().expect("backlight state");
                     current[0] = request[4];
                     current[1] = request[5];
-                    if keyboard.version >= 4 {
-                        // The v4 layout: the level byte moved to payload[3],
-                        // the durations to payload[4..12], and the firmware
-                        // keeps the mode bits cleared no matter what the
-                        // options byte carried.
-                        if !keyboard.ignores_level {
-                            current[3] = request[7];
-                        }
-                        current[1] &= !(0b11 << 3);
-                        current[4..12].copy_from_slice(&request[8..16]);
-                    } else {
-                        if !keyboard.ignores_level {
-                            current[5] = request[7];
-                        }
-                        current[6..14].copy_from_slice(&request[8..16]);
+                    // Both v3 and the K868's v4 firmware take the setConfig
+                    // request in the standard layout: level at byte 3 of the
+                    // payload (report byte 7) and the four durations behind it.
+                    if !keyboard.ignores_level {
+                        current[5] = request[7];
                     }
+                    current[6..14].copy_from_slice(&request[8..16]);
                     true
                 }
                 (BACKLIGHT_INDEX, 0x02) => {
                     let current = state.lock().expect("backlight state");
-                    // The v4 firmware keeps the info and config level bytes in
+                    // On the K868 the info and config level bytes stay in
                     // step; the v3 harness models them apart, so the sensor's
                     // shown level stays fixed there.
                     let level = if keyboard.version >= 4 {
-                        current[3]
+                        current[5]
                     } else {
                         SHOWN_LEVEL
                     };
@@ -690,16 +680,13 @@ mod tests {
         Ok(())
     }
 
-    /// The captured v4 keyboard (Signature Mechanical K868) reads through its
-    /// own layout and writes with the mode byte left as read. Each assertion
-    /// dies with its reverted fix:
+    /// The captured v4 keyboard (Signature Mechanical K868) reads through the
+    /// standard layout and writes every byte back as the firmware reports it.
+    /// Each assertion dies with its reverted fix:
     ///
-    /// - revert `from_payload_v4` decoding only the low options byte, and the
-    ///   read turns `nb_levels` (`0xff`) into every v3 capability bit —
-    ///   automatic brightness returns;
-    /// - revert the v4 `request.mode = FirmwareMode::None` override in
-    ///   `update_backlight_on`, and the write carries the permanent-manual
-    ///   mode bits the firmware refuses (the recorded bytes differ);
+    /// - reintroduce a v4-specific config layout (durations starting two
+    ///   bytes early), and the duration reads 6400 s instead of 30 s, the
+    ///   write carries level `0x7d` and is rejected;
     /// - revert the unknown-status fallback in `get_backlight_info`, and the
     ///   v4 status byte fails the whole read before anything is asserted.
     #[tokio::test]
@@ -724,20 +711,38 @@ mod tests {
             BacklightStatus::AlsAutomatic,
             "the unmodelled v4 status byte degrades, never fails"
         );
-        assert_eq!(state.current_level, BacklightLevel::new(SHOWN_LEVEL));
+        assert_eq!(state.current_level, BacklightLevel::new(5));
         assert_eq!(state.nb_levels, NB_LEVELS);
+        assert_eq!(
+            state.duration,
+            Some(duration(30)),
+            "the captured 6-unit fade-out is 30 seconds, not 6400"
+        );
         assert!(
             !state.controls.contains(BacklightControls::AUTOMATIC),
-            "v4 offers no automatic brightness: its firmware refuses mode writes"
+            "v4 offers no automatic brightness: its firmware does not advertise manual mode"
         );
         assert!(state.controls.contains(BacklightControls::LEVEL));
         assert!(state.controls.contains(BacklightControls::DURATION));
+
+        let v4_written = |level: u8, out: u8, hands_in: u8| {
+            vec![1, 0x25, 0xff, level, out, 0, hands_in, 0, 0x3c, 0, 0x06, 0]
+        };
+
+        let (result, writes) = update(keyboard, BacklightChange::Duration(duration(10))).await;
+        let state = result?;
+        assert_eq!(
+            writes,
+            vec![v4_written(5, 2, 2)],
+            "the duration lands in the two inactivity fades and keeps the rest"
+        );
+        assert_eq!(state.duration, Some(duration(10)));
 
         let (result, writes) = update(keyboard, BacklightChange::Level(2.into())).await;
         let state = result?;
         assert_eq!(
             writes,
-            vec![written(1, 0, 2)],
+            vec![v4_written(2, 6, 6)],
             "the mode byte stays as read, the level still applies"
         );
         assert_eq!(state.mode, BacklightMode::None);

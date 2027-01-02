@@ -1,6 +1,6 @@
 # OpenLogi Update Notes: K868 Backlight Effects
 
-> Date: 2027-01-02 (final review-fix build, commit `654d830e`; first build 2027-01-01, rebuilt and redeployed from the final PR #3038 tree on 2027-01-02)
+> Date: 2027-01-02 (final review-fix build + backlight-duration fix; first build 2027-01-01, rebuilt and redeployed on 2027-01-02)
 > Device: Logitech Signature Mechanical K868 (model ab39a)
 > This is a local customization based on upstream AprilNEA/OpenLogi.
 
@@ -33,7 +33,7 @@ Switching effects with F6 pops a small OSD card naming the current mode (e.g. "L
 The K868's backlight runs HID++ `0x1982` **v4**; OpenLogi parsed it as v3 and failed on unknown status values (e.g. 6). Now:
 
 - Both v3 and v4 are handled; unknown status/effect bytes no longer fail reads;
-- v4 writes no longer touch the mode bits, preserving firmware state.
+- v4 writes keep the mode bits clear (measured: the firmware rejects writes carrying them), preserving firmware state.
 
 ### 4. Fixed: Overlay Died at Startup 🐛
 The shipped `openlogi-overlay.exe` spoke IPC protocol v47 while the upgraded agent spoke v49; the version-skew check killed it ~40 ms after every launch, so even brightness OSDs never appeared. Now:
@@ -51,6 +51,18 @@ The installed `OpenLogi.exe` was stuck on protocol v47, so the tray-launched win
 ### 6. Heads-up: Antivirus Interception ⚠️
 Custom-built binaries carry no official signature, so security software (e.g. 360 Safe Guard) may flag `openlogi-agent.exe` when it launches the GUI or overlay. **This is normal for unsigned software, not malware** — click "Allow" on the popup.
 
+### 7. Fixed: Choosing a Backlight Duration Did Nothing 🐛
+On the evening of 2027-01-02 the duration pills (5 s / 10 s / …) had no effect; the desktop log reported `WriteBacklight ... InvalidArgument`. Root cause: the K868's v4 firmware answers `getBacklightConfig` with the standard (v3) payload layout, while a previous "v4 layout" parser shifted every field by two bytes:
+
+- the fade-out read as 6400 s instead of the stored 30 s, so the card said "not one of these steps";
+- the current level was read as `0x7d` (125), which made the firmware reject the write as invalid.
+
+The config is now decoded with the standard layout for every version, and it was verified on the device:
+
+- the card highlights 30 s and no longer reports 6400 s;
+- writing a 10 s duration succeeded and read back identically (then restored to the original 30 s);
+- level and duration writes still keep the mode bits clear (writes carrying them are rejected with InvalidArgument).
+
 ---
 
 ## 2. Code Changes
@@ -59,8 +71,8 @@ Custom-built binaries carry no official signature, so security software (e.g. 36
 |---|---|
 | `crates/openlogi-core/src/binding/action.rs` | New `CycleBacklightEffect` action (appended last, keeps serialization compatible) |
 | `crates/openlogi-core/src/binding/effect.rs` | Classify the new action as `Effect::AgentSide` (not `Effect::None`) |
-| `crates/openlogi-hidpp/src/feature/backlight.rs` | v4 decodes only the low options byte and mode bits; `nb_levels` is no longer treated as capability bits; tolerant of unknown status/effect bytes |
-| `crates/openlogi-device/src/write/backlight.rs` | Version-branched reads; v4 controls expose only the verified level and duration settings; new `cycle_backlight_effect_on` with a `0x0003` unit ID preflight check |
+| `crates/openlogi-hidpp/src/feature/backlight.rs` | v4 `getBacklightConfig` decodes with the standard layout (no shifted "v4 layout"); tolerant of unknown status/effect bytes |
+| `crates/openlogi-device/src/write/backlight.rs` | v4 controls expose only the verified level and duration settings and keep the mode bits clear on write; new `cycle_backlight_effect_on` with a `0x0003` unit ID preflight check |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | Export the new function |
 | `crates/openlogi-agent-core/src/hardware.rs` | New `cycle_backlight_effect_in_background` on the shared `WriteOrder` ticket; logs the confirmed effect at `info!` |
 | `crates/openlogi-agent-core/src/backlight_overlay.rs` | New `show_effect`; every display change goes through one `transition` (fresh generation, expiry only for visible states, stale/hidden expiries refused) publishing `BacklightDisplay` |
@@ -91,6 +103,8 @@ Install directory: `%LocalAppData%\Programs\OpenLogi\`. On 2027-01-02 15:47 all 
 | `OpenLogi.exe` | Replaced with the 2027-01-02 build (46.4 MB; protocol v50 + file logging) |
 | `bin\openlogi.exe` | Replaced with the 2027-01-02 build (12.4 MB; adds the `diag hidpp` debug command) |
 
+2027-01-02 19:01 redeploy of the backlight-duration fix: `openlogi-agent.exe` (19:01) and `bin\openlogi.exe` (18:58) were rebuilt and replaced; `OpenLogi.exe` and `openlogi-overlay.exe` had no code change and remain byte-identical to the installed files.
+
 Backups:
 - `backup-original-20270101\` — the pristine originals (4 `.bak` files)
 - `backup-20270101-build\` — the 2027-01-01 custom build (`OpenLogi-gui.exe.bak`, `openlogi-agent.exe.bak`, `openlogi-overlay.exe.bak`, `openlogi-cli.exe.bak`)
@@ -112,6 +126,10 @@ Backups:
   - `bin\openlogi.exe backlight status` reads the K868 cleanly (level=5/7)
   - the agent log shows the keyboard key-capture session is active
   - the GUI (`OpenLogi.exe`) was not auto-launched by this deployment; double-click the tray icon to re-check it
+- Checked on the device after the 19:01 backlight-duration fix:
+  - `backlight status` reports `duration=30s` (no longer 6400 s)
+  - `backlight duration 10` wrote and read back `duration=10s`
+  - `backlight duration 30` restored the original value and read back identically
 - On-device (verified by the user on the 2027-01-01 custom build):
   - `backlight status` reads cleanly (level=4/7), no more errors
   - Fn+F6 cycles effects correctly

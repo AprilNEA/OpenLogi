@@ -1,6 +1,6 @@
 # OpenLogi 更新说明：K868 背光灯效功能
 
-> 更新日期：2027-01-02（最终审查修复版，提交 `654d830e`；首次构建 2027-01-01，2027-01-02 按 PR #3038 最终代码重新编译并部署）
+> 更新日期：2027-01-02（最终审查修复版 + 熄灭延时修复；首次构建 2027-01-01，2027-01-02 重新编译并部署）
 > 适用设备：罗技 Signature Mechanical K868（型号 ab39a）
 > 本版本为本地定制版，基于上游 AprilNEA/OpenLogi 修改。
 
@@ -33,8 +33,8 @@
 ### 3. 修复：0x1982 背光协议 v4 解析报错 🐛
 K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 v3 解析，遇到未知状态值（如 6）直接报错。现已：
 
-- 兼容 v3 / v4 两种协议版本，未知值不再导致读取失败；
-- v4 写入时不再误碰模式位，避免破坏固件状态。
+- 兼容 v3 / v4 两种协议版本，未知状态/灯效值不再导致读取失败；
+- v4 写入时保持模式位为空（实测固件会拒绝带模式位的写入），避免破坏固件状态。
 
 ### 4. 修复：屏幕提示程序（overlay）启动即崩溃 🐛
 旧版 `openlogi-overlay.exe` 只懂 IPC 协议 v47，与新 agent（v49）版本不配对，导致每次启动约 40ms 就退出，亮度提示也从未显示过。本次：
@@ -52,6 +52,18 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 ### 6. 排查结论：防病毒软件的拦截提示 ⚠️
 定制版程序没有官方签名，360 安全卫士等杀软可能对 `openlogi-agent.exe` 弹出拦截提示（尤其它拉起主界面/屏幕提示时）。**这是未签名软件的正常待遇，不是病毒**——在弹窗上点「允许程序运行」即可。
 
+### 7. 修复：设置「熄灭延时」点击后不生效 🐛
+2027-01-02 傍晚发现界面里点 5 秒 / 10 秒等熄灭延时档位没有反应，桌面日志报 `WriteBacklight ... InvalidArgument`。根因是 K868 的 v4 固件 `getBacklightConfig` 实际沿用标准（v3）报文布局，之前的“v4 新布局”解析把字段整体错位了两位：
+
+- 熄灭延时被读成 6400 秒（实际是 30 秒），所以界面提示“不在这些档位中”；
+- 当前亮度被读成 `0x7d`（125），写回时固件判定参数非法直接拒绝。
+
+现已改为所有版本统一按标准布局解析，并已实测：
+
+- 界面档位正确高亮 30 秒，不再出现 6400 秒提示；
+- 向键盘写入 10 秒延时成功并回读一致（验证后已恢复原 30 秒）；
+- 亮度 / 延时写入仍保持模式位为空（实测带模式位的写入会被固件以 InvalidArgument 拒绝）。
+
 ---
 
 ## 二、代码改动清单
@@ -60,8 +72,8 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 |---|---|
 | `crates/openlogi-core/src/binding/action.rs` | 新增 `CycleBacklightEffect` 动作（追加在枚举末尾，保持序列化兼容） |
 | `crates/openlogi-core/src/binding/effect.rs` | 新动作归为 `Effect::AgentSide`（设备侧动作，不是 `Effect::None`） |
-| `crates/openlogi-hidpp/src/feature/backlight.rs` | `0x1982` v4 只解码低字节 options 与模式位，不再把 `nb_levels` 当能力位；未知状态/灯效值容错 |
-| `crates/openlogi-device/src/write/backlight.rs` | 读取按版本分支；v4 控件只提供实测可用的亮度与时长；新增 `cycle_backlight_effect_on`，写入前做 `0x0003` unit ID 预检 |
+| `crates/openlogi-hidpp/src/feature/backlight.rs` | `0x1982` v4 的 `getBacklightConfig` 按标准布局解析（不再套用错位的“v4 布局”）；未知状态/灯效值容错 |
+| `crates/openlogi-device/src/write/backlight.rs` | v4 控件只提供实测可用的亮度与时长，写入保持模式位为空；新增 `cycle_backlight_effect_on`，写入前做 `0x0003` unit ID 预检 |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | 导出新函数 |
 | `crates/openlogi-agent-core/src/hardware.rs` | 新增 `cycle_backlight_effect_in_background`，走共享 `WriteOrder` 顺序票；确认生效后以 `info!` 记录灯效 |
 | `crates/openlogi-agent-core/src/backlight_overlay.rs` | 新增 `show_effect`；所有显示变化统一走 `transition`（新 generation、仅可见状态排过期定时器、拒绝过期/已隐藏的过期），发布 `BacklightDisplay` |
@@ -92,6 +104,8 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 | `OpenLogi.exe` | 已替换为 2027-01-02 新编译版本（46.4 MB，协议 v50 + 文件日志） |
 | `bin\openlogi.exe` | 已替换为 2027-01-02 新编译版本（12.4 MB，支持 `diag hidpp` 调试命令） |
 
+2027-01-02 19:01 再次部署“熄灭延时”修复：重新编译并替换了 `openlogi-agent.exe`（19:01）与 `bin\openlogi.exe`（18:58）；`OpenLogi.exe`、`openlogi-overlay.exe` 本次无代码变化，与已装文件逐字节一致。
+
 备份：
 - `backup-original-20270101\`：最初的原版程序（4 个 `.bak`）
 - `backup-20270101-build\`：2027-01-01 的定制构建（`OpenLogi-gui.exe.bak`、`openlogi-agent.exe.bak`、`openlogi-overlay.exe.bak`、`openlogi-cli.exe.bak`）
@@ -113,6 +127,10 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
   - `bin\openlogi.exe backlight status` 正常读取 K868（level=5/7）
   - agent 日志显示键盘按键捕获会话已建立
   - 主界面（`OpenLogi.exe`）本次未自动拉起，需双击任务栏图标复测
+- 2027-01-02 19:01 熄灭延时修复后实测：
+  - `backlight status` 显示 `duration=30s`（不再是 6400 秒）
+  - `backlight duration 10` 写入成功，回读为 `duration=10s`
+  - 随后 `backlight duration 30` 恢复原值，回读一致
 - 真机验证（2027-01-01 首次定制构建时由用户确认）：
   - `backlight status` 读取正常（level=4/7），不再报错
   - Fn+F6 灯效循环切换正常
