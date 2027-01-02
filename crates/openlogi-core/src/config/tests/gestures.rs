@@ -376,3 +376,31 @@ fn disabled_gesture_maps_survive_a_save_load_cycle() {
         other => panic!("expected the persisted stash restored, got {other:?}"),
     }
 }
+
+/// A G button's stock function lives in its layout. Gesturing must keep it as
+/// the click, and an off switch must hand it back rather than a dead button.
+#[test]
+fn a_g_button_gestures_with_its_stock_click_and_gets_it_back() {
+    use crate::binding::G309_LIGHTSPEED;
+    let layout = Some(&G309_LIGHTSPEED);
+    let key = ConfigKey::legacy_model("1b03c");
+    let mut cfg = Config::default();
+    let click = |cfg: &Config| cfg.device(&key).bindings[&ButtonId::G6].click_action();
+
+    cfg.edit_device(&key, |device| {
+        device.set_gesture_mode_on(layout, ButtonId::G6, true);
+    });
+    assert!(cfg.device(&key).is_gesture_mode(ButtonId::G6));
+    assert_eq!(click(&cfg), Action::CycleDpiPresets);
+
+    cfg.edit_device(&key, |device| {
+        device.set_gesture_mode_on(layout, ButtonId::G6, false);
+    });
+    assert!(!cfg.device(&key).is_gesture_mode(ButtonId::G6));
+    assert_eq!(click(&cfg), Action::CycleDpiPresets);
+    assert_eq!(
+        cfg.device(&key).effective_onboard_memory(layout),
+        None,
+        "back to stock, so the mouse can have its own memory back"
+    );
+}

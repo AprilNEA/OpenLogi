@@ -481,9 +481,13 @@ struct PointerMotion {
 }
 
 impl PointerMotion {
-    fn take(&mut self) -> Option<MouseEvent> {
+    fn take(&mut self, source: &EventDevice) -> Option<MouseEvent> {
         let (delta_x, delta_y) = (std::mem::take(&mut self.dx), std::mem::take(&mut self.dy));
-        (delta_x != 0 || delta_y != 0).then_some(MouseEvent::Moved { delta_x, delta_y })
+        (delta_x != 0 || delta_y != 0).then(|| MouseEvent::Moved {
+            delta_x,
+            delta_y,
+            device: Some(source.clone()),
+        })
     }
 }
 
@@ -494,7 +498,8 @@ impl PointerMotion {
 /// caller to vertical wheel events.
 ///
 /// A button event names `source`, the device it was read from, so the agent can
-/// tell it from the same button reported over HID++ (#2158).
+/// tell it from the same button reported over HID++ (#2158). So does motion, so
+/// that a held gesture button swipes with its own mouse only.
 fn dispatch(
     event: InputEvent,
     invert: bool,
@@ -512,7 +517,7 @@ fn dispatch(
             return Some(event);
         }
         EventSummary::Synchronization(_, evdev::SynchronizationCode::SYN_REPORT, _) => {
-            if let Some(mouse) = motion.take() {
+            if let Some(mouse) = motion.take(source) {
                 let _ = cb(HookEvent::Mouse(mouse));
             }
             return None;
@@ -749,7 +754,13 @@ mod tests {
             let seen = std::cell::RefCell::new(Vec::new());
             let mut motion = PointerMotion::default();
             let callback = |event| {
-                if let HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }) = event {
+                if let HookEvent::Mouse(MouseEvent::Moved {
+                    delta_x,
+                    delta_y,
+                    device,
+                }) = event
+                {
+                    assert_eq!(device, Some(EventDevice::default()));
                     seen.borrow_mut().push((delta_x, delta_y));
                     fired
                         .borrow_mut()

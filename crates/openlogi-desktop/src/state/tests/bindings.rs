@@ -508,6 +508,33 @@ fn middle_click_can_enter_gesture_mode_from_a_fresh_binding() {
     );
 }
 
+/// A hand-written G6 map may leave out its click. The hook runs the layout's
+/// stock one, so that is what the inspector has to name.
+#[test]
+#[cfg(target_os = "macos")]
+fn sparse_g6_click_matches_inspector_and_hook() {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.bindings.insert(
+            ButtonId::G6,
+            Binding::Gesture(BTreeMap::from([(
+                GestureDirection::Up,
+                Action::MissionControl,
+            )])),
+        );
+    });
+    let mut g309 = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
+    let model = g309.paired[0].model_info.as_mut().expect("a known model");
+    model.model_ids = [0xb03c, 0, 0];
+    model.extended_model_id = 1;
+    let (state, _commands) = state_with_inventory(config, &[g309]);
+
+    assert_eq!(
+        state.gesture_bindings()[&ButtonId::G6].get(&GestureDirection::Click),
+        Some(&Action::CycleDpiPresets)
+    );
+}
+
 #[test]
 fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     let middle = BTreeMap::from([

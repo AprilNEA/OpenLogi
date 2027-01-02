@@ -211,10 +211,10 @@ impl Orchestrator {
     /// moves with the rest of its link, as when the keyboard's host key is pressed:
     /// `slot` is then the keyboard's.
     ///
-    /// A press the OS input hook delivers names no device: the hook's maps
-    /// are the selected device's, so the selected device is the one that
-    /// fired. A global function key reaches the hook too, but its binding
-    /// never carries these actions (`Action::needs_firing_device`).
+    /// `None` is a press the OS input hook could not put down to a particular
+    /// mouse. It ran the selected device's maps, so the selected device is the
+    /// one that fired. A global function key reaches the hook too, but its
+    /// binding never carries these actions (`Action::needs_firing_device`).
     pub fn switch_host_for_action(&self, device_key: Option<&ConfigKey>, slot: HostSlot) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
             debug!(%slot, "Easy-Switch action without a device — ignored");

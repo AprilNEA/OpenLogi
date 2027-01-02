@@ -171,6 +171,10 @@ pub(crate) struct ActivePress {
     token: PressToken,
     behavior: PressBehavior,
     target: ActionDispatchTarget,
+    /// Config key of the mouse an OS-hook press came from, when the hook can
+    /// name it. An action that acts on a device then acts on that one, not on
+    /// the selected one.
+    hook_device_key: Option<ConfigKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,7 +279,11 @@ impl ActivePress {
     }
 
     pub(crate) fn device_key(&self) -> Option<&ConfigKey> {
-        self.token.key.source.device_key()
+        self.token
+            .key
+            .source
+            .device_key()
+            .or(self.hook_device_key.as_ref())
     }
 
     pub(crate) fn captured_by_os_hook(&self) -> bool {
@@ -501,12 +509,13 @@ impl ButtonInputHandle {
         button: ButtonId,
         binding: Option<&Binding>,
     ) -> Option<PressToken> {
-        self.try_hook_down_with_target(None, button, binding, ActionDispatchTarget::capture())
+        self.try_hook_down_with_target(None, None, button, binding, ActionDispatchTarget::capture())
     }
 
     pub(crate) fn try_hook_down_with_target(
         &self,
         device: Option<&EventDevice>,
+        device_key: Option<ConfigKey>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
@@ -515,7 +524,12 @@ impl ButtonInputHandle {
             PressKey::new(ButtonSource::hook_device(device), button),
             PressBehavior::new(binding, Instant::now()),
             target,
-            ButtonInput::Down,
+            |press| {
+                ButtonInput::Down(ActivePress {
+                    hook_device_key: device_key,
+                    ..press
+                })
+            },
         )
     }
 
@@ -653,7 +667,7 @@ impl ButtonInputHandle {
         key: PressKey,
         behavior: PressBehavior,
         target: ActionDispatchTarget,
-        input: fn(ActivePress) -> ButtonInput,
+        input: impl FnOnce(ActivePress) -> ButtonInput,
     ) -> Option<PressToken> {
         let generation = self.generation.load(Ordering::Acquire);
         let press = self.new_press(key, behavior, generation, target);
@@ -688,6 +702,7 @@ impl ButtonInputHandle {
             },
             behavior,
             target,
+            hook_device_key: None,
         }
     }
 

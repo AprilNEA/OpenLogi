@@ -75,7 +75,8 @@ impl HostMode {
 }
 
 // Checked on a G502 LIGHTSPEED: only these send anything natively. Other
-// models' factory tables are unverified.
+// models' factory tables are unverified. G6 is the exception: a G309 LIGHTSPEED
+// ships with button 6 on it, and it is routed natively only to gesture.
 fn native_hid_button(button: ButtonId) -> u8 {
     match button {
         ButtonId::LeftClick => 1,
@@ -83,6 +84,7 @@ fn native_hid_button(button: ButtonId) -> u8 {
         ButtonId::MiddleClick => 3,
         ButtonId::Back => 4,
         ButtonId::Forward => 5,
+        ButtonId::G6 => 6,
         _ => 0,
     }
 }
@@ -523,6 +525,20 @@ mod tests {
             host().captured().collect::<Vec<_>>(),
             [(3, ButtonId::Back), (5, ButtonId::G6)]
         );
+    }
+
+    /// A G309's own factory table sends button 6 from this slot.
+    #[test]
+    fn mapping_sends_button_six_for_a_native_g6() {
+        let host = HostMode {
+            slots: vec![
+                (ButtonId::Forward, SlotRoute::Native),
+                (ButtonId::G6, SlotRoute::Native),
+            ],
+            report_rate: None,
+        };
+        assert_eq!(host.mapping(), [5, 6]);
+        assert_eq!(host.captured().count(), 0);
     }
 
     /// The G502 X LIGHTSPEED puts the sniper on slot 4 and Forward on slot 5;

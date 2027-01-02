@@ -17,7 +17,8 @@ use super::sender::{SenderDeviceInfo, event_sender_id, sender_device_info};
 use super::senderless_button::{ButtonSender, SenderlessButtonResolver};
 use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 
-/// The numbering is Logi's convention.
+/// The numbering is Logi's convention. 5 is HID button 6, which a G-series
+/// mouse in host mode sends for its G6.
 fn button_number_to_id(n: i64) -> Option<ButtonId> {
     match n {
         0 => Some(ButtonId::LeftClick),
@@ -25,8 +26,17 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
         2 => Some(ButtonId::MiddleClick),
         3 => Some(ButtonId::Back),
         4 => Some(ButtonId::Forward),
+        5 => Some(ButtonId::G6),
         _ => None,
     }
+}
+
+/// What a held button's press resolved to.
+struct HeldSource {
+    button: ButtonId,
+    device: Option<crate::EventDevice>,
+    /// The press named no device, so `device` is whichever last moved.
+    guessed: bool,
 }
 
 thread_local! {
@@ -48,8 +58,7 @@ thread_local! {
 
     /// The identity each held button's press resolved to, so its release is
     /// judged as the same device even if another device moved in between.
-    static HELD_SOURCES: RefCell<Vec<(ButtonId, Option<crate::EventDevice>)>> =
-        const { RefCell::new(Vec::new()) };
+    static HELD_SOURCES: RefCell<Vec<HeldSource>> = const { RefCell::new(Vec::new()) };
 
     /// The Logitech wheel the last wheel scroll with a resolved sender came
     /// from, and when: what a wheel scroll from a sender still being looked up
@@ -156,16 +165,60 @@ fn last_attribution() -> Option<crate::EventDevice> {
 /// Called from the pointer-move path so the fallback follows whichever device
 /// last moved the pointer, even when no attributable button was clicked. The
 /// device lookup only runs when the sender changes.
-fn refresh_attribution(event: &CGEvent) {
+///
+/// Returns whether [`last_attribution`] is now the device that moved. A sender
+/// still being looked up is some device, just not the last one.
+fn refresh_attribution(event: &CGEvent) -> bool {
     // Sender id 0 is a real HID event macOS 27 cannot attribute, not a device.
     let Some(sender) = event_sender_id(event).filter(|sender| *sender != 0) else {
-        return;
+        return false;
     };
     let unchanged =
         LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().is_some_and(|(id, _)| *id == sender));
-    if !unchanged && let Some(info) = sender_device_info(sender) {
-        remember_attribution(sender, &info.event_device);
+    if unchanged {
+        return true;
     }
+    let Some(info) = sender_device_info(sender) else {
+        return false;
+    };
+    remember_attribution(sender, &info.event_device);
+    true
+}
+
+/// `kCGEventUnacceleratedPointerMovementX` and `…Y`, which `EventField` does
+/// not name.
+const UNACCELERATED_DELTA_X: CGEventField = 170;
+const UNACCELERATED_DELTA_Y: CGEventField = 171;
+
+/// How far the mouse itself travelled, before pointer acceleration.
+///
+/// A swipe starts slowly, which is just when acceleration holds the pointer
+/// back, so the pointer's own travel commits it late. The HID++ gesture path
+/// measures raw travel against the same threshold. A posted event carries no
+/// raw travel and keeps its pointer delta.
+fn motion_delta(event: &CGEvent) -> (i32, i32) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "per-event pointer deltas are small numbers, far within i32"
+    )]
+    let raw = |field| event.get_double_value_field(field).round() as i32;
+    let travel = (raw(UNACCELERATED_DELTA_X), raw(UNACCELERATED_DELTA_Y));
+    if travel != (0, 0) {
+        return travel;
+    }
+    (
+        raw(EventField::MOUSE_EVENT_DELTA_X),
+        raw(EventField::MOUSE_EVENT_DELTA_Y),
+    )
+}
+
+/// The device a pointer move may be held against, given whether the move
+/// `named` one. A guessed press stays silent: the guess is the last mouse that
+/// moved, so the mouse really held would look like the stranger and lose its
+/// own swipe.
+fn motion_source(named: bool) -> Option<crate::EventDevice> {
+    let guessed = HELD_SOURCES.with_borrow(|held| held.iter().any(|source| source.guessed));
+    (named && !guessed).then(last_attribution).flatten()
 }
 
 /// Sender id 0 (macOS 27) is resolved by polling which mouse holds the button.
@@ -218,11 +271,16 @@ fn resolve_button_source(
     HELD_SOURCES.with_borrow_mut(|held| {
         let press = held
             .iter()
-            .position(|(held_id, _)| *held_id == id)
-            .map(|index| held.swap_remove(index).1);
+            .position(|source| source.button == id)
+            .map(|index| held.swap_remove(index).device);
         if pressed {
+            let guessed = attributed.is_none();
             let device = attributed.or_else(last_attribution);
-            held.push((id, device.clone()));
+            held.push(HeldSource {
+                button: id,
+                device: device.clone(),
+                guessed,
+            });
             device
         } else {
             attributed
@@ -373,16 +431,12 @@ pub(super) fn translate(
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
-            refresh_attribution(event);
-            let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X);
-            let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "per-event pointer deltas are small integers, far within i32"
-            )]
+            let named = refresh_attribution(event);
+            let (delta_x, delta_y) = motion_delta(event);
             Some(MouseEvent::Moved {
-                delta_x: dx as i32,
-                delta_y: dy as i32,
+                delta_x,
+                delta_y,
+                device: motion_source(named),
             })
         }
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
@@ -485,13 +539,56 @@ mod tests {
 
     use super::{
         LAST_ATTRIBUTION, LAST_WHEEL, SenderDeviceInfo, WheelEvidence, last_attribution,
-        remember_attribution, resolve_button_source, translate_key, wheel_source,
+        motion_source, remember_attribution, resolve_button_source, translate_key, wheel_source,
     };
     use crate::{ButtonId, EventDevice};
 
     fn key_down(vk: u16) -> CGEvent {
         let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
         CGEvent::new_keyboard_event(source, vk, true).expect("a keyboard event")
+    }
+
+    /// macOS counts buttons from 0, so HID button 6 arrives as 5.
+    #[test]
+    fn hid_button_six_is_g6() {
+        assert_eq!(super::button_number_to_id(5), Some(ButtonId::G6));
+        assert_eq!(super::button_number_to_id(6), None);
+    }
+
+    #[test]
+    fn a_move_reports_raw_travel_and_falls_back_to_the_pointers() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
+        let event = CGEvent::new(source).expect("an event");
+        event.set_type(CGEventType::OtherMouseDragged);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 3);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, -1);
+        assert_eq!(super::motion_delta(&event), (3, -1), "a posted move");
+
+        event.set_double_value_field(super::UNACCELERATED_DELTA_X, 9.0);
+        event.set_double_value_field(super::UNACCELERATED_DELTA_Y, -4.0);
+        assert_eq!(super::motion_delta(&event), (9, -4), "a hand's move");
+    }
+
+    #[test]
+    fn a_move_names_its_mouse_unless_the_held_press_is_a_guess() {
+        let mouse = |product_id| crate::EventDevice {
+            vendor_id: Some(0x046d),
+            product_id: Some(product_id),
+            product_name: None,
+        };
+        let (held, other) = (mouse(0xb03c), mouse(0xb042));
+        remember_attribution(7, &other);
+        assert_eq!(motion_source(true), Some(other.clone()));
+        assert_eq!(motion_source(false), None, "the move named nobody");
+
+        resolve_button_source(Some(held.clone()), ButtonId::Back, true);
+        assert_eq!(motion_source(true), Some(other.clone()));
+        resolve_button_source(Some(held), ButtonId::Back, false);
+
+        resolve_button_source(None, ButtonId::Back, true);
+        assert_eq!(motion_source(true), None, "a guess accuses no mouse");
+        resolve_button_source(None, ButtonId::Back, false);
+        assert_eq!(motion_source(true), Some(other));
     }
 
     #[test]

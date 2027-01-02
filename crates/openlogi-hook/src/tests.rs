@@ -33,6 +33,7 @@ fn mouse_event_clone_and_debug() {
         MouseEvent::Moved {
             delta_x: 3,
             delta_y: -2,
+            device: None,
         },
     ];
     for e in &events {
@@ -63,6 +64,7 @@ fn negate_scroll_y_flips_only_scroll_events() {
     let moved = MouseEvent::Moved {
         delta_x: 1,
         delta_y: 2,
+        device: None,
     };
     assert_eq!(negate_scroll_y(moved.clone()), moved);
 }
@@ -227,4 +229,21 @@ fn known_input_conflict_matches_curated_list() {
         tap(None, TapLocation::Hid, true, true).known_input_conflict(),
         None
     );
+}
+
+#[test]
+fn only_known_and_unequal_ids_make_two_devices_differ() {
+    let device = |product_id, name: &str| EventDevice {
+        vendor_id: Some(0x046d),
+        product_id,
+        product_name: Some(name.to_owned()),
+    };
+    let mouse = device(Some(0xb042), "MX Master 4");
+    assert!(mouse.differs_from(&device(Some(0xb03c), "G309")));
+    assert!(
+        !mouse.differs_from(&device(Some(0xb042), "Renamed")),
+        "a name is not an identity"
+    );
+    assert!(!mouse.differs_from(&device(None, "G309")));
+    assert!(!EventDevice::default().differs_from(&mouse));
 }

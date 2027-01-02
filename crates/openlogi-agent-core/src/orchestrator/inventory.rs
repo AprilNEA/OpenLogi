@@ -158,8 +158,10 @@ impl Orchestrator {
             // transition forever. The runtime views key on `online`, so
             // republish them even here or a woken device would get neither its
             // capture session nor its DPI-cycle slot. A rearm generation bump
-            // also lands through this republish.
+            // also lands through this republish. An event source can change
+            // here too, and the hook maps are keyed on it.
             self.devices = devices;
+            self.publish_hook_maps(self.hook_maps_for(self.current_device()));
             self.publish_device_runtime();
             return;
         }
