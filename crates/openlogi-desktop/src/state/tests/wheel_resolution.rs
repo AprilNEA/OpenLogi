@@ -37,11 +37,9 @@ fn gui_edits_replace_existing_connection_overrides() {
     use openlogi_core::config::{LinkConfig, LinkOverrides, SmartShift};
 
     let mut inventory = direct_inventory([1, 2, 3, 4].into());
-    inventory.paired[0]
-        .capabilities
-        .as_mut()
-        .unwrap()
-        .hires_wheel = true;
+    let capabilities = inventory.paired[0].capabilities.as_mut().unwrap();
+    capabilities.hires_wheel = true;
+    capabilities.scroll_inversion = true;
     let (mut state, _receiver) = state_with_inventory(Config::default(), &[inventory]);
     let record = state.current_record().unwrap();
     let key = record.config_key.clone();
