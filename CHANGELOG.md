@@ -7,6 +7,139 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2027-01-02
+
+### Added
+
+- *(gui)* edit workflow steps across binding surfaces
+- *(inject)* type Linux text through session transports
+- *(inject)* type Unicode text with Windows SendInput
+- *(inject)* serialize text actions off the input worker
+- *(inject)* accept TypeText in the inject_action example
+- *(gui)* recognize the openlogi@beta homebrew cask ([#3013](https://github.com/AprilNEA/OpenLogi/pull/3013))
+- *(proofs)* prove that Flow computers agree on who holds a device
+- *(proofs)* prove card spreading and clipboard sync
+- *(proofs)* prove reply matching, write order and the pairing code
+- *(gui)* choose a button's mode from one list
+- *(gui)* make hold and drag a button mode, like gestures
+- *(agent)* move the pointer during a drag hold, with an option to lock it
+- *(gui)* offer hold and drag on Back and Forward
+- *(agent)* hold Back/Forward and drag to play a trackpad swipe
+- *(overlay)* show the lock-key and backlight indicators at the bottom of the screen ([#3005](https://github.com/AprilNEA/OpenLogi/pull/3005))
+- *(core,inject)* emit mouse buttons 6-9 as pickable actions
+- *(proofs)* cover keyboard leaders that pass another row
+- *(proofs)* prove that keyboard leaders never cross
+- *(proofs)* prove lock order, label leaders, glide and flow entry
+- *(macos)* add microphone indicator appearance settings
+- *(macos)* add microphone mute indicator
+- *(inject)* add microphone mute action
+- *(flow)* take copied text along when the pointer crosses ([#2984](https://github.com/AprilNEA/OpenLogi/pull/2984))
+- *(tray)* open menu bar settings from the recovery alert
+- *(gui)* install a downloaded update when the app quits ([#2970](https://github.com/AprilNEA/OpenLogi/pull/2970))
+- *(gui)* lead the device page with the device itself
+- *(gui)* give card titles and setting captions their own type steps
+- *(gui)* lay the device page out in two columns
+- *(flow)* let devices that miss a crossing catch up ([#2969](https://github.com/AprilNEA/OpenLogi/pull/2969))
+
+### Fixed
+
+- *(inject)* check HIDEvent's methods before building a dock swipe
+- *(hook)* report the real error when the windows mouse hook fails
+- *(deps)* update openlogi-async-hid to 0.5.3-openlogi.3
+- *(config)* drop devices saved under a misread serial
+- *(agent)* maximize satisfied scroll inversion preferences
+- *(agent)* resolve adopted device keys before config reload
+- *(core)* preserve device settings across identity adoption
+- *(agent)* signal only the old IPC peer during takeover
+- *(agent)* retain DPI shift restores through precision and reconnect
+- *(core)* cancel sideways swipe corrections and saturate paused travel
+- *(hook)* classify Linux pointer motion by complete report
+- *(gui)* repaint image builds invalidated by downloads
+- *(gui)* keep device settings fresh across concurrent requests
+- *(agent)* publish settings changes after background writes
+- *(agent)* admit setting requests in arrival order
+- *(agent)* tie the DPI a drag starts by to the mouse's connection
+- *(agent)* scale the drag start by the DPI the mouse is at
+- *(flow)* ignore peer messages older than a device's last move
+- *(flow)* free a device whose holder let go before it said so
+- *(flow)* bring a keyboard back to its mouse after any crossing
+- *(agent)* give each captured control one owner until its write ends
+- *(agent)* drop a linked host switch that cannot start within 5 seconds
+- *(agent)* restore settings and key capture after a wake or a re-enable
+- *(agent)* release every key and button that an input hook pressed
+- *(agent)* keep a wheel alive after its full queue was cancelled
+- *(agent)* keep the accepted Disable Keys choice across a reconnect
+- *(light)* settle overlapping light writes on what the light accepted
+- *(agent)* retry an input hook that failed to install the first time
+- *(config)* read, apply and publish one config reload at a time
+- *(clipboard)* count only changes seen under the lock as our own write
+- *(gui)* point Bluetooth users to system settings in Add Device ([#2975](https://github.com/AprilNEA/OpenLogi/pull/2975))
+- *(i18n)* keep workflow delay units visible
+- *(device)* list two lights that report no serial number ([#3015](https://github.com/AprilNEA/OpenLogi/pull/3015))
+- *(camera)* normalize driver control bounds at construction
+- *(overlay)* read the raw window handle on windows
+- *(gui)* fence device write replies with shared identities
+- *(core)* gate file migration gesture re-export
+- *(core)* validate capability lists during deserialization
+- *(core)* preserve keypad pages when folding device settings
+- *(overlay)* apply shared popup policy to every indicator
+- *(core)* share battery presentation and retain charging zero readings
+- *(linux)* share absolute-only XDG data search paths
+- *(hook)* reject empty wlroots foreground app identifiers
+- *(gui)* require persistent identities for device settings
+- *(gui)* persist camera control batches as one transaction
+- *(gui)* defer sleeping device reads and retry failures on wake
+- *(assets)* resolve side renders through depot variant candidates
+- *(linux)* refresh uinput access in package lifecycle
+- *(gui)* validate ring inputs and hide unsupported scripts
+- *(gui)* use readable permission error text
+- *(gui)* render camera value dialog actions
+- *(cli)* restore diagnostic settings before checking readback
+- *(camera)* match USB location before seizing and reject truncated writes
+- *(agent)* preserve sparse gesture clicks and ignore unbound swipes
+- *(agent)* preserve physical light adjustments across camera changes
+- *(agent)* respect disabled devices and enriched identities
+- *(hid)* filter receiver nodes before opening channels
+- *(hid)* restart keyboard capture after failed wake diversion
+- *(hid)* recognize named easy-switch slots as paired
+- *(inject)* create the linux injector before reading its layout
+- *(inject)* keep the last known layout while a linux desktop stalls
+- *(linux)* let the flatpak ask kde for the active keyboard layout
+- *(inject)* resolve a linux chord once, into the keys it presses
+- *(inject)* press the keys that type a shortcut under the user's layout on linux
+- *(inject)* measure a three-finger drag's exit speed by time
+- *(ipc,core)* number drag holds after the tagged betas
+- *(inject)* post a drag frame whole or not at all
+- *(gui)* hide the swipe choice where the mouse cannot play it
+- *(inject)* end a caught glide before the new touch begins
+- *(agent)* start a drag hold after the same hand movement at every DPI
+- *(inject)* drain what each drag-hold event autoreleases
+- *(gui)* keep the swipe when the current mode is picked again
+- *(inject)* start a new touch when a two-finger drag turns back
+- *(gui)* leave an app-overridden button's swipe off its callout
+- *(inject)* keep the pointer still during drag holds
+- *(agent)* gate drag holds on raw XY and give their lifecycle one owner
+- *(agent)* keep drag holds click-only where no swipe can play
+- *(agent)* keep a drag hold through a Space switch
+- correct scrolling, pairing, and device setting bugs ([#3009](https://github.com/AprilNEA/OpenLogi/pull/3009))
+- *(gui)* route keyboard leaders between the media keys
+- *(gui)* keep keyboard cards on screen and their leaders uncrossed
+- *(gui)* uncross the leaders of crowded mouse labels
+- *(device)* read fn lock from the keyboard's current host slot ([#3008](https://github.com/AprilNEA/OpenLogi/pull/3008))
+- *(inject)* serialize microphone mute toggles
+- *(flow)* keep computers connected when a Flow setting changes ([#2983](https://github.com/AprilNEA/OpenLogi/pull/2983))
+- *(tray)* offer to restore a missing macos menu bar icon
+- *(assets)* keep key markers when an image canvas is fractional or missing ([#2993](https://github.com/AprilNEA/OpenLogi/pull/2993))
+- *(agent)* keep wheel inversion steady across reconnects ([#2330](https://github.com/AprilNEA/OpenLogi/pull/2330))
+- *(gui)* read Disable Keys over the keyboard's new connection ([#2992](https://github.com/AprilNEA/OpenLogi/pull/2992))
+- *(windows)* make restart to update work with trellix endpoint security ([#2990](https://github.com/AprilNEA/OpenLogi/pull/2990))
+- *(inject)* drain the autorelease pool after posting macos events ([#2925](https://github.com/AprilNEA/OpenLogi/pull/2925))
+- *(hid)* repeat a known device's feature-table walk hourly, not every other scan ([#2724](https://github.com/AprilNEA/OpenLogi/pull/2724))
+- *(nix)* defer to the programs.openlogi options nixpkgs now declares ([#2587](https://github.com/AprilNEA/OpenLogi/pull/2587))
+- *(deps)* update openlogi-async-hid to 0.5.3-openlogi.2 ([#2986](https://github.com/AprilNEA/OpenLogi/pull/2986))
+- *(assets)* match a keyboard whose ids several depots share by its name ([#2985](https://github.com/AprilNEA/OpenLogi/pull/2985))
+- *(gui)* make the selected tab visible on light panels
+
 ## [0.9.1] - 2026-12-30
 
 ### Added
