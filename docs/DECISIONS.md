@@ -4,6 +4,36 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2027-01: An update does not wait for a sleeping device
+
+An agent whose binary was replaced stops its watchers before it starts the new
+one. They waited without a limit until every diverted device had taken its
+restore. A device asleep on a Bolt receiver takes it only once someone uses it,
+and until then the old agent served no device at all.
+
+- **The watchers give up after 5 s in which the host allows device I/O.** A
+  restore that is being written is still waited for.
+- **Nothing is recorded for the next agent; arming releases what it finds.**
+  That held only for `0x1b04` (2026-11), and not for a keyboard that binds keys.
+  It now also covers the thumb wheel, and a key bound only for an app that is no
+  longer in front. Such a release waits for its native write to finish, even
+  past the reply deadline: a late one would undo the next session's divert.
+- **The thumb wheel is handed back native, never as found.** It was the one
+  control restored to the mode found at arm, so a leftover diversion outlived
+  every later session. As for `0x1b04`, another client's diversion is not kept.
+- **The main wheel is not released at arm.** Its diversion is a device setting,
+  not one per app, so the next session takes a leftover over. Its mode also has
+  a second writer, the agent's ordered resolution and inversion write, which a
+  release could overwrite.
+- **Not recovered**, as after a crash: the `0x8110` button mapping of a mouse in
+  host mode stays as OpenLogi wrote it until the mouse power-cycles. A key or
+  G-key row that was unbound in every profile meanwhile stays taken, and a main
+  wheel whose smooth scrolling was switched off meanwhile stays diverted unless
+  a scroll resolution or native inversion is configured.
+- **The limit is in the watchers, not around them.** Their threads have ended
+  when the replacement starts, so a failed replacement cannot leave two owners
+  writing one device.
+
 ## 2026-12: The macOS injector posts its own events through one type
 
 Each helper that posted a key, click, or scroll used to create, tag, and post

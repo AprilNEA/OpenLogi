@@ -6,7 +6,7 @@ use openlogi_hidpp_derive::Feature;
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
     protocol::{
-        DeviceIndex,
+        DeviceIndex, WriteCompletion,
         v20::{self, FeatureIndex, Hidpp20Error},
     },
 };
@@ -92,8 +92,34 @@ impl ThumbwheelFeature {
         mode: ThumbwheelReportingMode,
         invert_direction: bool,
     ) -> Result<(), Hidpp20Error> {
+        self.set_reporting(mode, invert_direction, WriteCompletion::Bounded)
+            .await
+    }
+
+    /// Reporting write for an owner that must drain every accepted native write
+    /// before it releases the wheel. The caller must drive this future to
+    /// completion.
+    pub async fn set_thumbwheel_reporting_write_through(
+        &self,
+        mode: ThumbwheelReportingMode,
+        invert_direction: bool,
+    ) -> Result<(), Hidpp20Error> {
+        self.set_reporting(mode, invert_direction, WriteCompletion::Drain)
+            .await
+    }
+
+    async fn set_reporting(
+        &self,
+        mode: ThumbwheelReportingMode,
+        invert_direction: bool,
+        completion: WriteCompletion,
+    ) -> Result<(), Hidpp20Error> {
         self.endpoint
-            .call(2, [mode.into(), u8::from(invert_direction), 0x00])
+            .call_with_completion(
+                2,
+                [mode.into(), u8::from(invert_direction), 0x00],
+                completion,
+            )
             .await?;
 
         Ok(())

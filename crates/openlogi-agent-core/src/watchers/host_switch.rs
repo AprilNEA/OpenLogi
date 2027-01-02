@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use super::capture_manager::{RestoreGrace, warn_unrestored};
 use super::retry::{RETRY_DELAY, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::receiver_access::{ExclusiveAccessReason, ReceiverAccess, ReceiverRequestState};
@@ -294,6 +295,29 @@ struct HostSwitchManagerState {
     last_epoch: SessionEpoch,
     transition: Option<TransitionPhase>,
     task_failed: bool,
+    phase: ManagerPhase,
+}
+
+/// Moves forward only, and only in [`HostSwitchManagerState::advance_phase`].
+enum ManagerPhase {
+    Running,
+    /// A terminal stop was requested, and a session has yet to end.
+    StoppingSessions,
+    /// Every session has ended; only the restores they left are owed.
+    Restoring(RestoreGrace),
+}
+
+#[derive(Clone, Copy)]
+enum PhaseEvent {
+    StopRequested,
+    /// A session or restore may have ended.
+    SlotsChanged,
+}
+
+impl ManagerPhase {
+    fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Running)
+    }
 }
 
 /// Only a queued linked switch waits for a held host key before the keys are
@@ -318,6 +342,7 @@ impl HostSwitchManagerState {
             last_epoch: SessionEpoch(0),
             transition: None,
             task_failed: false,
+            phase: ManagerPhase::Running,
         }
     }
 
@@ -325,6 +350,60 @@ impl HostSwitchManagerState {
         self.slots
             .iter()
             .any(|slot| matches!(slot, HostSwitchSlot::Recovering(_)))
+    }
+
+    fn advance_phase(&mut self, event: PhaseEvent) {
+        match event {
+            PhaseEvent::StopRequested if !self.phase.is_terminal() => {
+                self.phase = ManagerPhase::StoppingSessions;
+            }
+            PhaseEvent::StopRequested | PhaseEvent::SlotsChanged => {}
+        }
+        if matches!(self.phase, ManagerPhase::StoppingSessions) && !self.has_running_sessions() {
+            self.phase = ManagerPhase::Restoring(RestoreGrace::default());
+        }
+    }
+
+    /// Once the grace is over, give up the restores still owed. One that a task
+    /// is running may have a write the host accepted, so it stays.
+    fn limit_owed_restores(&mut self, device_io: &DeviceIoGate) {
+        let ManagerPhase::Restoring(grace) = &mut self.phase else {
+            return;
+        };
+        let now = Instant::now();
+        grace.track(device_io, now);
+        if !grace.is_over(now) {
+            return;
+        }
+        self.slots.retain(|slot| {
+            let HostSwitchSlot::Recovering(Recovery {
+                restore: RestorePhase::Ready { token, .. },
+                ..
+            }) = slot
+            else {
+                return true;
+            };
+            warn_unrestored(token.route());
+            false
+        });
+    }
+
+    fn wanted_links(
+        &self,
+        published: &[HostSwitchLink],
+        requests: &ReceiverRequestState,
+    ) -> Vec<HostSwitchLink> {
+        published
+            .iter()
+            .filter(|link| {
+                !link.routes().iter().any(|route| requests.covers(route))
+                    && !self
+                        .transition
+                        .as_ref()
+                        .is_some_and(|phase| phase.link().overlaps(link))
+            })
+            .cloned()
+            .collect()
     }
 
     fn has_running_sessions(&self) -> bool {
@@ -410,6 +489,10 @@ impl HostSwitchManagerState {
             Some(TransitionPhase::Waiting(intent)) => Some(intent.expires_at),
             _ => None,
         };
+        let grace = match &self.phase {
+            ManagerPhase::Restoring(grace) => grace.deadline(Instant::now()),
+            ManagerPhase::Running | ManagerPhase::StoppingSessions => None,
+        };
         self.slots
             .iter()
             .filter_map(|slot| match slot {
@@ -434,6 +517,7 @@ impl HostSwitchManagerState {
                 | HostSwitchSlot::Recovering(_) => None,
             })
             .chain(expiry)
+            .chain(grace)
             .min()
     }
 
@@ -530,6 +614,9 @@ impl HostSwitchManagerState {
     }
 
     fn spawn_successors(&mut self, wanted: &[HostSwitchLink], services: &SessionServices) {
+        if self.phase.is_terminal() {
+            return;
+        }
         for link in wanted {
             if self.owns_keyboard(&link.keyboard) {
                 continue;
@@ -667,37 +754,27 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         events,
     };
     let mut state = HostSwitchManagerState::new();
-    let mut terminal = false;
     let mut switch_requests_open = true;
 
     loop {
+        state.advance_phase(PhaseEvent::SlotsChanged);
+        let terminal = state.phase.is_terminal();
         let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
         let io_allowed = device_io.allows_io();
         state.reconcile_transition(&published, terminal);
-        let wanted: Vec<_> = if terminal {
+        let wanted = if terminal {
             Vec::new()
         } else {
-            published
-                .iter()
-                .filter(|link| {
-                    !link.routes().iter().any(|route| requests.covers(route))
-                        && !state
-                            .transition
-                            .as_ref()
-                            .is_some_and(|phase| phase.link().overlaps(link))
-                })
-                .cloned()
-                .collect()
+            state.wanted_links(&published, &requests)
         };
         if io_allowed || terminal {
             state.stop_sessions(&wanted, &requests, terminal, state.transition.is_some());
         }
+        state.limit_owed_restores(&device_io);
         if io_allowed {
             state.reconcile_recoveries(&published, &requests, &services, terminal);
-            if !terminal {
-                state.spawn_successors(&wanted, &services);
-            }
+            state.spawn_successors(&wanted, &services);
         }
         if let Some(completion) = state.terminal_completion(terminal) {
             return completion;
@@ -713,7 +790,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
             biased;
 
             _ = &mut shutdown, if !terminal => {
-                terminal = true;
+                state.advance_phase(PhaseEvent::StopRequested);
             }
             Some(event) = event_rx.recv() => {
                 let published = links.borrow().clone();
@@ -1020,6 +1097,66 @@ mod tests {
             .filter(|report| report[2] == 0x22 && report[3] >> 4 == 3)
             .map(|report| report[6] & 1 != 0)
             .collect()
+    }
+
+    /// The replacement waits for this watcher, so a keyboard that sleeps
+    /// through an update must not keep it from stopping.
+    #[tokio::test]
+    async fn a_sleeping_keyboard_does_not_hold_up_the_replacement() {
+        use crate::watchers::capture_manager::OWED_RESTORE_GRACE;
+
+        let registry = ChannelRegistry::default();
+        let (reporting, mut writes) = mpsc::unbounded_channel();
+        let _keyboard = publish_scripted_channel(&registry, "1", route(1), move |request| {
+            if request[2] == 0x22 && request[3] >> 4 == 3 {
+                reporting.send(request[6] & 1 != 0).unwrap();
+            }
+            host_keyboard(request)
+        })
+        .await;
+        let (_published, links) = watch::channel(std::sync::Arc::new(vec![link(2)]));
+        let linked = LinkedHostSwitch::new(&links);
+        let access = ReceiverAccess::default();
+        let (_signal, gate) = openlogi_hid::device_io_channel();
+        let (stop, shutdown) = oneshot::channel();
+        let mut manager = tokio::spawn(manage(HostSwitchManagerContext {
+            links,
+            switch_requests: linked.subscribe(),
+            channel_pool: openlogi_hid::channel_pool(),
+            registry: registry.clone(),
+            receiver_access: access.clone(),
+            receiver_requests: access.subscribe_requests(),
+            device_io: gate,
+            shutdown,
+        }));
+        let armed = tokio::time::timeout(Duration::from_secs(5), writes.recv())
+            .await
+            .expect("the session arms the host keys");
+        assert_eq!(armed, Some(true));
+        withdraw_scripted_channel(&registry, "1");
+        // Releasing the session's lease precedes its completion.
+        drop(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                access.acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route(1)])),
+            )
+            .await
+            .expect("the withdrawal ends the session"),
+        );
+
+        // No I/O is left, only the wait for the keyboard.
+        tokio::time::pause();
+        let started = Instant::now();
+        stop.send(()).unwrap();
+        let completion = tokio::time::timeout(3 * OWED_RESTORE_GRACE, &mut manager)
+            .await
+            .expect("the watcher stops although the keyboard never answers")
+            .unwrap();
+        assert!(matches!(completion, ManagerCompletion::Graceful));
+        assert!(
+            started.elapsed() >= OWED_RESTORE_GRACE,
+            "an awake keyboard has its chance first"
+        );
     }
 
     #[tokio::test]
@@ -1698,6 +1835,57 @@ mod tests {
             state.terminal_completion(true),
             Some(ManagerCompletion::Graceful)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_manager_phase_only_moves_forward() {
+        let (_signal, device_io) = openlogi_hid::device_io_channel();
+        let (events, _events) = mpsc::unbounded_channel();
+        let services = SessionServices {
+            channel_pool: openlogi_hid::channel_pool(),
+            registry: ChannelRegistry::default(),
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            events,
+        };
+        let mut state = HostSwitchManagerState::new();
+        state.advance_phase(PhaseEvent::SlotsChanged);
+        assert!(matches!(state.phase, ManagerPhase::Running));
+        state.spawn_successors(&[link(2)], &services);
+        assert!(state.has_running_sessions());
+
+        state.advance_phase(PhaseEvent::StopRequested);
+        state.limit_owed_restores(&services.device_io);
+        assert!(
+            matches!(state.phase, ManagerPhase::StoppingSessions),
+            "the grace starts only once the last session has ended"
+        );
+
+        state.slots.clear();
+        state.advance_phase(PhaseEvent::SlotsChanged);
+        state.limit_owed_restores(&services.device_io);
+        let ManagerPhase::Restoring(grace) = &state.phase else {
+            panic!("no session is left to stop");
+        };
+        let deadline = grace.deadline(Instant::now());
+        assert!(deadline.is_some());
+
+        state.spawn_successors(&[link(2)], &services);
+        assert!(
+            !state.has_running_sessions(),
+            "a stopping manager arms nothing"
+        );
+        for event in [PhaseEvent::SlotsChanged, PhaseEvent::StopRequested] {
+            state.advance_phase(event);
+            let ManagerPhase::Restoring(grace) = &state.phase else {
+                panic!("the phase went back");
+            };
+            assert_eq!(
+                grace.deadline(Instant::now()),
+                deadline,
+                "the grace restarted"
+            );
+        }
     }
 
     #[test]

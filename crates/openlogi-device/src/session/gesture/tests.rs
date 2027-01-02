@@ -25,6 +25,7 @@ mod session;
 mod stop;
 mod thumb_wheel;
 mod wheel_hold;
+mod wheel_release;
 
 /// The host kernel diverts nothing on this route.
 const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {

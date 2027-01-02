@@ -38,7 +38,9 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use self::dispatch::{InputDispatcher, LiveDrags, SharedDragOutput};
-use super::capture_manager::{self, CaptureManager, ManagerInputs, OwedRestore, PendingRestore};
+use super::capture_manager::{
+    self, CaptureManager, ManagerInputs, OwedRestore, PendingRestore, RestoreGrace,
+};
 use super::capture_session::{
     CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
 };
@@ -787,11 +789,22 @@ impl CaptureManager for GestureManagerState {
         let mut registry_changes = channels.access.registry.subscribe();
         let mut plans = capture_plans.clone();
         let mut requests = receiver_requests.clone();
-        // A closed suspended gate cannot prove firmware is native. The process
-        // lifecycle bounds terminal exits; confirmed replacement deliberately
-        // remains here rather than losing these tokens.
+        let mut grace = RestoreGrace::default();
+        // A closed suspended gate cannot prove firmware is native, and only the
+        // process lifecycle bounds a terminal exit.
         while self.has_pending_restores() {
-            if device_io.allows_io() {
+            let now = Instant::now();
+            grace.track(&device_io, now);
+            if grace.is_over(now) {
+                capture_manager::abandon_waiting_restores(
+                    self.slots
+                        .values_mut()
+                        .filter_map(GestureSlot::recovery_mut),
+                );
+                if !self.has_pending_restores() {
+                    break;
+                }
+            } else if device_io.allows_io() {
                 // Only this publication can move a stale handoff onto the
                 // route inventory still names, including a device whose
                 // capture plan was withdrawn.
@@ -812,6 +825,7 @@ impl CaptureManager for GestureManagerState {
                 Ok(()) = requests.changed() => {},
                 Some(_) = device_io.changed() => {},
                 () = wait_for_deadline(deadline) => {},
+                () = wait_for_deadline(grace.deadline(now)) => {},
             }
         }
     }

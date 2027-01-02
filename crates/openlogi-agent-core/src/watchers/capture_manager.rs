@@ -2,9 +2,12 @@
 //! what keys a slot, what a session targets, and what retiring a session cancels
 //! all differ. What they wait on, and in which order, does not.
 
-use openlogi_hid::{DeviceIoGate, PendingCaptureRestore};
+use std::time::Duration;
+
+use openlogi_hid::{DeviceIoGate, DeviceRoute, PendingCaptureRestore};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
+use tracing::warn;
 
 use super::capture_session::CaptureRecovery;
 use super::retry::wait_for_deadline;
@@ -40,6 +43,67 @@ pub(super) fn expedite_pending_restores<'a, Restore: OwedRestore + 'a>(
             pending.retry_at = now;
         }
     }
+}
+
+/// How long a stopping watcher retries the restores it owes.
+pub(super) const OWED_RESTORE_GRACE: Duration = Duration::from_secs(5);
+
+/// Bounds how long a stopping watcher waits for devices that do not answer.
+///
+/// An agent that is being replaced serves no device until its watchers have
+/// stopped, and a sleeping device answers only once someone uses it. Owing it
+/// the restore any longer would keep every other device dead too. Giving up
+/// costs little: a session that finds a control diverted when it arms still
+/// hands it back natively, so the next agent takes over what is left.
+///
+/// Only time in which the host allows device I/O counts.
+#[derive(Default)]
+pub(super) struct RestoreGrace {
+    ends_at: Option<Instant>,
+}
+
+impl RestoreGrace {
+    pub(super) fn track(&mut self, device_io: &DeviceIoGate, now: Instant) {
+        if device_io.allows_io() {
+            self.ends_at.get_or_insert(now + OWED_RESTORE_GRACE);
+        } else {
+            self.ends_at = None;
+        }
+    }
+
+    pub(super) fn is_over(&self, now: Instant) -> bool {
+        self.ends_at.is_some_and(|at| at <= now)
+    }
+
+    /// When to look again; `None` once over, when only the end of a running
+    /// restore still matters.
+    pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+        self.ends_at.filter(|at| *at > now)
+    }
+}
+
+/// Give up every owed restore that no task is running. A running one may have a
+/// write the host accepted, so its owner still waits for it.
+pub(super) fn abandon_waiting_restores<'a, Restore: OwedRestore + 'a>(
+    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<Restore>>,
+) {
+    for recovery in recoveries {
+        let Some(pending) = recovery
+            .pending_restore
+            .as_mut()
+            .and_then(OwedRestore::waiting_mut)
+        else {
+            continue;
+        };
+        warn_unrestored(pending.token.route());
+        recovery.pending_restore = None;
+    }
+}
+
+/// The device may be asleep, or may never have been asked because something else
+/// held its receiver.
+pub(super) fn warn_unrestored(route: &DeviceRoute) {
+    warn!(%route, "restore not confirmed before stopping — the device's controls may still be diverted");
 }
 
 pub(super) fn has_pending_restores<'a, Restore: 'a>(
@@ -82,7 +146,8 @@ pub(super) trait CaptureManager {
     fn expedite_pending_restores(&mut self);
 
     /// Must wait for each session's ordered completion, then retain and retry
-    /// owed restores until firmware ownership is released.
+    /// owed restores until firmware ownership is released or [`RestoreGrace`]
+    /// ends.
     async fn drain_for_shutdown(
         &mut self,
         events: &mut mpsc::UnboundedReceiver<Self::Event>,

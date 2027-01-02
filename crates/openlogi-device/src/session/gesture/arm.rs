@@ -27,6 +27,7 @@ use tracing::{debug, info, warn};
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use super::{CaptureRole, CaptureSpec, CapturedControl};
+use crate::inventory::went_unanswered;
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
@@ -36,7 +37,7 @@ use crate::session::capture_restore::{
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
-use crate::thumbwheel::WheelResolution;
+use crate::thumbwheel::{WheelResolution, status_to_restore};
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
@@ -219,10 +220,16 @@ pub(super) async fn arm_controls(
         Ok((device, plan))
     })
     .await?;
-    if spec.release_leaks
-        && let Some(rc) = &armed.reprog
-    {
-        release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?;
+    if spec.release_leaks {
+        let pass = match &armed.reprog {
+            Some(rc) => {
+                release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?
+            }
+            None => ReleasePass::Complete,
+        };
+        if pass == ReleasePass::Complete && !spec.capture_thumbwheel {
+            release_unarmed_thumbwheel(&device, chan, slot, shutdown).await?;
+        }
         // A stop that came during the last release has no later read to end.
         read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
@@ -466,8 +473,7 @@ async fn arm_thumbwheel(
     {
         debug!("thumb wheel reports no single tap — click not capturable");
     }
-    // Read before the first divert: teardown hands back the reporting state
-    // found here.
+    // Read before the first divert: teardown hands back the sign found here.
     let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
@@ -476,7 +482,7 @@ async fn arm_thumbwheel(
         }
     };
     if original.is_some_and(|status| status.reporting_mode == ThumbwheelReportingMode::Diverted) {
-        debug!("thumb wheel was already diverted before arming; restore will keep it diverted");
+        debug!("thumb wheel was already diverted before arming; restore will select native");
     }
     // Store ownership before the write: a transport error cannot prove
     // whether firmware applied diversion, so rollback must cover it too.
@@ -580,15 +586,40 @@ async fn release_unarmed_controls(
     rc: &ReprogControlsV4,
     plan: &DivertPlan,
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
-) -> Result<(), CaptureError> {
-    for &control in &plan.controls {
-        let cid = control.cid;
-        let owned = plan
+) -> Result<ReleasePass, CaptureError> {
+    let unarmed = plan.controls.iter().filter(|control| {
+        !plan
             .diverts
             .iter()
-            .any(|divert| divert.reporting.cid == cid)
-            || host_channel(control).is_some();
-        if !control.flags.is_divertable() || owned {
+            .any(|divert| divert.reporting.cid == control.cid)
+    });
+    release_controls(route, rc, unarmed, shutdown).await
+}
+
+/// How far a pass over leftover diversions got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReleasePass {
+    Complete,
+    /// The device left a request unanswered, so asking it for more would only
+    /// add timeouts.
+    Unanswered,
+}
+
+/// See [`release_unarmed_controls`] for what ends the pass.
+///
+/// The caller holds the controls until this returns, so each write is drained:
+/// one that outlived its reply deadline could land after the next owner's
+/// divert and silently undo it.
+pub(crate) async fn release_controls(
+    route: &DeviceRoute,
+    rc: &ReprogControlsV4,
+    controls: impl Iterator<Item = &CidInfo>,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+) -> Result<ReleasePass, CaptureError> {
+    let rc = rc.clone().drain_writes();
+    for &control in controls {
+        let cid = control.cid;
+        if !control.flags.is_divertable() || host_channel(control).is_some() {
             continue;
         }
         let found = read_until_stopped(shutdown, async { Ok(rc.get_cid_reporting(cid).await) });
@@ -617,11 +648,91 @@ async fn release_unarmed_controls(
                 "release not confirmed — the control may still be diverted"
             );
             if matches!(error, Hidpp20Error::Channel(_)) {
-                break;
+                return Ok(ReleasePass::Unanswered);
             }
         }
     }
+    Ok(ReleasePass::Complete)
+}
+
+/// The thumb wheel's counterpart of [`release_unarmed_controls`], for a session
+/// that does not divert it: left diverted, it would not scroll. As there, a
+/// failure costs the session nothing, and a stop ends the pass at the read,
+/// never during the write.
+///
+/// The main wheel needs none. Whether a session diverts it does not depend on
+/// the app in front, so the next session takes a leftover over.
+async fn release_unarmed_thumbwheel(
+    device: &Device,
+    chan: &Arc<HidppChannel>,
+    slot: DeviceIndex,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+) -> Result<(), CaptureError> {
+    let found = read_until_stopped(shutdown, async {
+        Ok(LeakedThumbwheel::find(device, chan, slot).await)
+    });
+    let released = match found.await? {
+        Ok(None) => return Ok(()),
+        Ok(Some(wheel)) => {
+            info!("releasing a thumb wheel diversion no session owns");
+            wheel.release().await
+        }
+        Err(error) if !went_unanswered(&error) => {
+            debug!(
+                ?error,
+                "thumb wheel does not tell its reporting — left alone"
+            );
+            return Ok(());
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = released {
+        warn!(
+            ?error,
+            "release not confirmed — the thumb wheel may still be diverted"
+        );
+    }
     Ok(())
+}
+
+/// A thumb wheel found diverted that the arming session does not divert.
+enum LeakedThumbwheel {
+    Thumbwheel(ThumbwheelFeature),
+    Gesture46(Gestures2Feature),
+}
+
+impl LeakedThumbwheel {
+    async fn find(
+        device: &Device,
+        chan: &Arc<HidppChannel>,
+        slot: DeviceIndex,
+    ) -> Result<Option<Self>, Hidpp20Error> {
+        if let Some(info) = device.root().get_feature(ThumbwheelFeature::ID).await? {
+            let feature = ThumbwheelFeature::new(Arc::clone(chan), slot, info.index);
+            let status = feature.get_thumbwheel_status().await?;
+            return Ok((status.reporting_mode == ThumbwheelReportingMode::Diverted)
+                .then_some(Self::Thumbwheel(feature)));
+        }
+        let Some(info) = device.root().get_feature(Gestures2Feature::ID).await? else {
+            return Ok(None);
+        };
+        let feature = Gestures2Feature::new(Arc::clone(chan), slot, info.index);
+        let diverted = feature.thumbwheel_diverted().await?;
+        Ok((diverted == Some(true)).then_some(Self::Gesture46(feature)))
+    }
+
+    /// Drained for the same reason as in [`release_controls`].
+    async fn release(&self) -> Result<(), Hidpp20Error> {
+        match self {
+            Self::Thumbwheel(feature) => {
+                let native = status_to_restore(None);
+                feature
+                    .set_thumbwheel_reporting_write_through(native.mode, native.invert_direction)
+                    .await
+            }
+            Self::Gesture46(feature) => feature.undivert_thumbwheel_write_through().await,
+        }
+    }
 }
 
 /// Units a high-resolution report carries per notch. `None` when the device has

@@ -22,6 +22,7 @@ fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
         resumes: 0,
         online: true,
         wanted: dispatch(Action::MissionControl).keys.controls,
+        bound: dispatch(Action::MissionControl).keys.bound,
         grid: dispatch(Action::MissionControl).keys.grid,
         gaming: GamingWanted::default(),
         gaming_mode: GamingKeyMode::default(),
@@ -47,6 +48,7 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
             controls: BTreeSet::from([ControlId(0x00d4)]),
+            bound: BTreeSet::from([ControlId(0x00d4)]),
             grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
         },
@@ -890,4 +892,178 @@ async fn an_offline_keyboard_backs_off_until_it_comes_online() {
         "going offline again starts a new backoff"
     );
     keyboard.actions.shutdown();
+}
+
+/// A keyboard that sleeps through an update answers only once it is used. The
+/// replacement serves no device until this watcher stops, so the watcher gives
+/// the restore up. Time in which the host is suspended does not count.
+#[tokio::test(start_paused = true)]
+async fn a_sleeping_keyboard_does_not_hold_up_the_replacement() {
+    use std::time::Duration;
+
+    use crate::watchers::capture_manager::OWED_RESTORE_GRACE;
+
+    const SUSPENDED: Duration = Duration::from_secs(60);
+    for suspended in [false, true] {
+        let access = ReceiverAccess::default();
+        let (signal, device_io) = openlogi_hid::device_io_channel();
+        let device_access = DeviceAccess {
+            receiver_access: access.clone(),
+            device_io,
+            ..crate::test_support::device_access()
+        };
+        let (ring, _ring_rx) = mpsc::unbounded_channel();
+        let mut actions = crate::runtime::ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            device_access.clone(),
+            ring,
+        )
+        .unwrap();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let channels = KeyboardSessionChannels {
+            access: device_access,
+            events,
+        };
+        let route = target().route;
+        let mut state = KeyboardManagerState::new(actions.dispatcher());
+        state.slots.insert(
+            route.clone(),
+            KeyboardSlot::recovering(
+                Some(PendingRestore {
+                    token: PendingCaptureRestore::detached(route),
+                    retry_at: tokio::time::Instant::now(),
+                }),
+                None,
+            ),
+        );
+        let (_spec_tx, specs) = watch::channel(Arc::default());
+        let requests = access.subscribe_requests();
+        if suspended {
+            assert!(signal.suspend());
+        }
+
+        let started = tokio::time::Instant::now();
+        let drain = state.drain_for_shutdown(&mut event_rx, &requests, &specs, &channels);
+        let resume = async {
+            if suspended {
+                tokio::time::sleep(SUSPENDED).await;
+                assert!(signal.resume());
+            }
+        };
+        tokio::time::timeout(SUSPENDED + 3 * OWED_RESTORE_GRACE, async {
+            tokio::join!(drain, resume)
+        })
+        .await
+        .expect("the watcher stops although the keyboard never answers");
+
+        let allowed_from = started + if suspended { SUSPENDED } else { Duration::ZERO };
+        let waited = allowed_from.elapsed();
+        assert!(
+            (OWED_RESTORE_GRACE..OWED_RESTORE_GRACE + 2 * RETRY_DELAY).contains(&waited),
+            "an awake keyboard has its chance first: {waited:?}"
+        );
+        assert!(!state.has_pending_restores());
+        actions.shutdown();
+    }
+}
+
+struct Warnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message<'a>(&'a mut Vec<String>);
+        impl tracing::field::Visit for Message<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0.push(format!("{value:?}"));
+                }
+            }
+        }
+        event.record(&mut Message(&mut self.0.lock().unwrap()));
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The receiver is held elsewhere for the whole grace, so the device is never
+/// asked.
+#[tokio::test(start_paused = true)]
+async fn blocked_restore_does_not_claim_device_timeout() {
+    use crate::watchers::capture_manager::OWED_RESTORE_GRACE;
+
+    let access = ReceiverAccess::default();
+    let device_access = DeviceAccess {
+        receiver_access: access.clone(),
+        ..crate::test_support::device_access()
+    };
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+    )
+    .unwrap();
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let channels = KeyboardSessionChannels {
+        access: device_access,
+        events,
+    };
+    let route = target().route;
+    let mut state = KeyboardManagerState::new(actions.dispatcher());
+    state.slots.insert(
+        route.clone(),
+        KeyboardSlot::recovering(
+            Some(PendingRestore {
+                token: PendingCaptureRestore::detached(route),
+                retry_at: tokio::time::Instant::now(),
+            }),
+            None,
+        ),
+    );
+    let (_spec_tx, specs) = watch::channel(Arc::default());
+    let requests = access.subscribe_requests();
+    let _held = tokio::time::timeout(
+        OWED_RESTORE_GRACE,
+        access.acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+    )
+    .await
+    .expect("nothing else holds the receiver yet");
+
+    let warnings = Arc::default();
+    let _logs = tracing::subscriber::set_default(Warnings(Arc::clone(&warnings)));
+    tokio::time::timeout(
+        3 * OWED_RESTORE_GRACE,
+        state.drain_for_shutdown(&mut event_rx, &requests, &specs, &channels),
+    )
+    .await
+    .expect("the watcher stops although the receiver is never free");
+
+    let warnings = warnings.lock().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("not confirmed")),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("answer")),
+        "{warnings:?}"
+    );
+    actions.shutdown();
 }

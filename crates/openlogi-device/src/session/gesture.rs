@@ -47,8 +47,8 @@ use crate::channel::route::DeviceRoute;
 pub use super::capture::CaptureHost;
 use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
-pub(crate) use arm::enumerate_controls;
 use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
+pub(crate) use arm::{enumerate_controls, release_controls};
 pub use main_wheel::MainWheelDivert;
 pub(crate) use spy::HostRestore;
 use spy::{ArmedOnboard, SpyEdges};
@@ -222,11 +222,11 @@ pub struct CaptureSpec {
     pub divert_main_wheel: Option<MainWheelDivert>,
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
-    /// Hand every other divertable `0x1b04` control back to the firmware while
-    /// arming, to clear what a process that never tore down left diverted. Only
-    /// for a device without a keyboard session, whose diversions this one
-    /// cannot tell from a leak: arming skips the release while such a session
-    /// runs on the route.
+    /// Hand every other divertable `0x1b04` control, and a thumb wheel the
+    /// session does not divert, back to the firmware while arming, to clear what
+    /// a process that never tore down left diverted. Only for a device without a
+    /// keyboard session, whose diversions this one cannot tell from a leak:
+    /// arming skips the release while such a session runs on the route.
     pub release_leaks: bool,
 }
 

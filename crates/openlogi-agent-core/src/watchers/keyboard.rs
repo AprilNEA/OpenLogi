@@ -27,7 +27,7 @@ use openlogi_hid::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
-use super::capture_manager::{self, CaptureManager, ManagerInputs, PendingRestore};
+use super::capture_manager::{self, CaptureManager, ManagerInputs, PendingRestore, RestoreGrace};
 use super::capture_session::{
     CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
 };
@@ -65,6 +65,8 @@ pub struct KeyboardSpec {
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
     pub wanted: BTreeSet<ControlId>,
+    /// `0x1b04` controls bound in any profile, whatever app is in front.
+    pub bound: BTreeSet<ControlId>,
     /// Keypad grid keys for exactly the
     /// bound keys. These change no firmware state.
     pub grid: BTreeSet<GridKey>,
@@ -295,6 +297,7 @@ fn wanted_sessions(
                     gaming_mode: spec.gaming_mode,
                     keys: KeyboardWanted {
                         controls: spec.wanted.clone(),
+                        bound: spec.bound.clone(),
                         grid: spec.grid.clone(),
                         gaming: spec.gaming.clone(),
                     },
@@ -685,17 +688,27 @@ impl CaptureManager for KeyboardManagerState {
         }
         let mut device_io = channels.access.device_io.clone();
         let unpublished = Arc::new(Vec::new());
+        let mut grace = RestoreGrace::default();
         while self.has_pending_restores() {
-            if !device_io.allows_io() && !device_io.wait_until_allowed().await {
-                // A closed suspended gate cannot prove firmware is native. The
-                // process lifecycle bounds terminal exits; confirmed replacement
-                // deliberately remains here rather than losing these tokens.
-                std::future::pending::<()>().await;
+            if !device_io.allows_io() {
+                grace.track(&device_io, tokio::time::Instant::now());
+                if !device_io.wait_until_allowed().await {
+                    // A closed suspended gate cannot prove firmware is native,
+                    // and only the process lifecycle bounds a terminal exit.
+                    std::future::pending::<()>().await;
+                }
             }
+            grace.track(&device_io, tokio::time::Instant::now());
             self.expedite_pending_restores();
             let requests = receiver_requests.borrow().clone();
             self.reconcile(&requests, &unpublished, channels).await;
-            if self.has_pending_restores() {
+            if grace.is_over(tokio::time::Instant::now()) {
+                capture_manager::abandon_waiting_restores(
+                    self.slots
+                        .values_mut()
+                        .filter_map(CaptureSlot::recovery_mut),
+                );
+            } else if self.has_pending_restores() {
                 tokio::time::sleep(RETRY_DELAY).await;
             }
         }

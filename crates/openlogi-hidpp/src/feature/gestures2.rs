@@ -128,6 +128,20 @@ impl Gestures2Feature {
             .await?;
         Ok(true)
     }
+
+    /// Hands the thumb wheel back to native reporting for an owner that must
+    /// drain every accepted native write before it releases the wheel. The
+    /// caller must drive this future to completion. Writes nothing when the
+    /// wheel is absent or not divertable.
+    pub async fn undivert_thumbwheel_write_through(&self) -> Result<(), Hidpp20Error> {
+        let Some(index) = self.thumbwheel().await?.and_then(|g| g.diversion_index) else {
+            return Ok(());
+        };
+        self.endpoint
+            .call_long_write_through(4, diversion_write_payload(index, false)?)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -812,6 +812,7 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
             .copied()
             .map(reprog_controls::ControlId)
             .collect(),
+        bound: BTreeSet::new(),
         grid: BTreeSet::new(),
         gaming: GamingWanted::default(),
     }

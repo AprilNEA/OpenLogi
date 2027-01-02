@@ -1172,3 +1172,94 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
         .await
         .expect("the crossing goes ahead once the button is back");
 }
+
+/// The replacement waits for this watcher, so a mouse that sleeps through an
+/// update must not keep it from stopping.
+#[tokio::test(start_paused = true)]
+async fn a_sleeping_mouse_does_not_hold_up_the_replacement() {
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::watchers::capture_manager::OWED_RESTORE_GRACE;
+
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let device_access = DeviceAccess {
+        receiver_access: access.clone(),
+        device_io,
+        ..crate::test_support::device_access()
+    };
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+    )
+    .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let channels = SessionChannels {
+        events,
+        access: device_access,
+        hook_maps: SharedHookMaps::default(),
+    };
+    let mut state = GestureManagerState::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    state.slots.insert(physical_key(), owed_restore());
+    let (_plan_tx, plans) = watch::channel(Arc::default());
+    let requests = access.subscribe_requests();
+
+    let started = Instant::now();
+    tokio::time::timeout(
+        3 * OWED_RESTORE_GRACE,
+        state.drain_for_shutdown(&mut event_rx, &requests, &plans, &channels),
+    )
+    .await
+    .expect("the watcher stops although the mouse never answers");
+    assert!(
+        started.elapsed() >= OWED_RESTORE_GRACE,
+        "an awake mouse has its chance first"
+    );
+    assert!(!state.has_pending_restores());
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+fn owed_restore() -> GestureSlot {
+    GestureSlot::recovering(
+        Some(GestureRestore::Ready(PendingRestore {
+            token: PendingCaptureRestore::detached(route()),
+            retry_at: Instant::now(),
+        })),
+        None,
+    )
+}
+
+/// The host may have accepted a running restore's write, so only its end frees
+/// the device.
+#[tokio::test]
+async fn giving_up_keeps_a_restore_that_is_being_written() {
+    let mut running = GestureSlot::recovering(
+        Some(GestureRestore::Running {
+            id: session_id(7),
+            routes: vec![route()],
+        }),
+        None,
+    );
+    let mut waiting = owed_restore();
+    capture_manager::abandon_waiting_restores(
+        [&mut running, &mut waiting]
+            .into_iter()
+            .filter_map(CaptureSlot::recovery_mut),
+    );
+    let owed =
+        |slot: &GestureSlot| capture_manager::has_pending_restores(slot.recovery().into_iter());
+    assert!(owed(&running));
+    assert!(!owed(&waiting));
+}

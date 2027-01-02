@@ -1,7 +1,6 @@
 //! Arming releases the `0x1b04` diversions no session owns: the write behind
 //! it, `release_change`, and the arm-time pass over a scripted mouse's table.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use openlogi_fixture::RequestMatch;
@@ -12,7 +11,7 @@ use super::*;
 use crate::channel::scripted::{
     ScriptedControl, is_reporting_read_for, reporting_writes, scripted_mouse,
 };
-use crate::replay::ReplayChannelHandle;
+use crate::replay::{ReplayChannelHandle, ReplayWriteBarrier};
 use crate::session::capture_restore::{CaptureSessionFailure, release_change};
 use crate::{KeyboardWanted, run_keyboard_capture_session};
 
@@ -482,7 +481,22 @@ pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     (registry, handle)
 }
 
+/// The gesture session without a bound key, else the keyboard session.
 pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+    let keys = bound.map(|cid| watch::channel(keys(&[cid], &[])).1);
+    capture(registry, keys)
+}
+
+fn keys(controls: &[u16], bound: &[u16]) -> KeyboardWanted {
+    let cids = |cids: &[u16]| cids.iter().copied().map(ControlId).collect();
+    KeyboardWanted {
+        controls: cids(controls),
+        bound: cids(bound),
+        ..KeyboardWanted::default()
+    }
+}
+
+fn capture(registry: &ChannelRegistry, keys: Option<watch::Receiver<KeyboardWanted>>) -> Session {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -495,11 +509,7 @@ pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -
             registry: &registry,
             device_io,
         };
-        if let Some(cid) = bound {
-            let (_wanted, wanted) = watch::channel(KeyboardWanted {
-                controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
-                ..KeyboardWanted::default()
-            });
+        if let Some(wanted) = keys {
             run_keyboard_capture_session(TEST_ROUTE, wanted, host).await
         } else {
             let spec = CaptureSpec {
@@ -590,4 +600,131 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
             (STALE_VOLUME_DOWN.cid, RELEASED),
         ]
     );
+}
+
+/// The keyboard slept through an update while an app that binds Mute was in
+/// front, and wakes up in one that binds only Volume Down. A key no profile
+/// binds is not the keyboard session's to release.
+#[tokio::test]
+async fn a_key_bound_only_for_another_app_is_handed_back_at_arm() {
+    let [mute, volume_down] = [STALE_MUTE.cid, STALE_VOLUME_DOWN.cid];
+    for (bound, expected) in [
+        (
+            vec![mute, volume_down],
+            vec![(mute, RELEASED), (volume_down, KEY_DIVERTED)],
+        ),
+        (vec![volume_down], vec![(volume_down, KEY_DIVERTED)]),
+    ] {
+        let (registry, handle) = stale_keyboard().await;
+        let (_wanted, wanted) = watch::channel(keys(&[volume_down], &bound));
+        let keyboard = capture(&registry, Some(wanted));
+        wait_until_armed(&handle, 1).await;
+        assert_eq!(reporting_writes(&handle), expected);
+        keyboard.stop().await;
+    }
+}
+
+/// The release leaves out Mute, which the app in front binds. The app that comes
+/// to the front during the release does not, so Mute must still be handed back.
+#[tokio::test]
+async fn app_change_during_leak_release_hands_back_old_key() {
+    let [mute, volume_down] = [STALE_MUTE.cid, STALE_VOLUME_DOWN.cid];
+    let bound = [mute, volume_down];
+    let (registry, handle) = stale_keyboard().await;
+    let [cid_high, cid_low] = volume_down.to_be_bytes();
+    let read = handle.hold_next_response(
+        RequestMatch::Hidpp20,
+        &[0x10, 0xff, 0x22, 0x20, cid_high, cid_low, 0x00],
+    );
+    let (app, wanted) = watch::channel(keys(&[mute], &bound));
+    let keyboard = capture(&registry, Some(wanted));
+    tokio::time::timeout(Duration::from_secs(2), read.request_written())
+        .await
+        .expect("the release reads the key the first app does not bind");
+    app.send_replace(keys(&[volume_down], &bound));
+    read.release();
+
+    written_until(&handle, "the second app's key", |_| {
+        reporting_writes(&handle).last() == Some(&(volume_down, KEY_DIVERTED))
+    })
+    .await;
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![
+            (volume_down, RELEASED),
+            (mute, KEY_DIVERTED),
+            (mute, KEY_HANDED_BACK),
+            (volume_down, KEY_DIVERTED),
+        ]
+    );
+    keyboard.stop().await;
+}
+
+/// A native write can outlive its reply deadline. One that landed after the next
+/// owner's divert would undo it, so neither the deadline nor a stop may end the
+/// session first.
+#[tokio::test]
+async fn leak_release_keeps_ownership_until_native_write_finishes() {
+    let key = async {
+        let (registry, handle) = stale_keyboard().await;
+        let mut release = [0; 20];
+        release[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, 0, 0xe7, RELEASED]);
+        let native = handle.hold_next_write_completion(RequestMatch::Hidpp20, &release);
+        let volume_down = STALE_VOLUME_DOWN.cid;
+        let (_wanted, wanted) =
+            watch::channel(keys(&[volume_down], &[STALE_MUTE.cid, volume_down]));
+        let session = capture(&registry, Some(wanted));
+        keeps_ownership_until_written(session, &registry, native).await;
+        assert_eq!(reporting_writes(&handle), vec![(STALE_MUTE.cid, RELEASED)]);
+    };
+    let wheel = async |wheel| {
+        let (registry, native) = wheel_release::stalled_release(wheel).await;
+        let session = capture(&registry, None);
+        keeps_ownership_until_written(session, &registry, native).await;
+    };
+    tokio::join!(
+        key,
+        wheel(wheel_release::WheelFeature::Thumbwheel),
+        wheel(wheel_release::WheelFeature::Gesture46)
+    );
+}
+
+async fn keeps_ownership_until_written(
+    session: Session,
+    registry: &ChannelRegistry,
+    native: ReplayWriteBarrier,
+) {
+    let Session { shutdown, mut task } = session;
+    tokio::time::timeout(Duration::from_secs(2), native.write_accepted())
+        .await
+        .expect("arming releases the leftover diversion");
+    shutdown.send(CaptureSessionStop::Shutdown).unwrap();
+    let past_the_reply_deadline =
+        hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_millis(200);
+    assert!(
+        tokio::time::timeout(past_the_reply_deadline, &mut task)
+            .await
+            .is_err(),
+        "the session must not end before its native write"
+    );
+    registry
+        .key_ownership(&TEST_ROUTE)
+        .try_lock_owned()
+        .expect_err("the next owner must not start before the write has finished");
+
+    native.release();
+    let ended = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("the stop ends arming once the write has finished")
+        .unwrap();
+    let Err(failure) = ended else {
+        panic!("a stop during the release ends arming");
+    };
+    let (error, pending) = failure.into_parts();
+    assert!(matches!(error, CaptureError::Stopped), "{error:?}");
+    assert!(pending.is_none(), "nothing was diverted yet");
+    registry
+        .key_ownership(&TEST_ROUTE)
+        .try_lock_owned()
+        .expect("the next owner may start");
 }

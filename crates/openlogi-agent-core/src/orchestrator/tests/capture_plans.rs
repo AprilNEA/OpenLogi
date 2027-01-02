@@ -947,6 +947,11 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     orch.rebuild();
     let elsewhere = sole_keyboard_spec(&orch).expect("a per-app key holds the session");
     assert!(elsewhere.wanted.is_empty(), "{:#06x?}", elsewhere.wanted);
+    assert_eq!(
+        elsewhere.bound.into_iter().collect::<Vec<_>>(),
+        [ControlId(KEY)],
+        "the session may have to hand the key back"
+    );
 
     orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
     let in_editor = sole_keyboard_spec(&orch).expect("spec");

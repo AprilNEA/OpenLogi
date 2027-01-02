@@ -63,7 +63,7 @@ use super::capture_restore::{
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
-    PendingCaptureRestore, enumerate_controls,
+    PendingCaptureRestore, enumerate_controls, release_controls,
 };
 use super::restore::rollback_start;
 use crate::channel::route::DeviceRoute;
@@ -105,6 +105,10 @@ pub struct KeyboardWanted {
     /// doesn't expose (or can't divert) are skipped, so a partially-supported
     /// keyboard degrades per key rather than failing whole.
     pub controls: BTreeSet<ControlId>,
+    /// Controls the keyboard binds in any profile. One that arming finds
+    /// diverted although `controls` does not ask for it was left so by a
+    /// session that never handed it back, and is released.
+    pub bound: BTreeSet<ControlId>,
     /// Keypad grid keys to observe.
     pub grid: BTreeSet<GridKey>,
     /// What to do with the G-series gaming cluster.
@@ -160,8 +164,12 @@ async fn arm_keyboard(
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
 ) -> Result<ArmedKeys, CaptureSessionFailure> {
     let mut armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
+    // One value for both steps. A key that only a newer one drops is then
+    // captured first, so following that value hands it back.
+    let wanted = armed.take_wanted();
+    armed.release_leaks(&wanted, shutdown).await?;
     // Arming is the first change, from no key captured to the wanted set.
-    if let Err(error) = armed.retarget().await {
+    if let Err(error) = armed.follow(&wanted).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -615,6 +623,44 @@ struct ArmedKeys {
 }
 
 impl ArmedKeys {
+    /// Only keys some profile binds: another control found diverted may be the
+    /// gesture session's. Runs before the first divert, like every read of
+    /// arming.
+    async fn release_leaks(
+        &self,
+        wanted: &KeyboardWanted,
+        shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+    ) -> Result<(), CaptureError> {
+        let Some(controls) = &self.controls else {
+            return Ok(());
+        };
+        let unwanted = self.table.iter().filter(|control| {
+            wanted.bound.contains(&control.cid) && !wanted.controls.contains(&control.cid)
+        });
+        release_controls(self.shared.route(), controls.feature(), unwanted, shutdown).await?;
+        // A stop that came during the last release has no later read to end.
+        read_until_stopped(shutdown, async { Ok(()) }).await
+    }
+
+    /// Marks the value seen, so the session follows only a newer one.
+    fn take_wanted(&mut self) -> KeyboardWanted {
+        self.wanted.borrow_and_update().clone()
+    }
+
+    async fn follow(&mut self, wanted: &KeyboardWanted) -> Result<(), CaptureError> {
+        self.grid().follow(&wanted.grid);
+        self.follow_gaming(&wanted.gaming).await?;
+        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
+        if !change.writes_nothing() {
+            debug!(
+                hand_back = change.hand_back.len(),
+                divert = change.divert.len(),
+                "keyboard divert set changed"
+            );
+        }
+        self.apply(change).await
+    }
+
     /// Recovered even if a prior holder panicked — every critical section is
     /// panic-free, so the data is consistent.
     fn keys(&self) -> MutexGuard<'_, DivertedKeys> {
@@ -816,18 +862,8 @@ impl ArmedCapture for ArmedKeys {
     }
 
     async fn retarget(&mut self) -> Result<(), CaptureError> {
-        let wanted = self.wanted.borrow_and_update().clone();
-        self.grid().follow(&wanted.grid);
-        self.follow_gaming(&wanted.gaming).await?;
-        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
-        if !change.writes_nothing() {
-            debug!(
-                hand_back = change.hand_back.len(),
-                divert = change.divert.len(),
-                "keyboard divert set changed"
-            );
-        }
-        self.apply(change).await
+        let wanted = self.take_wanted();
+        self.follow(&wanted).await
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
