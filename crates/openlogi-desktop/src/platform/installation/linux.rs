@@ -7,6 +7,14 @@ use tokio::process::Command;
 
 use super::{InstallationSource, LinuxPackage};
 
+/// The Arch packages whose owned executables this detection recognizes.
+///
+/// The AUR ships OpenLogi twice: `openlogi` builds the tagged release from
+/// source, `openlogi-bin` repacks the release binaries as a binary package.
+/// Both own the installed executables, so both name an Arch install. A name
+/// that merely starts with `openlogi` owns something else and must not match.
+const ARCH_OWNER_PACKAGES: [&str; 2] = ["openlogi", "openlogi-bin"];
+
 #[cfg(target_os = "linux")]
 pub(super) fn detect(executable: &Path) -> InstallationSource {
     let Ok(runtime) = openlogi_core::worker::runtime() else {
@@ -45,7 +53,11 @@ async fn detect_with(
 
     let mut pacman = Command::new("pacman");
     pacman.args(["-Qqo", "--"]).arg(executable);
-    if query(pacman).await.as_deref() == Some("openlogi") {
+    if query(pacman)
+        .await
+        .as_deref()
+        .is_some_and(|owner| ARCH_OWNER_PACKAGES.contains(&owner))
+    {
         return InstallationSource::LinuxPackage(LinuxPackage::Arch);
     }
     InstallationSource::Unknown
