@@ -41,8 +41,7 @@
 //!   returns `None` so backend selection falls through — the same contract as
 //!   every other backend.
 //!
-//! Both helpers use `poll(2)` via the `libc` crate (already a Linux dependency)
-//! with `Instant`-based remaining-time accounting and `EINTR` retry.
+//! Both wait through [`crate::linux::wayland`].
 
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
@@ -63,6 +62,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
 use super::{
     FrontmostSource, PollResult, PublishAppId, RECONNECT_DELAY, StopToken, poll_source_or_stop,
 };
+use crate::linux::wayland::{poll_fd, read_events, roundtrip};
 
 /// The events it relies on (`app_id`, `state`, `done`, `closed`) exist since
 /// v1, so binding is capped here to stay within what `wayland-protocols-wlr`
@@ -242,13 +242,6 @@ fn is_activated(states: &[u8]) -> bool {
     })
 }
 
-fn poll_fd(fd: libc::c_int, deadline: Instant) -> bool {
-    matches!(
-        poll_source_or_stop(fd, None, Some(deadline)),
-        PollResult::SourceReady | PollResult::SourceClosed
-    )
-}
-
 fn timed_roundtrip(
     conn: &Connection,
     queue: &mut EventQueue<State>,
@@ -256,38 +249,7 @@ fn timed_roundtrip(
     deadline: Instant,
 ) -> bool {
     state.sync_done = false;
-    let qh = queue.handle();
-    conn.display().sync(&qh, ());
-
-    loop {
-        if queue.flush().is_err() {
-            return false;
-        }
-        if queue.dispatch_pending(state).is_err() {
-            return false;
-        }
-        if state.sync_done {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-
-        match queue.prepare_read() {
-            None => {
-                // Events are already buffered; loop back to dispatch.
-            }
-            Some(guard) => {
-                let fd = guard.connection_fd().as_raw_fd();
-                if !poll_fd(fd, deadline) {
-                    return false;
-                }
-                if guard.read().is_err() {
-                    return false;
-                }
-            }
-        }
-    }
+    roundtrip(conn, queue, state, deadline, |state| state.sync_done)
 }
 
 /// For an explicit snapshot read while no observer owns the session. Stale data
@@ -309,7 +271,7 @@ fn drain_events(queue: &mut EventQueue<State>, state: &mut State) {
         Some(guard) => {
             let fd = guard.connection_fd().as_raw_fd();
             if poll_fd(fd, deadline)
-                && (guard.read().is_err() || queue.dispatch_pending(state).is_err())
+                && (read_events(guard).is_err() || queue.dispatch_pending(state).is_err())
             {
                 warn!("wlr-foreign-toplevel: connection error while draining — will reconnect");
                 state.finished = true;
@@ -389,7 +351,7 @@ impl Session {
             let source_fd = guard.connection_fd().as_raw_fd();
             match poll_source_or_stop(source_fd, Some(stop.wake_fd()), None) {
                 PollResult::SourceReady | PollResult::SourceClosed => {
-                    if guard.read().is_err() {
+                    if read_events(guard).is_err() {
                         return SessionOutcome::Disconnected;
                     }
                 }

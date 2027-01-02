@@ -254,5 +254,18 @@ fn exposed_intervals(
     exposed.into_iter()
 }
 
+/// For the tests of the Wayland edge sensors.
+#[cfg(all(test, target_os = "linux"))]
+impl EdgeSegment {
+    pub(crate) const fn new(side: FlowEdge, coordinate: f64, start: f64, end: f64) -> Self {
+        Self {
+            side,
+            coordinate,
+            start,
+            end,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

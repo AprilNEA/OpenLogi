@@ -165,6 +165,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 
 | Feature | macOS | Windows | Linux |
 | --- | --- | --- | --- |
+| [Flow](docs/CONFIGURATION.md#flow) handoff at a screen edge | ✓ | ✓ | X11; Wayland with the wlroots layer shell (KDE Plasma, sway, Hyprland, niri, river) |
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
 | Mouse buttons 6–9 as actions, for apps that bind them | ✓ | — | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |

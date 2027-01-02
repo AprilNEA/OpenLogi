@@ -575,7 +575,8 @@ and devices here. Its fields are:
 
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
-  Control is held.
+  Control is held. On Wayland no edge crosses then, because OpenLogi cannot read
+  the held keys.
 - `clipboard` (default `true`): text copied here goes with the pointer to the
   computer it crosses to, and text that comes with it from there replaces this
   computer's clipboard. See [Copied text](#copied-text).
@@ -609,12 +610,21 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+On Wayland, moving the pointer off an edge needs a compositor with the wlroots
+layer shell and xdg-output, such as KDE Plasma, sway, Hyprland, niri, or river.
+It works differently there than on X11:
+
+- The pointer has to rest on the edge for a moment.
+- The outermost pixels of a configured edge take the clicks and scrolling meant
+  for what lies under them, while the computer behind that edge is connected.
+- The cursor stays where it was when the devices come back.
+
 The Flow window shows "Can't switch yet" when moving the pointer off an edge
 cannot switch from this computer. Other computers can still switch to it. The
 window names the reason:
 
-- This session does not let OpenLogi read the pointer, as on Wayland. Switch
-  back with the device's Easy-Switch button.
+- This session does not let OpenLogi read the pointer, as on GNOME Wayland, which
+  has no wlroots layer shell. Switch back with the device's Easy-Switch button.
 - `app_settings.capture_mouse_events` is `false`. Set it to `true`; it takes
   effect when the background agent restarts.
 - The OS mouse hook is not running. On macOS and Linux, check Permissions in

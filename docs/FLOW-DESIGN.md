@@ -3,7 +3,8 @@
 Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
 on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
 sync carries plain text between Windows computers. Clipboard sync on macOS and
-Linux, copied files, and outgoing handoffs on Wayland are not implemented; see
+Linux, copied files, and outgoing handoffs on Wayland compositors without the
+wlroots layer shell are not implemented; see
 [Milestones](#milestones-demo-first). This document records the architecture,
 the protocol decisions and their rationale, and the prior-art research they rest
 on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
@@ -453,11 +454,24 @@ the keyboard reports no modifiers, and then `require_modifier` stops every edge.
   the hook's `CursorPosition` space, which divides by each monitor's DPI scale.
 - Linux X11: `QueryPointer` and RandR monitors on the thread's own
   connection.
-- Linux Wayland: no backend yet, so no edge fires. The runtime keeps running
-  without the pointer thread, and incoming handoffs still work. No client can
-  read the global cursor there, but three routes fit the trait: 1 px layer-shell
-  surfaces on the armed edges (wlroots), a GNOME Shell extension that reads the
-  cursor, and a KWin script that reports edge activations.
+- Wayland with the wlroots layer shell and xdg-output (KDE Plasma, sway,
+  Hyprland, niri, river): no client can read the global cursor, so the backend
+  keeps a transparent sensor strip on each armed edge and sees the cursor only
+  while it is on one. The strip is one pixel wide. On the bottom and right sides
+  it also covers the pixel past the display, where a compositor parks a cursor
+  pushed against the side at a fractional scale.
+  - A sensor takes input, so clicks and scrolling on those pixels reach no window
+    while the edge is armed.
+  - The cursor appears on the edge without an approach, so only the dwell
+    triggers, never the speed.
+  - No client can place the cursor or read the held keys.
+  - When the compositor stops answering, the backend shows no display and
+    connects again every 5 s.
+- Other Wayland desktops, such as GNOME: no backend yet, so no edge fires. The
+  runtime keeps running without the pointer thread, and incoming handoffs still
+  work. Two more routes fit the trait: a GNOME Shell extension that reads the
+  cursor, and a KWin script that reports edge activations, which would leave the
+  clicks on the edge pixels to the windows on KDE Plasma.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.

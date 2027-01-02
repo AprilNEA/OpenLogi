@@ -5,6 +5,8 @@ message: Use linux::poll_source_or_stop so descriptor deadlines share rounding a
 files:
   - crates/openlogi-hook/src/linux.rs
   - crates/openlogi-hook/src/linux/foreground/**
+  - crates/openlogi-hook/src/linux/probe/**
+  - crates/openlogi-hook/src/linux/wayland.rs
 rule:
   pattern: libc::poll($$$ARGS)
   not:

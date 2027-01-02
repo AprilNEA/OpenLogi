@@ -1,0 +1,15 @@
+id: hook-linux-wayland-read-owner
+language: rust
+severity: error
+message: Use linux::wayland::read_events. A read that only confirms destroyed objects answers WouldBlock, which is no lost connection.
+files:
+  - crates/openlogi-hook/src/linux/**
+rule:
+  pattern: $GUARD.read()
+  not:
+    inside:
+      kind: function_item
+      has:
+        field: name
+        regex: ^read_events$
+      stopBy: end
