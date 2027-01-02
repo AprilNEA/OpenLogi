@@ -213,9 +213,6 @@ impl Action {
     pub fn effect(&self) -> Effect<'_> {
         match self {
             Action::None => Effect::None,
-            // A device-side write, not an OS effect; the keyboard capture
-            // session runs it directly and never reaches the injection IR.
-            Action::CycleBacklightEffect => Effect::None,
 
             Action::LeftClick => Effect::Click(MouseButton::Left),
             Action::RightClick => Effect::Click(MouseButton::Right),
@@ -273,6 +270,9 @@ impl Action {
             | Action::SetDpiPreset(_)
             | Action::ToggleSmartShift
             | Action::TogglePrecisionMode
+            // A device-side write, not an OS effect; the keyboard capture
+            // session runs it directly and never reaches the injection IR.
+            | Action::CycleBacklightEffect
             | Action::EasySwitchChannel1
             | Action::EasySwitchChannel2
             | Action::EasySwitchChannel3

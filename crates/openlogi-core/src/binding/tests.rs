@@ -421,6 +421,7 @@ fn persisted_action_variant_names_are_stable() {
         "Copy",
         "CustomShortcut",
         "Cut",
+        "CycleBacklightEffect",
         "CycleDpiPresets",
         "DpiShift",
         "EasySwitchChannel1",
