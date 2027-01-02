@@ -27,7 +27,8 @@ Press **Fn + F6** (or plain F6 with Fn-lock off) to cycle through the six predef
 ### 2. New: On-Screen Display for Effect Switching (OSD) 📺
 Switching effects with F6 pops a small OSD card naming the current mode (e.g. "Lighting effect: Breathing"), styled like the existing backlight-level OSD; it auto-dismisses after ~1.5 s.
 
-- Localized across all 24 locale catalogs (English, zh-CN / zh-TW / zh-HK, and the remaining locales).
+- The Chinese UI shows "灯效：呼吸"; the English UI shows "Lighting effect: Breathing".
+- zh-TW / zh-HK and all 24 locale files carry the effect caption and action-name strings.
 
 ### 3. Fixed: Backlight Feature 0x1982 v4 Parsing Errors 🐛
 The K868's backlight runs HID++ `0x1982` **v4**; OpenLogi parsed it as v3 and failed on unknown status values (e.g. 6). Now:
