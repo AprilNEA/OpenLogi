@@ -23,7 +23,7 @@ pub mod update_consent;
 #[cfg(test)]
 mod tests;
 
-use crate::ui::theme::Typography as _;
+use crate::ui::{theme::Typography as _, toolbar};
 use gpui::{
     App, AppContext as _, Bounds, Context, Decorations, Entity, Global, IntoElement,
     ParentElement as _, Pixels, Point, Render, SharedString, Size, Styled as _, Subscription,
@@ -265,11 +265,22 @@ pub fn titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
 /// Windows only: the native bar there is a plain strip the top bar can replace.
 pub const CAPTION_IN_HEADER: bool = cfg!(target_os = "windows");
 
-/// The title stays set so the taskbar and Alt-Tab keep naming the window.
+/// macOS only: the main window's header is its unified toolbar, with the
+/// traffic lights in the same row.
+pub const UNIFIED_TOOLBAR: bool = cfg!(target_os = "macos");
+
+/// The title stays set so the taskbar, Alt-Tab, Mission Control and the Window
+/// menu keep naming the window.
 pub fn main_titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
+    let options = titlebar_options(title);
     TitlebarOptions {
-        appears_transparent: CAPTION_IN_HEADER || cfg!(target_os = "linux"),
-        ..titlebar_options(title)
+        appears_transparent: CAPTION_IN_HEADER || UNIFIED_TOOLBAR || cfg!(target_os = "linux"),
+        traffic_light_position: if UNIFIED_TOOLBAR {
+            Some(toolbar::TRAFFIC_LIGHT_POSITION)
+        } else {
+            options.traffic_light_position
+        },
+        ..options
     }
 }
 

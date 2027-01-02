@@ -32,8 +32,8 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand, ReceiverProtocol};
 use super::AppView;
 use super::status::{loading_body, notice_body};
 use super::widgets::{
-    Connectivity, add_device_button, bar_action, connection_summary, connectivity_dot, flow_button,
-    kind_label, receiver_slot_label, settings_button, top_bar,
+    Connectivity, add_device_button, bar_action, bar_title, connection_summary, connectivity_dot,
+    flow_button, kind_label, receiver_slot_label, settings_button, top_bar,
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::GlowGeometry;
@@ -41,12 +41,13 @@ use crate::state::{AppState, DeviceRecord, ObservedConnection, RecordKey, Settin
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{Confirmation, control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
+use crate::windows::UNIFIED_TOOLBAR;
 
 /// What sets the device count on the title's baseline: the distance by which
 /// the title's line box runs further below its text than the caption's does.
 const COUNT_BASELINE_LIFT: Rems = rems(0.09375);
 
-pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
+pub(super) fn home_header(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let pal = theme::palette(cx);
     let device_count = AppState::try_read(cx).map_or(0, |state| state.devices().len());
     let current_mode = AppState::try_read(cx).map_or(DeviceViewMode::Grid, |state| {
@@ -58,19 +59,24 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
     } else {
         tr!("device.device_count_plural", count => device_count)
     };
-    top_bar(pal)
+    top_bar(window, pal)
         .child(
             h_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_2()
-                .items_end()
-                .child(div().text_heading().child(tr!("device.devices")))
+                .map(|this| {
+                    if UNIFIED_TOOLBAR {
+                        this.flex_col().items_start()
+                    } else {
+                        this.gap_2().items_end()
+                    }
+                })
+                .child(bar_title(tr!("device.devices")))
                 .child(
                     div()
                         // Flex has no text baselines to align: the title's box
                         // ends lower under its text, so lift the count onto it.
-                        .mb(COUNT_BASELINE_LIFT)
+                        .when(!UNIFIED_TOOLBAR, |this| this.mb(COUNT_BASELINE_LIFT))
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(device_count_label),

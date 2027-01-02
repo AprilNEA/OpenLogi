@@ -508,6 +508,67 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     assert_eq!(after, DetailTab::Device, "the click opens the last section");
 }
 
+#[gpui::test]
+fn unified_toolbar_actions_remain_reachable_at_125_percent(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, px, size};
+    use openlogi_core::config::{Config, UiScale};
+
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+    use crate::windows::add_device::PairingUi;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let window_size = size(px(720.), px(680.));
+    let mut config = Config::ephemeral();
+    config.app_settings.ui_scale = UiScale::ExtraLarge;
+    let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    cx.simulate_resize(window_size);
+    let measured: Vec<_> = ["de", "ru"]
+        .into_iter()
+        .map(|locale| {
+            rust_i18n::set_locale(locale);
+            cx.update(|window, cx| {
+                cx.set_global(PairingUi::Idle);
+                view.update(cx, super::AppView::go_home);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let actions = ["home-flow", "home-settings", "header-add-device"]
+                .map(|action| cx.debug_bounds(action));
+            let before = cx.update(|_, cx| cx.windows());
+            if let Some(add_device) = actions[2] {
+                cx.simulate_click(add_device.center(), Modifiers::none());
+            }
+            let opened: Vec<_> = cx.update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter(|window| !before.contains(window))
+                    .collect()
+            });
+            for window in &opened {
+                cx.update(|_, cx| {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            (locale, actions, opened.len())
+        })
+        .collect();
+    rust_i18n::set_locale("en");
+
+    for (locale, actions, opened) in measured {
+        let mut end = px(0.);
+        for action in actions {
+            let action = action.expect("the toolbar shows every action");
+            assert!(
+                action.left() >= end && action.right() <= window_size.width,
+                "{locale}: {action:?} must follow {end:?} and end inside the window"
+            );
+            end = action.right();
+        }
+        assert_eq!(opened, 1, "{locale}: the last action opens Add Device");
+    }
+}
+
 /// #2506: with the Buttons tab at its automatic minimum width, the strip's full
 /// width became the tab's, which ran past the window's right edge and cut off
 /// the inspector and the Add app button.

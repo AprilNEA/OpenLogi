@@ -22,7 +22,8 @@ use tracing::warn;
 use crate::app::AppView;
 use crate::ui::theme;
 use crate::windows::{
-    SlotOf, WindowFit, WindowRegistry, WindowSlot, main_titlebar_options, open_in_slot, when_open,
+    SlotOf, UNIFIED_TOOLBAR, WindowFit, WindowRegistry, WindowSlot, main_titlebar_options,
+    open_in_slot, when_open,
 };
 
 const SLOT: SlotOf = |registry| &mut registry.main;
@@ -227,8 +228,10 @@ fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
         // Linux: transparent chrome so `AppView::render` can draw a client-side
         // `TitleBar` (the compositor declines server-side decorations and gpui's
         // fallback is unpainted). Windows: transparent so the top bar carries
-        // the window controls. macOS keeps its native titlebar.
+        // the window controls. macOS: transparent so the top bar is the
+        // window's unified toolbar.
         titlebar: Some(main_titlebar_options("OpenLogi")),
+        app_owns_titlebar_drag: UNIFIED_TOOLBAR,
         ..WindowOptions::from(fit)
     };
     (options, seeded)

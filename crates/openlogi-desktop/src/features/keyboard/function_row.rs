@@ -103,7 +103,7 @@ const KEYBOARD_MIN_BESIDE_W: f32 = 520.;
 const FALLBACK_KEYBOARD_SIZE: (f32, f32) = (KEYBOARD_W, 220.);
 const CALLOUT_BAND_H: f32 = 84.;
 /// The header, tab strip, screen padding and footer.
-const KEYS_VERTICAL_RESERVE: f32 = 224.;
+const KEYS_VERTICAL_RESERVE: f32 = crate::ui::theme::HEADER_H + 176.;
 /// The device rail and the tab's padding.
 const KEYS_HORIZONTAL_RESERVE: f32 = crate::ui::theme::DETAIL_RAIL_W + 48.;
 /// So a tiny window still shows a usable model.

@@ -19,7 +19,9 @@ use gpui_kit::component::{
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
 
-use super::widgets::{Connectivity, agent_live, back_button, bar_action, status_badge, top_bar};
+use super::widgets::{
+    Connectivity, agent_live, back_button, bar_action, bar_title, status_badge, top_bar,
+};
 use super::{AppView, DetailTab};
 use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
@@ -63,6 +65,7 @@ const COLUMN_GAP: Rems = rems(1.);
 /// here.
 pub(super) fn detail_header(
     record: Option<&DeviceRecord>,
+    window: &Window,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -75,16 +78,9 @@ pub(super) fn detail_header(
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
-    top_bar(pal)
+    top_bar(window, pal)
         .child(bar_action().child(back_button(cx)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_heading()
-                .child(name),
-        )
+        .child(bar_title(name).flex_1().min_w_0().truncate())
         .children(battery)
         // Only the exception earns a badge: a device on this page is usually
         // connected, and saying so on every page is noise. A lost agent still

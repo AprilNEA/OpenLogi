@@ -69,7 +69,7 @@ fn held_actions(offer_gshift: bool) -> &'static [Action] {
 
 /// The device bar, profile context, and canvas padding: the estimate of the
 /// canvas area until it is first measured.
-const MODEL_VERTICAL_RESERVE: f32 = 154.;
+const MODEL_VERTICAL_RESERVE: f32 = crate::ui::theme::HEADER_H + 106.;
 
 mod labels;
 use labels::{

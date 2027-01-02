@@ -1,6 +1,6 @@
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -12,14 +12,14 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
 use super::AppView;
 use crate::state::{AppState, DeviceRecord};
-use crate::ui::caption;
 use crate::ui::components::control_button;
 use crate::ui::theme::{self, HEADER_H, Palette, Typography as _};
-use crate::windows::CAPTION_IN_HEADER;
+use crate::ui::{caption, toolbar};
+use crate::windows::{CAPTION_IN_HEADER, UNIFIED_TOOLBAR};
 
 /// Where the window has no native caption this row is the drag region, and it
-/// keeps clear of the window controls pinned over its corner.
-pub(super) fn top_bar(pal: Palette) -> gpui::Div {
+/// keeps clear of the window controls in its corner.
+pub(super) fn top_bar(window: &Window, pal: Palette) -> gpui::Div {
     h_flex()
         .h(px(HEADER_H))
         .flex_shrink_0()
@@ -33,6 +33,21 @@ pub(super) fn top_bar(pal: Palette) -> gpui::Div {
             this.window_control_area(WindowControlArea::Drag)
                 .pr(caption::CONTROLS_W + px(12.))
         })
+        .when(UNIFIED_TOOLBAR, |this| {
+            this.relative()
+                .pl(toolbar::leading_inset(window))
+                // AppKit dims a toolbar whose window is not in front.
+                .when(!window.is_window_active(), |this| this.opacity(0.5))
+                .child(toolbar::drag_area())
+        })
+}
+
+/// A unified macOS toolbar titles its window at the system's 15 pt.
+pub(super) fn bar_title(title: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_heading()
+        .when(UNIFIED_TOOLBAR, |this| this.text_size(rems(0.9375)))
+        .child(title.into())
 }
 
 /// Keeps a control clickable inside the drag region of a [`top_bar`].
@@ -44,18 +59,35 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     Button::new("detail-back")
         .ghost()
-        .small()
+        .when(!UNIFIED_TOOLBAR, Button::small)
         .icon(IconName::ChevronLeft)
-        .label(tr!("device.devices"))
+        .map(|button| {
+            if UNIFIED_TOOLBAR {
+                button
+                    .accessibility_label(tr!("device.devices"))
+                    .tooltip(tr!("device.devices"))
+            } else {
+                button.label(tr!("device.devices"))
+            }
+        })
         .on_click(move |_, _, cx| view.update(cx, AppView::go_home))
 }
 
-/// The visible label keeps the action discoverable without requiring hover.
+/// The visible label keeps the action discoverable without requiring hover. On
+/// macOS the app menu names it too, and the traffic lights need the room.
 pub(super) fn settings_button() -> impl IntoElement {
     control_button("home-settings")
         .outline()
         .icon(IconName::Settings)
-        .label(tr!("app.settings"))
+        .map(|button| {
+            if UNIFIED_TOOLBAR {
+                button
+                    .size(toolbar::ICON_BUTTON)
+                    .accessibility_label(tr!("app.settings"))
+            } else {
+                button.label(tr!("app.settings"))
+            }
+        })
         .tooltip(tr!("app.settings"))
         .debug_selector(|| "home-settings".into())
         .on_click(|_, _, cx| crate::windows::settings::open(cx))
