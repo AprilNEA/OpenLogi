@@ -3,7 +3,8 @@
 Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
 on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
 sync carries plain text between Windows computers. Clipboard sync on macOS and
-Linux, copied files, and outgoing handoffs on Wayland are not implemented; see
+Linux, copied files, and outgoing handoffs on Wayland other than GNOME are not
+implemented; see
 [Milestones](#milestones-demo-first). This document records the architecture,
 the protocol decisions and their rationale, and the prior-art research they rest
 on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
@@ -453,11 +454,14 @@ the keyboard reports no modifiers, and then `require_modifier` stops every edge.
   the hook's `CursorPosition` space, which divides by each monitor's DPI scale.
 - Linux X11: `QueryPointer` and RandR monitors on the thread's own
   connection.
-- Linux Wayland: no backend yet, so no edge fires. The runtime keeps running
-  without the pointer thread, and incoming handoffs still work. No client can
-  read the global cursor there, but three routes fit the trait: 1 px layer-shell
-  surfaces on the armed edges (wlroots), a GNOME Shell extension that reads the
-  cursor, and a KWin script that reports edge activations.
+- GNOME Wayland: the OpenLogi Shell extension reads the layout, the cursor and
+  Control, and moves the cursor. It shows no display while it is off or the
+  screen is locked, so edges stop until it answers again.
+- Other Wayland desktops: no backend yet, so no edge fires. The runtime keeps
+  running without the pointer thread, and incoming handoffs still work. No client
+  can read the global cursor there, but two routes fit the trait: 1 px layer-shell
+  surfaces on the armed edges (wlroots), and a KWin script that reports edge
+  activations.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.

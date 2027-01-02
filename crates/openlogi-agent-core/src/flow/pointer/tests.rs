@@ -545,3 +545,6 @@ fn an_arrival_is_placed_on_the_layout_of_that_moment() {
     state.place(&entry(proto::Side::Left, 0.5));
     assert_eq!(fake.warps(), [(2.0, 20.0)]);
 }
+
+#[cfg(target_os = "linux")]
+mod gnome;

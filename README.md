@@ -165,6 +165,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 
 | Feature | macOS | Windows | Linux |
 | --- | --- | --- | --- |
+| Flow edge handoff | ✓ | ✓ | X11, or an unlocked GNOME Wayland desktop with the [v6+ companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
 | Mouse buttons 6–9 as actions, for apps that bind them | ✓ | — | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
