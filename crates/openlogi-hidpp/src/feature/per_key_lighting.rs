@@ -129,7 +129,7 @@ impl PerKeyLightingFeature {
     /// At most four zones are sent; extra entries are ignored.
     pub async fn set_individual_rgb_zones(&self, zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
         let sent = zones.len().min(MAX_INDIVIDUAL_ZONES);
-        self.write_echoed(1, individual_zones_args(zones), &[0, 4, 8, 12][..sent])
+        self.write_echoed(1, individual_zones_args(zones), &INDIVIDUAL_ECHO[..sent])
             .await
     }
 
@@ -139,8 +139,12 @@ impl PerKeyLightingFeature {
         first_zone_id: ZoneId,
         colors: [Rgb; CONSECUTIVE_ZONES],
     ) -> Result<(), Hidpp20Error> {
-        self.write_echoed(2, consecutive_zones_args(first_zone_id, colors), &[0])
-            .await
+        self.write_echoed(
+            2,
+            consecutive_zones_args(first_zone_id, colors),
+            &FIRST_ECHO,
+        )
+        .await
     }
 
     /// `packed` carries the 8×3 5-bit signed deltas packed MSB-first, zone-by-zone
@@ -165,8 +169,9 @@ impl PerKeyLightingFeature {
 
     /// At most three ranges are sent; extra entries are ignored.
     pub async fn set_range_rgb_zones(&self, ranges: &[RgbZoneRange]) -> Result<(), Hidpp20Error> {
-        let echoed: &[usize] = if ranges.is_empty() { &[] } else { &[0] };
-        self.write_echoed(5, range_zones_args(ranges), echoed).await
+        let sent = ranges.len().min(MAX_RANGES);
+        self.write_echoed(5, range_zones_args(ranges), &RANGE_ECHO[..sent])
+            .await
     }
 
     /// At most thirteen zone IDs are sent; extra entries are ignored.
@@ -175,7 +180,8 @@ impl PerKeyLightingFeature {
         color: Rgb,
         zone_ids: &[ZoneId],
     ) -> Result<(), Hidpp20Error> {
-        let echoed: &[usize] = if zone_ids.is_empty() { &[] } else { &[3] };
+        let sent = zone_ids.len().min(SINGLE_VALUE_ECHO.len());
+        let echoed = &SINGLE_VALUE_ECHO[..sent];
         self.write_echoed(6, single_value_args(color, zone_ids), echoed)
             .await
     }
@@ -199,37 +205,64 @@ impl PerKeyLightingFeature {
         first_zone_id: ZoneId,
         packed: [u8; DELTA_PACKED_LEN],
     ) -> Result<(), Hidpp20Error> {
-        self.write_echoed(function, delta_args(first_zone_id, packed), &[0])
+        self.write_echoed(function, delta_args(first_zone_id, packed), &FIRST_ECHO)
             .await
     }
 
-    /// A HID++ 2.0 reply repeats the request's parameters, and a device that
-    /// supports them only in part answers with what it applied, so a reply
-    /// naming other zones is not a success. Logi Options+ makes the same
-    /// checks (reverse-engineered from its `devio::Feature8081PerKeyLighting`
-    /// setters): every zone of `setIndividualRgbZones`, the first zone of
-    /// the consecutive and delta setters, the first range start of
-    /// `setRangeRgbZones`, and the first zone after the colour of
-    /// `setRgbZonesSingleValue`. Its range check walks later entries at a
-    /// stride that does not match the request layout, so only the first
-    /// start is checked here. A short reply would zero-fill the echo and is
-    /// refused outright.
+    /// A device that supports the parameters only in part answers with what
+    /// it applied, so a reply naming other zones is not a success. A G815
+    /// (version 2) does not repeat the request as it is: it answers
+    /// `setIndividualRgbZones` and `setRangeRgbZones` with the zone ids, or
+    /// range starts, one after another, and every other setter with its first
+    /// zone, after the colour for `setRgbZonesSingleValue`. Logi Options+ reads
+    /// the range starts at that stride too (reverse-engineered from its
+    /// `devio::Feature8081PerKeyLighting`). A short reply would zero-fill the
+    /// echo and is refused outright.
     async fn write_echoed(
         &self,
         function: u8,
         args: [u8; 16],
-        echoed: &[usize],
+        echoed: &[Echo],
     ) -> Result<(), Hidpp20Error> {
         let reply = self.endpoint.call_long(function, args).await?;
         check_echo(&reply, &args, echoed)
     }
 }
 
-fn check_echo(reply: &v20::Message, args: &[u8; 16], echoed: &[usize]) -> Result<(), Hidpp20Error> {
+/// Where a reply repeats one byte of the request.
+#[derive(Clone, Copy)]
+struct Echo {
+    /// Its offset in the reply.
+    reply: usize,
+    /// Its offset in the request.
+    args: usize,
+}
+
+const FIRST_ECHO: [Echo; 1] = [Echo { reply: 0, args: 0 }];
+/// The zones of `setIndividualRgbZones`, four request bytes each.
+const INDIVIDUAL_ECHO: [Echo; MAX_INDIVIDUAL_ZONES] = [
+    Echo { reply: 0, args: 0 },
+    Echo { reply: 1, args: 4 },
+    Echo { reply: 2, args: 8 },
+    Echo { reply: 3, args: 12 },
+];
+/// The range starts of `setRangeRgbZones`, five request bytes each.
+const RANGE_ECHO: [Echo; MAX_RANGES] = [
+    Echo { reply: 0, args: 0 },
+    Echo { reply: 1, args: 5 },
+    Echo { reply: 2, args: 10 },
+];
+/// The first zone of `setRgbZonesSingleValue`, after the colour.
+const SINGLE_VALUE_ECHO: [Echo; 1] = [Echo { reply: 3, args: 3 }];
+
+fn check_echo(reply: &v20::Message, args: &[u8; 16], echoed: &[Echo]) -> Result<(), Hidpp20Error> {
     let v20::Message::Long(_, payload) = reply else {
         return Err(Hidpp20Error::UnsupportedResponse);
     };
-    if echoed.iter().all(|&at| payload[at] == args[at]) {
+    if echoed
+        .iter()
+        .all(|echo| payload[echo.reply] == args[echo.args])
+    {
         Ok(())
     } else {
         Err(Hidpp20Error::UnsupportedResponse)
