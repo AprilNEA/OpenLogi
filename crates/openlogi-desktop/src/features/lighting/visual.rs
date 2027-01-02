@@ -1,7 +1,10 @@
 //! Unknown models keep the protocol-neutral generated visual and never borrow
 //! another model's image or diffuser geometry.
 
-use gpui::{BoxShadow, ParentElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px};
+use gpui::{
+    BoxShadow, InteractiveElement as _, ParentElement, Styled, div, hsla, point,
+    prelude::FluentBuilder as _, px,
+};
 use gpui_kit::component::{Icon, IconName};
 use openlogi_core::config::LightSettings;
 
@@ -24,10 +27,16 @@ pub(crate) fn gallery(
 ) -> gpui::Div {
     visual_container()
         .when_some(asset, |container, asset| {
-            container.child(product_image(asset, 210., 180., view.online))
+            container.child(
+                product_image(asset, 210., 180., view.online)
+                    .debug_selector(|| "light-gallery-product".into()),
+            )
         })
         .when(asset.is_none(), |container| {
-            container.child(generated_visual(210., 180., view, settings, pal))
+            container.child(
+                generated_visual(210., 180., view, settings, pal)
+                    .debug_selector(|| "light-gallery-generated".into()),
+            )
         })
 }
 
@@ -130,6 +139,7 @@ fn generated_visual(
         .child(
             halo.child(
                 div()
+                    .debug_selector(|| "light-generated-face".into())
                     .size(px(face_size))
                     .flex()
                     .items_center()

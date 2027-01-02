@@ -776,7 +776,7 @@ pub(crate) fn refresh_scaled_image_cache() {
     }
 }
 
-/// Shared by [`ScaledImage::fill_stage`] and Home's keyboard `glow_canvas` so a
+/// Shared by [`ScaledImage::fill_stage`] and Home's `KeyboardGlow` so a
 /// wide RGB keyboard's product render and its inter-key glow always fit the
 /// exact same stage rectangle at any card width up to `GALLERY_CARD_MAX_W`.
 #[must_use]
@@ -818,7 +818,7 @@ pub(crate) struct ScaledImage {
 
 impl ScaledImage {
     /// Fit `path` dynamically to the full runtime bounds of its parent stage
-    /// (`size_full`), sharing [`contain_fit_bounds`] with `glow_canvas`.
+    /// (`size_full`), sharing [`contain_fit_bounds`] with `KeyboardGlow`.
     #[must_use]
     pub fn fill_stage(path: PathBuf) -> Self {
         Self {

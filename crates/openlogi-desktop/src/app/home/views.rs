@@ -317,6 +317,7 @@ fn device_list_row(
     let enabled = state.device_enabled(&record.config_key);
 
     let row = BaseButton::new((ElementId::from("device-list-row"), record.record_key()))
+        .debug_selector(|| "device-list-row".into())
         .w_full()
         .min_h(px(96.))
         .flex()

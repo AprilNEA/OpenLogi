@@ -1,10 +1,9 @@
 use crate::ui::theme::FocusRingStyle as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
-use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
     StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
     prelude::FluentBuilder as _, px, rgb, size,
@@ -29,11 +28,11 @@ use super::inspector::{
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
-use crate::app::{glow_canvas, keyboard_glow};
+use crate::app::{KeyboardGlow, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
-use crate::services::assets::{GlowGeometry, ResolvedAsset};
+use crate::services::assets::ResolvedAsset;
 use crate::state::{AppState, BindingLayer, ConfigKey, DeviceRecord, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
@@ -100,7 +99,7 @@ struct MouseWorkspaceData<'a> {
     active: Option<MouseControlId>,
     bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    glow: Option<KeyboardGlow>,
     thumbwheel: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
@@ -125,9 +124,9 @@ impl<'a> MouseWorkspaceData<'a> {
                 .map(MouseControlId::from_active_button),
             bindings: state.button_bindings(),
             gesture_maps: state.gesture_bindings(),
-            glow: state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record)),
+            glow: state.current_record().and_then(|record| {
+                keyboard_glow(state, record, &record.asset.as_ref()?.image_path)
+            }),
             thumbwheel: state
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -890,7 +889,7 @@ fn breathing_art(
     mouse_left: f32,
     mouse_w: f32,
     mouse_h: f32,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    glow: Option<KeyboardGlow>,
 ) -> impl IntoElement {
     let device_art: AnyElement = match asset {
         Some(a) => {
@@ -925,9 +924,7 @@ fn breathing_art(
         .h(px(mouse_h))
         // *Behind* the render so the opaque keys occlude it and the colour only reads
         // through the inter-key gaps — light from behind, not specks on top (#272).
-        .when_some(glow, |this, (geom, color)| {
-            this.child(glow_canvas(geom, color))
-        })
+        .when_some(glow, ParentElement::child)
         .child(device_art)
 }
 

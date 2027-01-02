@@ -212,7 +212,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 // between downloads. A manual command need not wait for one:
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => {
-                    assets::refresh_scaled_image_cache();
+                    on_assets_synced(cx);
                     resolver_load = Some(
                         cx.background_executor()
                             .spawn(async { assets::AssetResolver::new() }),
@@ -539,6 +539,12 @@ impl Runtime {
         self.auto_sync = sync::should_run(resolver.has_bundle_root());
         self.resolver = resolver;
         self.refresh_devices(cx);
+        // The same path can now hold a different picture even when every
+        // resolved record compares equal to the previous one.
+        cx.update(|cx| {
+            assets::release_retired_glow(cx);
+            cx.refresh_windows();
+        });
         if self.auto_sync {
             let (auto_download, asset_source, models) = cx.update(|cx| {
                 let state = AppState::global(cx);
@@ -578,6 +584,10 @@ impl Runtime {
             // pick up any read-only bundled assets without stalling the UI.
             self.resolver = assets::AssetResolver::empty();
             self.refresh_devices(cx);
+            cx.update(|cx| {
+                assets::release_retired_glow(cx);
+                cx.refresh_windows();
+            });
             ResolverReload::Reload
         } else {
             ResolverReload::Keep
@@ -703,6 +713,16 @@ fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
 /// refresh only when the link actually changed.
 fn set_agent_link(link: state::AgentLink, cx: &mut gpui::App) {
     AppState::apply(cx, |state| state.set_agent_link(link));
+}
+
+/// Invalidates downloaded render caches and starts a frame, even when the
+/// resolver will return records equal to those already on screen.
+pub(crate) fn on_assets_synced(cx: &AsyncApp) {
+    cx.update(|cx| {
+        assets::refresh_render_caches();
+        assets::release_retired_glow(cx);
+        cx.refresh_windows();
+    });
 }
 
 #[cfg(test)]

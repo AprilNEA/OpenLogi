@@ -41,7 +41,7 @@ pub(crate) mod menu;
 mod status;
 mod widgets;
 
-pub(crate) use home::{glow_canvas, keyboard_glow};
+pub(crate) use home::{KeyboardGlow, keyboard_glow};
 /// Deliberately *not* in [`AppState`]: the route is pure UI presentation,
 /// whereas [`AppState::current_record`] is functional (it drives the hook
 /// bindings, DPI, and persisted selection). The detail route is keyed by the

@@ -473,8 +473,7 @@ mod tests {
             display_name: "G502 Lightspeed".into(),
             kind: None,
             image_path: "front.png".into(),
-            hero_image_path: None,
-            glow: None,
+            gallery: crate::services::assets::GalleryRender::Missing,
             metadata,
             image_size: crate::services::assets::ImageSize::new(1391, 2700),
             side_view: Some(crate::services::assets::SideView {
@@ -917,8 +916,7 @@ mod tests {
             display_name: "M720 Triathlon".to_string(),
             kind: Some(DeviceKind::Mouse),
             image_path: PathBuf::from("/tmp/side.png"),
-            hero_image_path: None,
-            glow: None,
+            gallery: crate::services::assets::GalleryRender::Missing,
             metadata: Metadata {
                 images: vec![
                     ImageEntry {

@@ -21,13 +21,12 @@
 //! section.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Refineable as _, Render, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window, canvas,
-    div, prelude::FluentBuilder as _, px, rems, rgb, svg,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Refineable as _, Render, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window, canvas, div,
+    prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -38,14 +37,14 @@ use openlogi_core::binding::{Action, ActionRingIcon, ButtonId, GKeyProfile, Keyp
 use openlogi_core::config::GamingKeyMode;
 
 use super::editors::{PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed};
-use crate::app::{glow_canvas, keyboard_glow};
+use crate::app::{KeyboardGlow, keyboard_glow};
 use crate::features::binding_editor::{
     ActionOffer, PickFn, WorkflowEditor, action_icon_path, action_rows_with, compact_panel,
     divider, editor_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
-use crate::services::assets::{GlowGeometry, ResolvedAsset};
+use crate::services::assets::ResolvedAsset;
 use crate::state::{AppState, ConfigKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{LIST_FADE_H, MenuRow, control_button, list_fade, paint_leader};
@@ -686,9 +685,8 @@ impl Render for FunctionRowView {
         // fallback is as honest as anything that shows.
         let known_keypad = state.and_then(AppState::current_keypad);
         let glow = state.and_then(|state| {
-            state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record))
+            let record = state.current_record()?;
+            keyboard_glow(state, record, &record.asset.as_ref()?.image_path)
         });
 
         let viewport = window.viewport_size();
@@ -1278,7 +1276,7 @@ fn overview_row(
 struct KeyboardPane {
     slots: Vec<KeySlot>,
     image_path: Option<std::path::PathBuf>,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
+    glow: Option<KeyboardGlow>,
     render_size: (f32, f32),
     highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
@@ -1288,7 +1286,7 @@ impl KeyboardPane {
     fn new(
         slots: Vec<KeySlot>,
         image_path: Option<std::path::PathBuf>,
-        glow: Option<(Arc<GlowGeometry>, Hsla)>,
+        glow: Option<KeyboardGlow>,
         render_size: (f32, f32),
         highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
@@ -1332,9 +1330,7 @@ impl RenderOnce for KeyboardPane {
                     .h(px(img_h))
                     // *Behind* the render, so the opaque keys occlude it and the colour only reads
                     // through the inter-key gaps.
-                    .when_some(self.glow, |this, (geom, color)| {
-                        this.child(glow_canvas(geom, color))
-                    })
+                    .when_some(self.glow, ParentElement::child)
                     .child(image_or_fallback(img_path, img_w, img_h, &pal)),
             )
             .child(keyboard_leader_canvas(&layout, &self.slots, &highlight))

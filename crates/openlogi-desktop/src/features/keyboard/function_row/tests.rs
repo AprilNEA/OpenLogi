@@ -404,6 +404,31 @@ fn pixel_markers_apply_when_the_canvas_is_the_render_give_or_take_a_pixel() {
     assert_approx_eq(points[1].y_frac, 218. / 901.5);
 }
 
+/// The G513 family's two canvases, with and without the wrist rest, hold one
+/// keyboard: each variant's markers sit at the same place on its keycaps.
+#[test]
+fn g513_variant_markers_sit_on_the_same_part_of_the_keycap() {
+    // F1's marker, and F1's keycap as the metadata's lighting zone draws it.
+    let above_cap_centre = |marker: (f32, f32), cap: (f32, f32, f32), canvas: (u16, u16)| {
+        let (w, h) = (f32::from(canvas.0), f32::from(canvas.1));
+        let xs = [marker.0, marker.0 + 0.0435 * w, marker.0 + 0.087 * w];
+        let png = (u32::from(canvas.0), u32::from(canvas.1));
+        let asset = legacy_asset(&xs, marker.1, (w, h), png);
+        let (draw_w, draw_h) = keyboard_render_size(Some(&asset), 900., KEYBOARD_W);
+        let f1 = key_points(Some(&asset))[1];
+        let (left, top, side) = cap;
+        let scale = draw_w / w;
+        (
+            f1.x_frac * draw_w - (left + side / 2.) * scale,
+            f1.y_frac * draw_h - (top + side / 2.) * scale,
+        )
+    };
+    let full = above_cap_centre((285., 290.), (239., 295., 107.), (2760, 1600));
+    let bare = above_cap_centre((370., 300.), (311., 306., 140.), (3598, 1315));
+    assert!((full.0 - bare.0).abs() < 1., "{full:?} vs {bare:?}");
+    assert!((full.1 - bare.1).abs() < 1., "{full:?} vs {bare:?}");
+}
+
 /// The same depot's `metadata.json` is authored against a *different* render
 /// (the G512 banner).
 #[test]
@@ -696,8 +721,7 @@ fn legacy_asset(
         display_name: "G513".to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: PathBuf::from("/tmp/g513.png"),
-        hero_image_path: None,
-        glow: None,
+        gallery: crate::services::assets::GalleryRender::Missing,
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_image".to_string(),
@@ -728,8 +752,7 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         display_name: "MX Keys Mini".to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: PathBuf::from("/tmp/mx-keys-mini.png"),
-        hero_image_path: None,
-        glow: None,
+        gallery: crate::services::assets::GalleryRender::Missing,
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),
@@ -775,8 +798,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
         display_name: "MX Creative Keypad".to_string(),
         kind: Some(DeviceKind::Numpad),
         image_path: PathBuf::from("/tmp/mx-creative-keypad.png"),
-        hero_image_path: None,
-        glow: None,
+        gallery: crate::services::assets::GalleryRender::Missing,
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),

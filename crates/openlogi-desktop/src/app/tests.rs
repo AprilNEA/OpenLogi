@@ -1,3 +1,5 @@
+mod glow_review;
+
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
 use crate::services::assets::ResolvedAsset;
@@ -1612,8 +1614,7 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
         display_name: "MX Keys Mini".to_string(),
         kind: Some(DeviceKind::Keyboard),
         image_path: std::path::PathBuf::from("/tmp/mx-keys-mini.png"),
-        hero_image_path: None,
-        glow: None,
+        gallery: crate::services::assets::GalleryRender::Missing,
         metadata: openlogi_assets::Metadata::default(),
         image_size: crate::services::assets::ImageSize::new(1872, 728),
         side_view: None,
@@ -2231,4 +2232,114 @@ fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     assert!(!tabs.contains(&DetailTab::Keys));
     assert!(!tabs.contains(&DetailTab::Buttons) && !tabs.contains(&DetailTab::ActionsRing));
     assert!(tabs.contains(&DetailTab::Lighting));
+}
+
+#[gpui::test]
+fn lit_list_thumbnail_fits_minimum_window_at_125_percent(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, px, size};
+    use gpui_kit::component::Root;
+    use openlogi_core::config::{Config, DeviceViewMode, Lighting, UiScale};
+
+    use super::AppView;
+    use crate::services::assets::{AssetResolver, contain_fit_bounds, measured_aspect};
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::{AgentLink, AppState, Sources, tests::direct_inventory};
+
+    let _glow = glow_review::GLOBAL_GLOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+
+    // The G513's 2760×1600 canvas at a hundredth, with one see-through legend.
+    let assets = tempfile::tempdir().expect("asset root");
+    let depot = assets.path().join("g513");
+    std::fs::create_dir(&depot).expect("depot");
+    let render = depot.join("front.png");
+    image::RgbaImage::from_fn(276, 160, |x, y| {
+        let legend = (40..44).contains(&x) && (40..44).contains(&y);
+        image::Rgba([30, 30, 30, if legend { 0 } else { 255 }])
+    })
+    .save(&render)
+    .expect("write render");
+    std::fs::write(
+        assets.path().join("index.json"),
+        r#"{"schema_version":1,"devices":{"g513":{"modelId":"c33c","displayName":"G513",
+            "type":"KEYBOARD","asset_path":"v1/devices/g513/","files":[]}}}"#,
+    )
+    .expect("write index");
+
+    let mut inventory = direct_inventory([0x4f, 0x4c, 0x44, 0x01].into());
+    let keyboard = &mut inventory.paired[0];
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.codename = Some("G513".into());
+    keyboard.capabilities = Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard));
+    let model = keyboard
+        .model_info
+        .as_mut()
+        .expect("the fixture has a model");
+    model.model_ids = [0xc33c, 0, 0];
+    model.extended_model_id = 0;
+
+    let mut config = Config::default();
+    config.app_settings.device_view_mode = DeviceViewMode::List;
+    config.edit_device(
+        &openlogi_core::config::ConfigKey::legacy_model("unit:4f4c4401"),
+        |device| {
+            device.lighting = Some(Lighting {
+                enabled: true,
+                color: "ff2020".parse().expect("colour"),
+                brightness: openlogi_core::hid::Percent::MAX,
+            });
+        },
+    );
+
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::isolated(assets.path());
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(config, &resolver, commands)
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(
+                openlogi_ipc::SecureInput::Off,
+            )));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    let window_size = size(px(720.), px(680.));
+    cx.simulate_resize(window_size);
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    draw(cx);
+    draw(cx);
+
+    let aspect = measured_aspect(&render).expect("the drawn render is the one measured");
+    assert!((aspect - 1.725).abs() < 1e-4, "aspect {aspect}");
+    let image = cx
+        .debug_bounds("device-photo-render")
+        .expect("the thumbnail draws the render");
+    let glow = cx
+        .debug_bounds("device-photo-glow")
+        .expect("the thumbnail is lit");
+    assert_eq!(image, glow, "one stage for the render and its glow");
+    assert_eq!(image.size, size(px(120.), px(68.)));
+    let row = cx.debug_bounds("device-list-row").expect("the list row");
+    let drawn = contain_fit_bounds(image, aspect);
+    assert!(drawn.left() >= row.left() && drawn.right() <= row.right());
+    assert!(drawn.top() >= row.top() && drawn.bottom() <= row.bottom());
+    assert!(row.left() >= px(0.) && row.right() <= window_size.width);
+    assert!(row.bottom() <= window_size.height);
 }

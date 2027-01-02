@@ -3,6 +3,7 @@ use super::*;
 use openlogi_assets::DeviceEntry;
 use openlogi_core::device::{DeviceTransports, UnitId};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The bundle comes first when there are two roots, as in production.
 fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
@@ -399,7 +400,7 @@ fn resolves_left_handed_lift_for_business_b033_ext6() {
         .expect("left-handed Lift for Business should resolve without generic metadata");
     assert_eq!(asset.depot, depot);
     assert_eq!(asset.image_path, dir.join("front_ext_6.png"));
-    assert_eq!(asset.hero_image_path, Some(dir.join("front_ext_6.png")));
+    assert_eq!(asset.gallery, GalleryRender::SameAsDetail);
     assert_eq!(asset.image_size, ImageSize::new(860, 1256));
     let mut assignments = asset.metadata.assignments();
     let back = assignments.next().expect("left-hand back button hotspot");
@@ -763,7 +764,7 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.display_name, expected, "codename={codename:?}");
         assert_eq!(asset.depot, "g513");
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
-        assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
+        assert_eq!(asset.gallery, GalleryRender::SameAsDetail);
         assert_eq!(asset.image_size, ImageSize::new(300, 100));
         let canvas = asset.metadata.origin().expect("G512 metadata");
         assert_eq!((canvas.width, canvas.height), (300., 100.));
@@ -1029,10 +1030,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
         asset.image_path.file_name().expect("image has a file name"),
         "front.png"
     );
-    assert_eq!(
-        asset.hero_image_path.as_deref(),
-        Some(asset.image_path.as_path())
-    );
+    assert_eq!(asset.gallery, GalleryRender::SameAsDetail);
     assert_eq!(asset.image_size, ImageSize::new(300, 150));
     assert_eq!(asset.kind, Some(DeviceKind::Camera));
     assert_eq!(asset.metadata.assignments().count(), 0);
@@ -1312,7 +1310,7 @@ fn an_encrypted_colour_variant_is_drawn_as_the_base_model() {
         .resolve(&g502_lightspeed(2), None)
         .expect("the purple G502 LIGHTSPEED resolves");
     assert_eq!(asset.image_path, dir.join("front.png"));
-    assert_eq!(asset.hero_image_path, Some(dir.join("front.png")));
+    assert_eq!(asset.gallery, GalleryRender::SameAsDetail);
     assert_eq!(asset.image_size, ImageSize::new(1391, 2700));
     let side = asset.side_view.as_ref().expect("the side view");
     assert_eq!(side.image_path, dir.join("side.png"));
@@ -1830,4 +1828,20 @@ fn ready_image_requests_do_not_read_source() {
         "repeated Ready requests must not re-read or hash the source file"
     );
     assert_eq!(cache.decode_count(&png_path), 1);
+}
+
+#[test]
+fn gallery_render_is_distinct_only_for_another_file() {
+    let detail = Path::new("side.png");
+    let front = PathBuf::from("front.png");
+    assert_eq!(GalleryRender::new(detail, None), GalleryRender::Missing);
+    assert_eq!(
+        GalleryRender::new(detail, Some(detail.to_path_buf())),
+        GalleryRender::SameAsDetail,
+        "a shared render is never a distinct one"
+    );
+    assert_eq!(
+        GalleryRender::new(detail, Some(front.clone())),
+        GalleryRender::Distinct { path: front }
+    );
 }
