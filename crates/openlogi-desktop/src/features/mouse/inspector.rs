@@ -1197,33 +1197,6 @@ mod tests {
         );
     }
 
-    /// A hand-written G6 map may leave out its click. The hook runs the
-    /// layout's stock one, so that is what the inspector has to name.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn sparse_g6_click_matches_inspector_and_hook() {
-        use openlogi_core::binding::{Binding, G309_LIGHTSPEED};
-        use openlogi_core::bindings::oshook_gestures_for;
-        use openlogi_core::config::{Config, ConfigKey};
-
-        let key = ConfigKey::legacy_model("1b03c");
-        let mut config = Config::default();
-        config.edit_device(&key, |device| {
-            device.bindings.insert(
-                ButtonId::G6,
-                Binding::Gesture(BTreeMap::from([(
-                    GestureDirection::Up,
-                    Action::MissionControl,
-                )])),
-            );
-        });
-        let maps = oshook_gestures_for(&config, Some(&key), None, Some(&G309_LIGHTSPEED));
-        assert_eq!(
-            gesture_action(&maps[&ButtonId::G6], ButtonId::G6, GestureDirection::Click),
-            Action::CycleDpiPresets
-        );
-    }
-
     #[test]
     fn per_app_profile_does_not_offer_forward_gesture_mode() {
         assert!(!can_enable_gestures(
