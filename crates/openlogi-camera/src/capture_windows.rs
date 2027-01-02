@@ -49,6 +49,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 
 pub use crate::capture_types::{CaptureError, Frame};
+use crate::capture_types::{bgra_byte_len, strided_bgra_span};
 use crate::com_windows::{ComApartment, MediaFoundation};
 use crate::mf_formats::{self, NativeFormat};
 use crate::stream_mode::whole_fps;
@@ -437,9 +438,11 @@ fn open_reader(
         let size = current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(setup_err)?;
         let width = (size >> 32) as u32;
         let height = (size & 0xFFFF_FFFF) as u32;
-        let stride = current
-            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-            .map_or_else(|_| width.cast_signed() * 4, u32::cast_signed);
+        let stride = match current.GetUINT32(&MF_MT_DEFAULT_STRIDE) {
+            Ok(stride) => stride.cast_signed(),
+            Err(_) => default_bgra_stride(width)
+                .ok_or_else(|| setup_err("negotiated frame width overflows stride"))?,
+        };
         cancellation.checkpoint()?;
         Ok((
             reader,
@@ -648,6 +651,13 @@ fn device_instance(interface_path: &str) -> &str {
     interface_path.split("#{").next().unwrap_or(interface_path)
 }
 
+/// Fallback byte stride when Media Foundation omits `MF_MT_DEFAULT_STRIDE`.
+fn default_bgra_stride(width: u32) -> Option<i32> {
+    width
+        .checked_mul(4)
+        .and_then(|bytes| i32::try_from(bytes).ok())
+}
+
 /// Returns `false` for a malformed buffer; only a published frame returns
 /// `true`.
 fn store_frame(
@@ -656,21 +666,26 @@ fn store_frame(
     len: usize,
     hint: StrideHint,
 ) -> Result<bool, CaptureError> {
-    let (width, height) = (hint.width as usize, hint.height as usize);
-    let row_bytes = width * 4;
-    let stride = hint.stride.unsigned_abs() as usize;
-    if width == 0
-        || height == 0
-        || data.is_null()
-        || stride < row_bytes
-        || stride * (height - 1) + row_bytes > len
-    {
+    if data.is_null() {
         return Ok(false);
     }
-    let mut bgra = vec![0u8; row_bytes * height];
+    let (width, height) = (hint.width as usize, hint.height as usize);
+    let stride = hint.stride.unsigned_abs() as usize;
+    let Some((row_bytes, required_len)) = strided_bgra_span(width, height, stride) else {
+        return Ok(false);
+    };
+    let Some(bgra_bytes) = bgra_byte_len(hint.width, hint.height) else {
+        return Ok(false);
+    };
+    if required_len > len {
+        return Ok(false);
+    }
+    let mut bgra = vec![0u8; bgra_bytes];
     for y in 0..height {
         let src_row = if hint.stride < 0 { height - 1 - y } else { y };
-        // SAFETY: both row offsets are bounds-checked against `len` above.
+        // SAFETY: `strided_bgra_span` and `bgra_byte_len` verified with checked
+        // arithmetic that every source and destination row stays within `len`
+        // and `bgra.len()` without overflowing `isize`, and `data` is non-null.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.add(src_row * stride),
@@ -727,8 +742,8 @@ mod tests {
     };
 
     use super::{
-        CaptureError, SetupCancellation, Shared, StrideHint, capture_err, device_instance,
-        pump_frames, setup_err, store_frame, store_sample,
+        CaptureError, SetupCancellation, Shared, StrideHint, capture_err, default_bgra_stride,
+        device_instance, pump_frames, setup_err, store_frame, store_sample,
     };
 
     const HINT: StrideHint = StrideHint {
@@ -987,5 +1002,62 @@ mod tests {
     #[test]
     fn path_without_interface_guid_is_returned_whole() {
         assert_eq!(device_instance("not-a-device-path"), "not-a-device-path");
+    }
+
+    #[test]
+    fn store_frame_rejects_malformed_and_overflowing_geometry() {
+        let shared = shared();
+        let mut pixels = PIXELS;
+        for bad in [
+            StrideHint {
+                width: 0,
+                height: 2,
+                stride: 8,
+            },
+            StrideHint {
+                width: 2,
+                height: 0,
+                stride: 8,
+            },
+            StrideHint {
+                width: 2,
+                height: 2,
+                stride: 4,
+            },
+            StrideHint {
+                width: 0x4000_0001,
+                height: 1,
+                stride: 4,
+            },
+            StrideHint {
+                width: 16,
+                height: 65_537,
+                stride: 65_536,
+            },
+            StrideHint {
+                width: 16_384,
+                height: 65_536,
+                stride: 65_536,
+            },
+            StrideHint {
+                width: u32::MAX,
+                height: u32::MAX,
+                stride: i32::MIN,
+            },
+        ] {
+            let stored = store_frame(&shared, pixels.as_mut_ptr(), pixels.len(), bad).unwrap();
+            assert!(!stored);
+        }
+        assert!(shared.latest.lock().unwrap().is_none());
+        assert_eq!(shared.generation.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn default_bgra_stride_rejects_widths_that_overflow_i32() {
+        assert_eq!(default_bgra_stride(0), Some(0));
+        assert_eq!(default_bgra_stride(1920), Some(7680));
+        assert_eq!(default_bgra_stride(0x1FFF_FFFF), Some(2_147_483_644));
+        assert_eq!(default_bgra_stride(0x2000_0000), None);
+        assert_eq!(default_bgra_stride(u32::MAX), None);
     }
 }

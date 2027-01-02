@@ -59,6 +59,7 @@ use objc2_core_video::{
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
 pub use crate::capture_types::{CaptureError, Frame};
+use crate::capture_types::{copy_strided_bgra, strided_bgra_span};
 use crate::macos::formats::{self, FrameTiming, Selection};
 use crate::macos::video_media_type;
 use crate::{CameraAuthorization, StreamMode, StreamModes};
@@ -111,46 +112,32 @@ unsafe fn copy_frame(pixels: &CVPixelBuffer, target_width: Option<NonZeroU32>) -
     let bytes_per_row = CVPixelBufferGetBytesPerRow(pixels);
     let width = CVPixelBufferGetWidth(pixels);
     let height = CVPixelBufferGetHeight(pixels);
-    let step = target_width.map_or(1, |target| width.div_ceil(target.get() as usize).max(1));
-    let out_w = width / step;
-    let out_h = height / step;
-    if base.is_null() || out_w == 0 || out_h == 0 {
+    // SAFETY: `pixels` is locked for the call and exposes `width x height`
+    // 32BGRA pixels at `bytes_per_row` stride when `base` is non-null.
+    unsafe { copy_frame_from_raw(base, width, height, bytes_per_row, target_width) }
+}
+
+/// Validates raw pixel-buffer geometry before forming a slice and copying.
+///
+/// # Safety
+/// When `base` is non-null and `strided_bgra_span(width, height, bytes_per_row)`
+/// returns `Some((_, required))`, `base` must be valid for reads of `required`
+/// bytes for the duration of the call.
+unsafe fn copy_frame_from_raw(
+    base: *const u8,
+    width: usize,
+    height: usize,
+    bytes_per_row: usize,
+    target_width: Option<NonZeroU32>,
+) -> Option<Frame> {
+    if base.is_null() {
         return None;
     }
-    let mut bgra = vec![0u8; out_w * out_h * 4];
-    let dst = bgra.as_mut_ptr();
-    for oy in 0..out_h {
-        // SAFETY: `oy * step < height`, so the row starts inside the buffer.
-        let row = unsafe { base.add(oy * step * bytes_per_row) };
-        if step == 1 {
-            // Source is already BGRA (kCVPixelFormatType_32BGRA) — one memcpy
-            // per row, skipping any driver row padding.
-            // SAFETY: a row holds at least `width * 4` bytes, `out_w == width`,
-            // and `bgra` holds `out_h` rows of `out_w * 4`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(row, dst.add(oy * out_w * 4), out_w * 4);
-            }
-        } else {
-            for ox in 0..out_w {
-                let out = (oy * out_w + ox) * 4;
-                // SAFETY: `ox * step < width` and `out` is a whole pixel inside
-                // `bgra`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(row.add(ox * step * 4), dst.add(out), 4);
-                }
-            }
-        }
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "CoreVideo reports sensor-sized dimensions, divided down again by `step`"
-    )]
-    let frame = Frame {
-        width: out_w as u32,
-        height: out_h as u32,
-        bgra,
-    };
-    Some(frame)
+    let (_, required) = strided_bgra_span(width, height, bytes_per_row)?;
+    // SAFETY: caller guarantees `base` is readable for `required` bytes when
+    // geometry is valid, and `strided_bgra_span` checked `required <= isize::MAX`.
+    let src = unsafe { std::slice::from_raw_parts(base, required) };
+    copy_strided_bgra(src, width, height, bytes_per_row, target_width)
 }
 
 define_class!(
@@ -665,5 +652,61 @@ mod tests {
         // The finalizer runs asynchronously, on the queue's target queue.
         let outcome = on_release.recv_timeout(Duration::from_secs(5));
         assert_eq!(outcome, Ok(()), "the queue outlived its output");
+    }
+
+    #[test]
+    fn copy_frame_rejects_short_source_stride() {
+        let buf = [0xAAu8; 32];
+        // SAFETY: `strided_bgra_span` rejects null and short strides before any read.
+        assert!(unsafe { copy_frame_from_raw(std::ptr::null(), 2, 2, 8, None) }.is_none());
+        // SAFETY: `bytes_per_row` (12) < `width * 4` (16), so no pointer dereference occurs.
+        assert!(unsafe { copy_frame_from_raw(buf.as_ptr(), 4, 2, 12, None) }.is_none());
+        // SAFETY: `10x2` at `target_width = 2` yields `out_h = 0` after `strided_bgra_span` passes;
+        // provide full 80-byte buffer so the slice precondition holds.
+        let wide = [0xBBu8; 80];
+        assert!(
+            unsafe { copy_frame_from_raw(wide.as_ptr(), 10, 2, 40, NonZeroU32::new(2)) }.is_none()
+        );
+    }
+
+    #[test]
+    fn copy_frame_copies_padded_and_downsampled_rows() {
+        // Padded 2x2 frame (12-byte stride, 4 padding bytes per row).
+        let padded: [u8; 20] = [
+            1, 2, 3, 4, 5, 6, 7, 8, 0xFE, 0xFE, 0xFE, 0xFE, // row 0 + pad
+            9, 10, 11, 12, 13, 14, 15, 16, // row 1 (no trailing pad required)
+        ];
+        // SAFETY: `padded` has exact required span `(2 - 1) * 12 + 8 = 20` bytes.
+        let full =
+            unsafe { copy_frame_from_raw(padded.as_ptr(), 2, 2, 12, None) }.expect("padded frame");
+        assert_eq!(full.width, 2);
+        assert_eq!(full.height, 2);
+        assert_eq!(
+            full.bgra,
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+
+        // Downsampled 4x4 padded frame (20-byte stride, `target_width = 2` -> `step = 2`).
+        let stride = 20usize;
+        let mut src = vec![0xCCu8; 4 * stride];
+        for y in 0..4u8 {
+            for x in 0..4u8 {
+                let off = usize::from(y) * stride + usize::from(x) * 4;
+                src[off..off + 4].copy_from_slice(&[x, y, 0x80, 0xFF]);
+            }
+        }
+        // SAFETY: `src` holds all `4 * 20` bytes (`>= required = 76`).
+        let decimated =
+            unsafe { copy_frame_from_raw(src.as_ptr(), 4, 4, stride, NonZeroU32::new(2)) }
+                .expect("downsampled frame");
+        assert_eq!(decimated.width, 2);
+        assert_eq!(decimated.height, 2);
+        assert_eq!(
+            decimated.bgra,
+            vec![
+                0, 0, 0x80, 0xFF, 2, 0, 0x80, 0xFF, // out row 0
+                0, 2, 0x80, 0xFF, 2, 2, 0x80, 0xFF, // out row 1
+            ]
+        );
     }
 }

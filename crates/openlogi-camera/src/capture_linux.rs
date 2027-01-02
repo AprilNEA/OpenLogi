@@ -35,6 +35,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
+use crate::capture_types::bgra_byte_len;
 pub use crate::capture_types::{CaptureError, Frame};
 use crate::stream_mode::DEFAULT_RESOLUTION;
 use crate::{CameraAuthorization, StreamMode, StreamModes, VideoSize, linux};
@@ -454,7 +455,7 @@ fn decode_mjpeg(buffer: &[u8]) -> Option<Frame> {
     let (width, height) = (u32::from(info.width), u32::from(info.height));
 
     // A frame whose payload doesn't match its header is a torn capture.
-    if bgra.len() < (width as usize) * (height as usize) * 4 {
+    if bgra.len() < bgra_byte_len(width, height)? {
         return None;
     }
 
@@ -470,13 +471,14 @@ fn decode_mjpeg(buffer: &[u8]) -> Option<Frame> {
 /// Coefficients are scaled by 256 so the whole conversion is integer work; at
 /// 720p30 this runs per pixel on the capture thread.
 fn decode_yuyv(buffer: &[u8], width: u32, height: u32) -> Option<Frame> {
-    let pixels = (width as usize).checked_mul(height as usize)?;
-    if buffer.len() < pixels * 2 {
+    let bgra_bytes = bgra_byte_len(width, height)?;
+    let yuyv_bytes = bgra_bytes / 2;
+    if buffer.len() < yuyv_bytes {
         return None;
     }
 
-    let mut bgra = vec![0u8; pixels * 4];
-    for (pair, out) in buffer[..pixels * 2]
+    let mut bgra = vec![0u8; bgra_bytes];
+    for (pair, out) in buffer[..yuyv_bytes]
         .as_chunks::<4>()
         .0
         .iter()
@@ -553,6 +555,24 @@ mod tests {
     fn yuyv_rejects_a_short_buffer() {
         // One byte short of a single 2x1 macropixel.
         assert!(decode_yuyv(&[0; 3], 2, 1).is_none());
+    }
+
+    #[test]
+    fn yuyv_rejects_zero_dimensions() {
+        assert!(decode_yuyv(&[], 0, 0).is_none());
+        assert!(decode_yuyv(&[], 0, 100).is_none());
+        assert!(decode_yuyv(&[], 100, 0).is_none());
+    }
+
+    #[test]
+    fn yuyv_rejects_overflowing_dimensions() {
+        // 0x8000_8000 * 0xFFFF_0001 = 2^63 + 32768 fits in u64, while * 2
+        // overflows (panicking in debug or wrapping to 65_536 in release).
+        let buf = vec![0u8; 65_536];
+        assert!(decode_yuyv(&buf, 0x8000_8000, 0xFFFF_0001).is_none());
+        assert!(decode_yuyv(&[], 0x8000_0000, 0x8000_0000).is_none());
+        assert!(decode_yuyv(&[], 0x4000_0000, 0x8000_0000).is_none());
+        assert!(decode_yuyv(&[], u32::MAX, u32::MAX).is_none());
     }
 
     #[test]
