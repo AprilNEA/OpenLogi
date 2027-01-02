@@ -342,9 +342,10 @@ fn app_switch_republishes_capture_plans() {
 }
 
 #[test]
-fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
+fn app_switch_cancels_only_the_buttons_whose_binding_changed() {
+    let key = ConfigKey::legacy_model("a");
     let mut config = Config::default();
-    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+    config.edit_device(&key, |device| {
         device.set_per_app_binding(&"editor".into(), ButtonId::Back, Some(Action::Undo));
     });
     let mut orch = orchestrator(config);
@@ -352,10 +353,95 @@ fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     orch.rebuild();
     // No profile on either side: a desktop-switch gesture changing the front
     // app must not end its own hold (#1634).
-    assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("finder".into()))));
-    assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
-    assert!(orch.set_current_app(Some(ForegroundApp::unnamed("editor".into()))));
-    assert!(orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
+    assert!(
+        orch.set_current_app(Some(ForegroundApp::unnamed("finder".into())))
+            .is_empty()
+    );
+    assert!(
+        orch.set_current_app(Some(ForegroundApp::unnamed("safari".into())))
+            .is_empty()
+    );
+    // Entering or leaving a profile that overrides only Back invalidates Back,
+    // not an unchanged gesture button (#2835).
+    for app in ["editor", "safari"] {
+        let invalidation = orch.set_current_app(Some(ForegroundApp::unnamed(app.into())));
+        assert!(invalidation.cancels_hook(ButtonId::Back, crate::runtime::PressLayer::Normal));
+        assert!(invalidation.cancels_device(
+            &key,
+            ButtonId::Back,
+            crate::runtime::PressLayer::Normal
+        ));
+        assert!(
+            !invalidation.cancels_hook(ButtonId::GestureButton, crate::runtime::PressLayer::Normal)
+        );
+        assert!(!invalidation.cancels_device(
+            &key,
+            ButtonId::GestureButton,
+            crate::runtime::PressLayer::Normal
+        ));
+    }
+}
+
+#[test]
+fn pointer_mode_focus_switch_does_not_invalidate_mouse_over_another_window() {
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let key = ConfigKey::legacy_model("a");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.set_per_app_binding(&"editor".into(), ButtonId::Back, Some(Action::Undo));
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("a", 1, true)];
+    orch.rebuild();
+    let window = PointerTarget::Window {
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
+        window_id: 7,
+    };
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("browser".into())),
+        target: window,
+    });
+    // The mouse follows the hovered window (`browser`), so focusing `editor`
+    // does not change any effective mouse binding.
+    let invalidation = orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    assert!(invalidation.is_empty());
+}
+
+#[test]
+fn dropping_gshift_in_app_profile_invalidates_only_shifted_layer_for_unchanged_buttons() {
+    use crate::runtime::PressLayer;
+    use openlogi_core::binding::LongPressBinding;
+
+    let key = ConfigKey::legacy_model("a");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::GShift));
+        device.bindings.insert(
+            ButtonId::Forward,
+            Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste)),
+        );
+        device.set_gshift_binding(ButtonId::Forward, Some(Action::Redo));
+        device.set_per_app_binding(&"editor".into(), ButtonId::Back, Some(Action::Undo));
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("a", 1, true)];
+    orch.rebuild();
+
+    let invalidation = orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    assert!(invalidation.cancels_hook(ButtonId::Back, PressLayer::Normal));
+    assert!(invalidation.cancels_device(&key, ButtonId::Back, PressLayer::Normal));
+    // G-Shift ceased to be active in `editor`, so shifted Forward must be
+    // canceled on both OS-hook and HID++ layers, while an unshifted Forward
+    // press (G-Shift configured but not held) stays alive.
+    assert!(invalidation.cancels_hook(ButtonId::Forward, PressLayer::Shifted));
+    assert!(invalidation.cancels_device(&key, ButtonId::Forward, PressLayer::Shifted));
+    assert!(!invalidation.cancels_hook(ButtonId::Forward, PressLayer::Normal));
+    assert!(!invalidation.cancels_device(&key, ButtonId::Forward, PressLayer::Normal));
+    assert!(!invalidation.cancels_hook(ButtonId::GestureButton, PressLayer::Normal));
+    assert!(!invalidation.cancels_device(&key, ButtonId::GestureButton, PressLayer::Normal));
 }
 
 #[test]

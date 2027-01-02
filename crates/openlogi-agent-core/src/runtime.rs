@@ -10,7 +10,7 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_core::hid::HostSlot;
 use tracing::{debug, info, warn};
 
+pub use self::button::{AppSwitchInvalidation, PressLayer};
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
@@ -867,10 +868,11 @@ impl ActionDispatcher {
         device: Option<&openlogi_hook::EventDevice>,
         button: ButtonId,
         binding: Option<&Binding>,
+        layer: PressLayer,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(device, button, binding, target)
+            .try_hook_down_with_target(device, button, binding, layer, target)
     }
 
     pub(crate) fn try_hook_button_up(
@@ -925,12 +927,14 @@ impl ActionDispatcher {
         session: &HidppSessionId,
         button: ButtonId,
         binding: Option<&Binding>,
+        layer: PressLayer,
         pointer: Option<PointerPress>,
     ) -> Option<PressToken> {
         self.buttons.try_hidpp_down(
             session,
             button,
             binding,
+            layer,
             ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid),
         )
     }
@@ -959,8 +963,27 @@ impl ActionDispatcher {
         self.buttons.cancel_hidpp_session(session);
     }
 
+    pub(crate) fn end_hidpp_session(&self, session: &HidppSessionId) {
+        self.buttons.end_hidpp_session(session);
+    }
+
+    pub(crate) fn cancel_hidpp_buttons(
+        &self,
+        session: &HidppSessionId,
+        buttons: &BTreeSet<(ButtonId, PressLayer)>,
+    ) {
+        self.buttons.cancel_hidpp_buttons(session, buttons);
+    }
+
     pub(crate) fn cancel_hidpp_g_keys(&self, session: &HidppSessionId) {
         self.buttons.cancel_hidpp_g_keys(session);
+    }
+
+    /// Cancels only the active button presses whose effective binding changed
+    /// across a foreground application switch, keeping unrelated holds (such as
+    /// gesture swipes crossing Spaces) alive (#2835).
+    pub fn cancel_app_switch_buttons(&self, invalidation: &AppSwitchInvalidation) {
+        self.buttons.cancel_app_switch(invalidation);
     }
 
     /// Events already queued under the old generation are ignored even if they

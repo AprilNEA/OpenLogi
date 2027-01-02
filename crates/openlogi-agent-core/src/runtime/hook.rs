@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use super::button::PressControl;
 use super::scroll::ScrollInputHandle;
 use super::{
-    ActionDispatchTarget, ActionDispatcher, PointerPress, PointerSelection, PressToken,
+    ActionDispatchTarget, ActionDispatcher, PointerPress, PointerSelection, PressLayer, PressToken,
     log_bound_action,
 };
 use crate::event_monitor::SharedEventMonitor;
@@ -62,14 +62,16 @@ impl HookMaps {
             .and_then(|_| self.shift_bindings.get(&id))
     }
 
-    /// The `bool` is whether `id` is a gesture button.
-    fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool) {
+    /// Returns the resolved binding, whether `id` is a gesture button, and
+    /// which layer (`Normal` or `Shifted`) produced that binding.
+    fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool, PressLayer) {
         if let Some(binding) = self.shift_binding(id) {
-            return (Some(binding.clone()), false);
+            return (Some(binding.clone()), false, PressLayer::Shifted);
         }
         (
             self.bindings.get(&id).cloned(),
             self.gestures.contains_key(&id),
+            PressLayer::Normal,
         )
     }
 
@@ -476,16 +478,19 @@ fn handle_button(
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-            )
-        });
+    let (binding, is_gesture, layer, pointer, diverted) =
+        hooks
+            .try_read()
+            .map_or((None, false, PressLayer::Normal, None, None), |maps| {
+                let (binding, is_gesture, layer) = maps.press_binding(id);
+                (
+                    binding,
+                    is_gesture,
+                    layer,
+                    maps.pointer_press(id),
+                    maps.diverted_press(id, device),
+                )
+            });
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
@@ -493,6 +498,7 @@ fn handle_button(
             device,
             binding,
             is_gesture,
+            layer,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
             dispatcher,
         ),
@@ -525,6 +531,7 @@ fn start_press(
     device: Option<&EventDevice>,
     binding: Option<Binding>,
     is_gesture: bool,
+    layer: PressLayer,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
@@ -541,7 +548,7 @@ fn start_press(
                     dispatcher.cancel_stale_hook_press(stale);
                 }
                 return dispatcher
-                    .try_hook_button_down(device, id, None, target)
+                    .try_hook_button_down(device, id, None, PressLayer::Normal, target)
                     .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
                         hold: GestureHold::new(press, now),
                     });
@@ -550,7 +557,7 @@ fn start_press(
     }
     let accepted = binding.and_then(|binding| {
         (!binding_is_native_click(id, &binding))
-            .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), target))
+            .then(|| dispatcher.try_hook_button_down(device, id, Some(&binding), layer, target))
             .flatten()
     });
     if let Some(press) = accepted {

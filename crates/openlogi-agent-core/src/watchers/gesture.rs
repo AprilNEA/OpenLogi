@@ -39,9 +39,7 @@ use tracing::{debug, warn};
 
 use self::dispatch::{InputDispatcher, LiveDrags, SharedDragOutput};
 use super::capture_manager::{self, CaptureManager, ManagerInputs, OwedRestore, PendingRestore};
-use super::capture_session::{
-    CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
-};
+use super::capture_session::{CaptureRecovery, CaptureSession, CaptureSlot, settle_capture_task};
 use super::retry::{RETRY_DELAY, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::capture_plan::{
@@ -81,6 +79,11 @@ impl GestureOutputs {
 
     fn cancel_session(&self, session: &HidppSessionId) {
         self.actions.cancel_hidpp_session(session);
+        self.scroll.cancel_hidpp_session(session);
+    }
+
+    fn end_session(&self, session: &HidppSessionId) {
+        self.actions.end_hidpp_session(session);
         self.scroll.cancel_hidpp_session(session);
     }
 
@@ -304,44 +307,22 @@ fn wanted_sessions<'a>(
         .collect()
 }
 
-/// The plans may still differ in the pointer context they were selected for.
-fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
-    let DispatchPlan {
-        config_key,
-        bindings,
-        gesture_bindings,
-        side_gesture_bindings,
-        thumbwheel_sensitivity,
-        invert_wheel,
-        momentum,
-        pointer: _,
-        shift_bindings,
-    } = a;
-    *config_key == b.config_key
-        && *bindings == b.bindings
-        && *gesture_bindings == b.gesture_bindings
-        && *side_gesture_bindings == b.side_gesture_bindings
-        && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
-        && *invert_wheel == b.invert_wheel
-        && *momentum == b.momentum
-        && *shift_bindings == b.shift_bindings
-}
-
 fn reconcile_session(
     session: &mut RunningSession,
     wanted: Option<(&CaptureTarget, &DispatchPlan)>,
     dispatcher: &mut InputDispatcher,
 ) {
-    // A swipe that switches desktops moves the pointer onto another window,
-    // republishing an otherwise identical plan. Keep the hold so the same
-    // press can chain further swipes (#1634).
-    let pointer_only = wanted.is_some_and(|(_, plan)| same_bindings(session.dispatch(), plan));
-    if session.reconcile_with(wanted, stop_for_target_change) == ReconcileAction::DispatchChanged {
-        if !pointer_only {
+    // A swipe that switches desktops moves the pointer onto another window or
+    // app profile. Cancel only controls whose effective dispatch changed so a
+    // held gesture can keep chaining swipes (#1634, #2835).
+    if let Some(previous) = session.reconcile_replacing(wanted, stop_for_target_change) {
+        if previous.config_key == session.dispatch().config_key {
+            dispatcher.reconcile_dispatch(session.id(), &previous, session.dispatch());
+        } else {
             dispatcher.cancel_session(session.id());
+            let config_key = session.dispatch().config_key.clone();
+            session.rekey(&config_key);
         }
-        let config_key = session.dispatch().config_key.clone();
-        session.rekey(&config_key);
     }
 }
 
@@ -712,7 +693,7 @@ impl CaptureManager for GestureManagerState {
                     return false;
                 };
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
-                self.input_dispatcher.cancel_session(&dispatch_session);
+                self.input_dispatcher.end_session(&dispatch_session);
                 if unexpected && device_io_allowed {
                     warn!(
                         key = key.as_str(),

@@ -9,12 +9,12 @@
 //! The agent cycles the configured DPI presets without probing capabilities;
 //! the hardware writer resolves each requested DPI against the sensor.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::app::{AppId, ForegroundApp};
-use openlogi_core::binding::KeypadPage;
+use openlogi_core::app::{AppContext, AppId, ForegroundApp};
+use openlogi_core::binding::{Binding, ButtonId, KeypadPage};
 use openlogi_core::config::{Config, ConfigKey, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
@@ -25,9 +25,12 @@ use openlogi_ipc::LockKeyChange;
 use tracing::{debug, info};
 
 use crate::action_ring::ActionRingSessionSpec;
+use crate::capture_plan::{buttons_unlike_focus, shift_bindings_for};
 use crate::hardware::{HardwareContext, KeptOsLayouts};
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
+use crate::runtime::hook::HookMaps;
+use crate::runtime::{AppSwitchInvalidation, PressLayer};
 
 mod devices;
 mod inventory;
@@ -313,29 +316,159 @@ impl Orchestrator {
     /// republishing for it could restart a capture session (a plan's divert set is
     /// part of its identity) over nothing. The observable cell still gets the whole
     /// value — it dedupes on its own, and its recent list is the only source a
-    /// client has for these identifiers. Returns whether active button lifecycles
-    /// must be canceled.
-    pub fn set_current_app(&mut self, app: Option<ForegroundApp>) -> bool {
+    /// client has for these identifiers. Returns the buttons whose effective
+    /// binding changed so active lifecycles on other buttons stay alive (#2835).
+    pub fn set_current_app(&mut self, app: Option<ForegroundApp>) -> AppSwitchInvalidation {
         let id = app.as_ref().map(|app| app.id.clone());
         self.observable.set_foreground(app);
         if id == self.current_app {
+            return AppSwitchInvalidation::default();
+        }
+        let previous_hook = self.hook_maps_for(self.current_device());
+        let previous_mouse_app = self.mouse_context().0.cloned();
+        let previous_app = std::mem::replace(&mut self.current_app, id);
+        let next_hook = self.hook_maps_for(self.current_device());
+        let next_mouse_app = self.mouse_context().0.cloned();
+        let invalidation = self.app_switch_invalidation(
+            &previous_hook,
+            &next_hook,
+            previous_app.as_ref(),
+            previous_mouse_app.as_ref(),
+            next_mouse_app.as_ref(),
+        );
+        self.publish_hook_maps(next_hook);
+        self.publish_device_runtime();
+        invalidation
+    }
+
+    /// Only buttons whose effective binding actually changed between the old
+    /// and new application profiles are invalidated. Keeping unchanged holds
+    /// alive lets a gesture button keep swiping across desktop/app boundaries
+    /// even when the app profile overrides unrelated buttons (#1634, #2835).
+    fn app_switch_invalidation(
+        &self,
+        previous_hook: &HookMaps,
+        next_hook: &HookMaps,
+        previous_app: Option<&AppId>,
+        previous_mouse_app: Option<&AppId>,
+        next_mouse_app: Option<&AppId>,
+    ) -> AppSwitchInvalidation {
+        let mut hook_buttons = BTreeSet::new();
+        for &button in previous_hook
+            .bindings
+            .keys()
+            .chain(next_hook.bindings.keys())
+            .chain(previous_hook.gestures.keys())
+            .chain(next_hook.gestures.keys())
+        {
+            if previous_hook.bindings.get(&button) != next_hook.bindings.get(&button)
+                || previous_hook.gestures.get(&button) != next_hook.gestures.get(&button)
+            {
+                hook_buttons.insert((button, PressLayer::Normal));
+            }
+        }
+        for &button in previous_hook
+            .shift_bindings
+            .keys()
+            .chain(next_hook.shift_bindings.keys())
+        {
+            if previous_hook.shift_bindings.get(&button) != next_hook.shift_bindings.get(&button) {
+                hook_buttons.insert((button, PressLayer::Shifted));
+            }
+        }
+        if let Some(selected_key) = previous_hook.selected_device.as_ref()
+            && self.gshift_dropped(selected_key, previous_mouse_app, next_mouse_app)
+        {
+            hook_buttons.extend(
+                previous_hook
+                    .shift_bindings
+                    .iter()
+                    .filter(|&(button, shifted)| {
+                        next_hook.gestures.contains_key(button)
+                            || next_hook.bindings.get(button) != Some(shifted)
+                    })
+                    .map(|(&button, _)| (button, PressLayer::Shifted)),
+            );
+        }
+
+        let mut device_buttons = BTreeMap::new();
+        for key in self.config.devices.keys() {
+            let mut has_mouse = false;
+            let mut has_keyboard = false;
+            for dev in self.devices.iter().filter(|dev| dev.config_key == *key) {
+                if dev.kind.is_keyboard_family() {
+                    has_keyboard = true;
+                } else {
+                    has_mouse = true;
+                }
+            }
+            let mut changed = BTreeSet::new();
+            if has_mouse {
+                changed.extend(self.changed_device_buttons(
+                    key,
+                    previous_mouse_app,
+                    next_mouse_app,
+                ));
+            }
+            if has_keyboard || !has_mouse {
+                changed.extend(self.changed_device_buttons(
+                    key,
+                    previous_app,
+                    self.current_app.as_ref(),
+                ));
+            }
+            if !changed.is_empty() {
+                device_buttons.insert(key.clone(), changed);
+            }
+        }
+
+        AppSwitchInvalidation::new(hook_buttons, device_buttons)
+    }
+
+    fn gshift_dropped(
+        &self,
+        key: &ConfigKey,
+        previous_app: Option<&AppId>,
+        next_app: Option<&AppId>,
+    ) -> bool {
+        if previous_app == next_app {
             return false;
         }
-        let previous = std::mem::replace(&mut self.current_app, id);
-        self.publish_hook_maps(self.hook_maps_for(self.current_device()));
-        self.publish_device_runtime();
-        // Only a per-app override on either side changes what a held button
-        // resolves to. Without one, keep the hold: a gesture that switches
-        // desktops changes the front app and must not end its own hold (#1634).
-        let overridden = |app: Option<&AppId>| {
-            app.is_some_and(|app| {
-                self.config
-                    .devices
-                    .keys()
-                    .any(|key| self.config.has_app_override(key, app))
-            })
-        };
-        overridden(previous.as_ref()) || overridden(self.current_app.as_ref())
+        let before = self
+            .config
+            .effective_bindings(key, previous_app.map(AppContext::Foreground));
+        let after = self
+            .config
+            .effective_bindings(key, next_app.map(AppContext::Foreground));
+        before.iter().any(|(button, binding)| {
+            binding.is_gshift() && !after.get(button).is_some_and(Binding::is_gshift)
+        })
+    }
+
+    fn changed_device_buttons(
+        &self,
+        key: &ConfigKey,
+        previous_app: Option<&AppId>,
+        next_app: Option<&AppId>,
+    ) -> BTreeSet<(ButtonId, PressLayer)> {
+        let mut changed: BTreeSet<(ButtonId, PressLayer)> =
+            buttons_unlike_focus(&self.config, Some(key), previous_app, next_app)
+                .into_iter()
+                .map(|button| (button, PressLayer::Normal))
+                .collect();
+        if self.gshift_dropped(key, previous_app, next_app) {
+            let after = self
+                .config
+                .effective_bindings(key, next_app.map(AppContext::Foreground));
+            for (button, shifted) in shift_bindings_for(&self.config, key) {
+                if matches!(after.get(&button), Some(Binding::Gesture(_)))
+                    || after.get(&button) != Some(&shifted)
+                {
+                    changed.insert((button, PressLayer::Shifted));
+                }
+            }
+        }
+        changed
     }
 
     /// The target travels in the same snapshot as its effective mouse bindings.

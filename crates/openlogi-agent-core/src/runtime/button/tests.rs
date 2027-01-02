@@ -179,6 +179,7 @@ fn a_scrolled_hidpp_wheel_hold_press_ends_without_its_click() {
             &session,
             ButtonId::Back,
             Some(&binding),
+            PressLayer::Normal,
             ActionDispatchTarget::Keyboard,
         )
         .expect("down should be queued");
@@ -231,7 +232,9 @@ fn cancellation_is_scoped_to_one_session() {
         token: PressToken {
             id: PressId(1),
             key: PressKey::new(first_source.clone(), ButtonId::Back),
+            layer: PressLayer::Normal,
             generation: 0,
+            control_generation: ControlGeneration::default(),
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
@@ -240,7 +243,9 @@ fn cancellation_is_scoped_to_one_session() {
         token: PressToken {
             id: PressId(2),
             key: PressKey::new(second_source, ButtonId::Back),
+            layer: PressLayer::Normal,
             generation: 0,
+            control_generation: ControlGeneration::default(),
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
@@ -264,7 +269,9 @@ fn g_key_cancellation_leaves_the_sessions_other_keys_down() {
         token: PressToken {
             id: PressId(id),
             key: PressKey::new(session.clone(), button),
+            layer: PressLayer::Normal,
             generation: 0,
+            control_generation: ControlGeneration::default(),
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
@@ -292,7 +299,9 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
                 )),
                 ButtonId::Forward,
             ),
+            layer: PressLayer::Normal,
             generation: 0,
+            control_generation: ControlGeneration::default(),
         },
         behavior: PressBehavior::LifecycleOnly,
         target: ActionDispatchTarget::Keyboard,
@@ -358,7 +367,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     let target =
         ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
     let token = input
-        .try_hook_down_with_target(None, ButtonId::Back, None, target)
+        .try_hook_down_with_target(None, ButtonId::Back, None, PressLayer::Normal, target)
         .expect("Safari down should be queued");
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("down should start the press lifecycle");
@@ -370,6 +379,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
             None,
             ButtonId::Forward,
             None,
+            PressLayer::Normal,
             ActionDispatchTarget::Keyboard,
         )
         .expect("post-focus-change down should be queued");
@@ -411,7 +421,7 @@ fn hidpp_edges_and_pulses_retain_their_press_time_targets() {
         let keyboard = ActionDispatchTarget::for_pointer(pointer, || None);
 
         input
-            .try_hidpp_down(&session, ButtonId::Back, None, safari)
+            .try_hidpp_down(&session, ButtonId::Back, None, PressLayer::Normal, safari)
             .expect("HID++ down should be queued");
         let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
             panic!("HID++ down should start a lifecycle");
@@ -459,6 +469,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
                 None,
                 ButtonId::Back,
                 Some(&bound),
+                PressLayer::Normal,
                 ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || {
                     openlogi_core::app::ProcessId::new(417)
                 }),
@@ -469,6 +480,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
                 None,
                 ButtonId::Forward,
                 None,
+                PressLayer::Normal,
                 ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(current)), || {
                     panic!("identified target must not capture focus")
                 }),
@@ -524,6 +536,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
             None,
             ButtonId::GestureButton,
             None,
+            PressLayer::Normal,
             ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || None),
         )
         .expect("gesture down");
@@ -590,6 +603,7 @@ fn source_cancellation_invalidates_queued_gesture_work() {
             &session,
             ButtonId::Back,
             None,
+            PressLayer::Normal,
             ActionDispatchTarget::Keyboard,
         )
         .expect("down should be queued");
@@ -614,6 +628,165 @@ fn source_cancellation_invalidates_queued_gesture_work() {
         panic!("canceled gesture work must not run before the sentinel");
     };
     assert_eq!(started.token, sentinel);
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn app_switch_cancels_only_changed_buttons_and_keeps_unchanged_holds() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let mouse_key = ConfigKey::legacy_model("mouse-a");
+    let other_key = ConfigKey::legacy_model("mouse-b");
+    let session_a = HidppSessionId::with_epoch(&mouse_key, 11);
+    let session_b = HidppSessionId::with_epoch(&other_key, 12);
+
+    let hidpp_gesture = input
+        .try_hidpp_down(
+            &session_a,
+            ButtonId::GestureButton,
+            None,
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("hidpp gesture down");
+    let hidpp_back = input
+        .try_hidpp_down(
+            &session_a,
+            ButtonId::Back,
+            Some(&Binding::Single(Action::BrowserBack)),
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("hidpp back down");
+    let other_device_back = input
+        .try_hidpp_down(
+            &session_b,
+            ButtonId::Back,
+            Some(&Binding::Single(Action::BrowserBack)),
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("other device back down");
+    let hook_gesture = input
+        .try_hook_down(ButtonId::MiddleClick, None)
+        .expect("hook gesture down");
+    let hook_back = input
+        .try_hook_down(ButtonId::Back, Some(&Binding::Single(Action::BrowserBack)))
+        .expect("hook back down");
+    for _ in 0..5 {
+        assert!(matches!(
+            recv_event(&received),
+            ButtonRuntimeEvent::Started(_)
+        ));
+    }
+
+    // Profile switch changes only Back on mouse-a and in the OS hook map (#2835).
+    let invalidation = AppSwitchInvalidation::new(
+        BTreeSet::from([(ButtonId::Back, PressLayer::Normal)]),
+        BTreeMap::from([(
+            mouse_key,
+            BTreeSet::from([(ButtonId::Back, PressLayer::Normal)]),
+        )]),
+    );
+    input.cancel_app_switch(&invalidation);
+
+    // Selective invalidation takes effect synchronously before the worker
+    // even drains the wake.
+    assert!(!input.is_current(&hidpp_back));
+    assert!(!input.is_current(&hook_back));
+    assert!(!input.try_hold_used_while_pressed(&hidpp_back));
+    assert!(!input.try_trigger_while_pressed(&hook_back, &Action::Copy));
+
+    let mut canceled = Vec::new();
+    for _ in 0..2 {
+        let ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } = recv_event(&received)
+        else {
+            panic!("expected changed buttons to cancel with Invalidated");
+        };
+        canceled.push(press.token);
+    }
+    assert!(canceled.contains(&hidpp_back));
+    assert!(canceled.contains(&hook_back));
+    assert_eq!(canceled.len(), 2);
+
+    // Unchanged holds — both HID++ and OS-hook, plus another device's Back —
+    // keep triggering without any generation bump.
+    for token in [&hidpp_gesture, &hook_gesture, &other_device_back] {
+        assert!(input.is_current(token));
+        assert!(input.try_trigger_while_pressed(token, &Action::NextDesktop));
+        let ButtonRuntimeEvent::Triggered { press, .. } = recv_event(&received) else {
+            panic!("unchanged hold must keep triggering across app switch");
+        };
+        assert_eq!(press.token(), token);
+    }
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn source_button_cancellation_only_ends_selected_buttons() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 19);
+
+    let gesture = input
+        .try_hidpp_down(
+            &session,
+            ButtonId::GestureButton,
+            None,
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("gesture down");
+    let back = input
+        .try_hidpp_down(
+            &session,
+            ButtonId::Back,
+            Some(&Binding::Single(Action::BrowserBack)),
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("back down");
+    for _ in 0..2 {
+        assert!(matches!(
+            recv_event(&received),
+            ButtonRuntimeEvent::Started(_)
+        ));
+    }
+
+    input.cancel_hidpp_buttons(
+        &session,
+        &BTreeSet::from([(ButtonId::Back, PressLayer::Normal)]),
+    );
+    assert!(!input.is_current(&back));
+    assert!(!input.try_hold_used_while_pressed(&back));
+    assert!(input.is_current(&gesture));
+    let ButtonRuntimeEvent::Ended {
+        press,
+        reason: EndReason::Canceled(CancelReason::Invalidated),
+    } = recv_event(&received)
+    else {
+        panic!("changed button must cancel");
+    };
+    assert_eq!(press.token, back);
+
+    assert!(input.try_trigger_while_pressed(&gesture, &Action::NextDesktop));
+    let ButtonRuntimeEvent::Triggered { press, .. } = recv_event(&received) else {
+        panic!("unchanged gesture button on same session must keep triggering");
+    };
+    assert_eq!(press.token, gesture);
     assert!(owner.shutdown());
 }
 
@@ -687,14 +860,15 @@ fn worker_drops_input_queued_before_generation_invalidation() {
         .expect("test queue should accept the command");
     drop(commands);
     let (_shutdown, shutdown) = mpsc::channel();
-    let generation = AtomicU64::new(1);
+    let generations = SharedGenerations::default();
+    generations.invalidate_all();
     let (sent, received) = mpsc::channel();
     let mut emit = |event| {
         sent.send(event)
             .expect("test receiver should stay connected");
     };
 
-    run_worker(&queued, &shutdown, &generation, &mut emit);
+    run_worker(&queued, &shutdown, &generations, &mut emit);
 
     assert!(
         received.try_recv().is_err(),
@@ -1131,15 +1305,15 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
         })
         .expect("test queue should accept the overdue release");
     let (_shutdown, shutdown) = mpsc::channel();
-    let shared_generation = AtomicU64::new(0);
-    let mut generation = 0;
+    let shared_generations = SharedGenerations::default();
+    let mut observed = worker::ObservedGenerations::default();
     let mut events = Vec::new();
 
     assert!(!settle_due_long_presses(
         &queued,
         &shutdown,
-        &shared_generation,
-        &mut generation,
+        &shared_generations,
+        &mut observed,
         &mut state,
         None,
         &mut |event| events.push(event),
@@ -1161,6 +1335,70 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
         } if ended.token == press.token
     ));
     assert!(matches!(&events[2], ButtonRuntimeEvent::Started(_)));
+}
+
+#[test]
+fn overdue_long_press_canceled_by_app_switch_does_not_fire_while_unchanged_long_press_does() {
+    let (_commands, queued) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
+    let (_shutdown, shutdown) = mpsc::channel();
+    let binding = long_press(Action::Copy, Action::Paste);
+    let pressed_at = Instant::now()
+        .checked_sub(LONG_PRESS_THRESHOLD)
+        .expect("test process should have run beyond the long-press threshold");
+    let mut state = ButtonState::default();
+    let back = ActivePress {
+        token: PressToken::hook_for_test(1, ButtonId::Back),
+        behavior: PressBehavior::new(Some(&binding), pressed_at),
+        target: ActionDispatchTarget::Keyboard,
+    };
+    let forward = ActivePress {
+        token: PressToken::hook_for_test(2, ButtonId::Forward),
+        behavior: PressBehavior::new(Some(&binding), pressed_at),
+        target: ActionDispatchTarget::Keyboard,
+    };
+    state.press(back.clone());
+    state.press(forward.clone());
+
+    let shared_generations = SharedGenerations::default();
+    let mut observed = worker::ObservedGenerations::default();
+    let invalidation = AppSwitchInvalidation::new(
+        BTreeSet::from([(ButtonId::Back, PressLayer::Normal)]),
+        BTreeMap::new(),
+    );
+    shared_generations.invalidate_app_switch(&invalidation);
+
+    let mut events = Vec::new();
+    assert!(!settle_due_long_presses(
+        &queued,
+        &shutdown,
+        &shared_generations,
+        &mut observed,
+        &mut state,
+        None,
+        &mut |event| events.push(event),
+    ));
+
+    // Back was already past its long-press threshold, but app-switch
+    // invalidation must cancel it without firing its long press.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } if press.token == back.token
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        ButtonRuntimeEvent::Triggered { press, .. } if press.token == back.token
+    )));
+    // Unchanged Forward still fires its overdue long press.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ButtonRuntimeEvent::Triggered {
+            press,
+            action: Action::Paste,
+        } if press.token == forward.token
+    )));
 }
 
 /// The threshold has already passed, as when a backlogged worker reads the
@@ -1222,10 +1460,15 @@ fn a_worker_fires_an_overdue_long_press_before_a_command_queued_behind_it() {
     let (shutdown, shutdown_rx) = mpsc::channel();
     let (sent, received) = mpsc::channel();
     let worker = thread::spawn(move || {
-        run_worker(&queued, &shutdown_rx, &AtomicU64::new(0), &mut |event| {
-            sent.send(event)
-                .expect("test receiver should stay connected");
-        });
+        run_worker(
+            &queued,
+            &shutdown_rx,
+            &SharedGenerations::default(),
+            &mut |event| {
+                sent.send(event)
+                    .expect("test receiver should stay connected");
+            },
+        );
     });
 
     let events: Vec<_> = (0..4).map(|_| recv_event(&received)).collect();
@@ -1258,14 +1501,19 @@ fn a_long_press_overdue_when_a_command_arrives_fires_before_that_command() {
     let (resume, blocked) = mpsc::channel::<()>();
     let worker = thread::spawn(move || {
         let mut blocked = Some(blocked);
-        run_worker(&queued, &shutdown_rx, &AtomicU64::new(0), &mut |event| {
-            let fired = matches!(event, ButtonRuntimeEvent::Triggered { .. });
-            sent.send(event)
-                .expect("test receiver should stay connected");
-            if fired && let Some(blocked) = blocked.take() {
-                let _ = blocked.recv();
-            }
-        });
+        run_worker(
+            &queued,
+            &shutdown_rx,
+            &SharedGenerations::default(),
+            &mut |event| {
+                let fired = matches!(event, ButtonRuntimeEvent::Triggered { .. });
+                sent.send(event)
+                    .expect("test receiver should stay connected");
+                if fired && let Some(blocked) = blocked.take() {
+                    let _ = blocked.recv();
+                }
+            },
+        );
     });
 
     // Settling the first deadline reads the second down after its checkpoint,
@@ -1330,11 +1578,11 @@ fn continuous_commands_cannot_starve_a_long_press_deadline() {
     });
 
     let (shutdown_tx, shutdown_rx) = mpsc::channel();
-    let generation = Arc::new(AtomicU64::new(0));
-    let worker_generation = Arc::clone(&generation);
+    let generations = Arc::new(SharedGenerations::default());
+    let worker_generations = Arc::clone(&generations);
     let (sent, received) = mpsc::channel();
     let worker = thread::spawn(move || {
-        run_worker(&queued, &shutdown_rx, &worker_generation, &mut |event| {
+        run_worker(&queued, &shutdown_rx, &worker_generations, &mut |event| {
             sent.send(event)
                 .expect("test receiver should stay connected");
         });
@@ -1599,6 +1847,7 @@ fn a_press_says_whether_the_os_hook_captured_it() {
                 &session,
                 ButtonId::Forward,
                 Some(&copy),
+                PressLayer::Normal,
                 ActionDispatchTarget::Keyboard,
             )
             .is_some()
@@ -1610,4 +1859,338 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     assert!(hook.captured_by_os_hook());
     assert!(!hidpp.captured_by_os_hook());
     assert!(owner.shutdown());
+}
+
+#[test]
+fn hook_mouse_button_admission_fails_open_without_blocking_when_epochs_write_locked() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+
+    // Activate selective invalidation so admission consults `controls`.
+    let invalidation = AppSwitchInvalidation::new(
+        BTreeSet::from([(ButtonId::Forward, PressLayer::Normal)]),
+        BTreeMap::new(),
+    );
+    input.cancel_app_switch(&invalidation);
+
+    // Start the existing hold on the same thread that will later send its
+    // trigger and release while the epoch write lock is held (`ButtonSource::OsHook`
+    // is keyed by the callback thread's ID).
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let contended_input = input.clone();
+    let probe = thread::spawn(move || {
+        let existing_hold = contended_input
+            .try_hook_down(ButtonId::MiddleClick, None)
+            .expect("uncontended gesture down must succeed");
+        ready_tx.send(()).expect("probe ready");
+        go_rx.recv().expect("probe go");
+        let admitted = contended_input
+            .try_hook_down(ButtonId::Back, Some(&Binding::Single(Action::BrowserBack)));
+        let triggered = contended_input.try_trigger_while_pressed(&existing_hold, &Action::Copy);
+        let released = contended_input.try_hook_up(None, ButtonId::MiddleClick);
+        done_tx
+            .send((admitted, triggered, released))
+            .expect("probe result");
+    });
+
+    ready_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("probe should start the hold");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    // Hold the write lock while the callback thread runs admission, trigger,
+    // and release: admission must fail open (`None`) and none may wait.
+    let write_guard = input
+        .generations
+        .controls
+        .write()
+        .expect("controls write lock");
+    go_tx.send(()).expect("release probe");
+
+    let (admitted, triggered, released) = done_rx
+        .recv_timeout(Duration::from_millis(200))
+        .expect("hook callbacks must return without waiting for the write lock");
+    assert!(
+        admitted.is_none(),
+        "contended hook admission must fail open"
+    );
+    assert!(triggered, "contended trigger must queue non-blockingly");
+    assert!(released, "contended release must queue non-blockingly");
+    drop(write_guard);
+    probe.join().expect("probe thread should finish");
+
+    // Once the writer finishes, the queued trigger/up settle and normal
+    // admission resumes.
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::Copy,
+            ..
+        }
+    ));
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Ended {
+            reason: EndReason::Released,
+            ..
+        }
+    ));
+
+    // Once the writer finishes, normal admission resumes.
+    let resumed = input
+        .try_hook_down(ButtonId::Back, Some(&Binding::Single(Action::BrowserBack)))
+        .expect("uncontended hook admission must succeed");
+    let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
+        panic!("expected resumed hook press to start");
+    };
+    assert_eq!(started.token, resumed);
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn hidpp_press_queued_behind_interrupt_survives_prior_selective_epoch_bump() {
+    let (sent, received) = mpsc::channel();
+    let (resume, blocked) = mpsc::sync_channel(0);
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        let should_block = matches!(
+            &event,
+            ButtonRuntimeEvent::Started(press)
+                if press.control() == &PressControl::Button(ButtonId::MiddleClick)
+        );
+        sent.send(event)
+            .expect("test receiver should stay connected");
+        if should_block {
+            blocked.recv().expect("test should resume the handler");
+        }
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("g502"), 42);
+
+    // Bump Back's per-session epoch as a prior profile refresh would.
+    input.cancel_hidpp_buttons(
+        &session,
+        &BTreeSet::from([(ButtonId::Back, PressLayer::Normal)]),
+    );
+
+    // Park the worker inside an event handler so the interrupt (`CancelSource`)
+    // and the fresh press after reconnect are both queued before the worker
+    // drains either one.
+    assert!(input.try_hook_down(ButtonId::MiddleClick, None).is_some());
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    input.cancel_hidpp_session(&session);
+    let fresh = input
+        .try_hidpp_down(
+            &session,
+            ButtonId::Back,
+            Some(&Binding::Single(Action::Copy)),
+            PressLayer::Normal,
+            ActionDispatchTarget::Keyboard,
+        )
+        .expect("fresh press behind interrupt should enqueue");
+    resume.send(()).expect("worker should still be blocked");
+
+    let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
+        panic!("fresh press queued behind CancelSource must not be dropped");
+    };
+    assert_eq!(started.token, fresh);
+    assert!(input.is_current(&fresh));
+
+    // Only ending the capture session clears its per-session epoch table.
+    input.end_hidpp_session(&session);
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("ending session must cancel active press");
+    };
+    assert_eq!(press.token, fresh);
+    assert_eq!(reason, EndReason::Canceled(CancelReason::SourceEnded));
+    assert!(
+        input
+            .generations
+            .controls
+            .read()
+            .expect("controls read lock")
+            .session
+            .is_empty(),
+        "ending a session must reclaim its per-session epoch entries"
+    );
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn shifted_layer_invalidation_keeps_unshifted_press_alive_and_cancels_shifted_press() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let binding = long_press(Action::Copy, Action::Paste);
+
+    let unshifted = input
+        .try_hook_down_on_layer(ButtonId::Forward, Some(&binding), PressLayer::Normal)
+        .expect("unshifted forward down");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    let shifted_only = AppSwitchInvalidation::new(
+        BTreeSet::from([(ButtonId::Forward, PressLayer::Shifted)]),
+        BTreeMap::new(),
+    );
+    input.cancel_app_switch(&shifted_only);
+    assert!(
+        input.is_current(&unshifted),
+        "invalidating only the shifted layer must keep an unshifted press current"
+    );
+    assert!(input.try_hook_up(None, ButtonId::Forward));
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::Copy,
+            ..
+        }
+    ));
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Ended {
+            reason: EndReason::Released,
+            ..
+        }
+    ));
+
+    let shifted = input
+        .try_hook_down_on_layer(
+            ButtonId::Forward,
+            Some(&Binding::Single(Action::Redo)),
+            PressLayer::Shifted,
+        )
+        .expect("shifted forward down");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+    input.cancel_app_switch(&shifted_only);
+    assert!(!input.is_current(&shifted));
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("shifted press must cancel when shifted layer is invalidated");
+    };
+    assert_eq!(press.token, shifted);
+    assert_eq!(reason, EndReason::Canceled(CancelReason::Invalidated));
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn queued_release_invalidated_after_checkpoint_cancels_instead_of_releasing() {
+    let pressed_at = Instant::now();
+    let press_for = |id, button, binding: Binding| ActivePress {
+        token: PressToken::hook_for_test(id, button),
+        behavior: PressBehavior::new(Some(&binding), pressed_at),
+        target: ActionDispatchTarget::Keyboard,
+    };
+    let pending_long = press_for(1, ButtonId::Back, long_press(Action::Copy, Action::Paste));
+    let ring_press = press_for(
+        2,
+        ButtonId::MiddleClick,
+        Binding::Single(Action::ShowActionsRing),
+    );
+    let unchanged_long = press_for(3, ButtonId::Forward, long_press(Action::Undo, Action::Redo));
+
+    let mut state = ButtonState::default();
+    state.press(pending_long.clone());
+    state.press(ring_press.clone());
+    state.press(unchanged_long.clone());
+
+    let shared = SharedGenerations::default();
+    let mut observed = worker::ObservedGenerations::default();
+    let mut events = Vec::new();
+
+    // Worker completes its generation checkpoint before processing the queued releases.
+    synchronize_generation(&mut state, &shared, &mut observed, &mut |event| {
+        events.push(event);
+    });
+    assert!(events.is_empty());
+
+    // An app switch invalidates Back and MiddleClick in the gap between the
+    // worker's checkpoint and processing their queued releases.
+    let invalidation = AppSwitchInvalidation::new(
+        BTreeSet::from([
+            (ButtonId::Back, PressLayer::Normal),
+            (ButtonId::MiddleClick, PressLayer::Normal),
+        ]),
+        BTreeMap::new(),
+    );
+    shared.invalidate_app_switch(&invalidation);
+
+    let release = |press: &ActivePress| ButtonCommand::Input {
+        generation: 0,
+        input: ButtonInput::Up {
+            key: press.token.key.clone(),
+            released_at: pressed_at + Duration::from_millis(10),
+        },
+    };
+    // Invalidated pending long press and Actions Ring trigger must cancel
+    // instead of firing the old short action or emitting `EndReason::Released`,
+    // while the unchanged button still releases normally.
+    for press in [&pending_long, &ring_press, &unchanged_long] {
+        process_command(
+            &mut state,
+            release(press),
+            &shared,
+            observed,
+            &mut |event| {
+                events.push(event);
+            },
+        );
+    }
+
+    // Follow-up checkpoint must not double-cancel already-canceled presses.
+    synchronize_generation(&mut state, &shared, &mut observed, &mut |event| {
+        events.push(event);
+    });
+
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        &events[0],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } if press.token == pending_long.token
+    ));
+    assert!(matches!(
+        &events[1],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } if press.token == ring_press.token
+    ));
+    assert!(matches!(
+        &events[2],
+        ButtonRuntimeEvent::Triggered {
+            press,
+            action: Action::Undo,
+        } if press.token == unchanged_long.token
+    ));
+    assert!(matches!(
+        &events[3],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Released,
+        } if press.token == unchanged_long.token
+    ));
 }

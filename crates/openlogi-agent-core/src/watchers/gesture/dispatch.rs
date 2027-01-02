@@ -3,7 +3,7 @@
 mod held;
 mod wheel;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
@@ -20,7 +20,7 @@ use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
-use crate::runtime::{HidppSessionId, PointerPress};
+use crate::runtime::{HidppSessionId, PointerPress, PressLayer};
 
 /// A binding or sensitivity update clears accumulated state without cycling an
 /// unchanged HID++ diversion.
@@ -97,12 +97,75 @@ impl InputDispatcher {
         self.held.token(session, button).is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn held_token(
+        &self,
+        session: &HidppSessionId,
+        button: ButtonId,
+    ) -> Option<crate::runtime::PressToken> {
+        self.held.token(session, button).cloned()
+    }
+
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.held.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
+    }
+
+    /// Called once a capture session has finished and can produce no more
+    /// inputs, so its per-session selective epochs can also be reclaimed.
+    pub(super) fn end_session(&mut self, session: &HidppSessionId) {
+        self.outputs.end_session(session);
+        self.wheels.cancel_session(session);
+        self.held.cancel_session(session);
+        self.shift_held.0.remove(session);
+        self.publish_shift(session);
+    }
+
+    /// Cancels only the held controls, running drag glides, and wheel state
+    /// whose effective dispatch changed between `previous` and `next`, keeping
+    /// unrelated holds alive across per-app profile switches (#1634, #2835).
+    pub(super) fn reconcile_dispatch(
+        &mut self,
+        session: &HidppSessionId,
+        previous: &DispatchPlan,
+        next: &DispatchPlan,
+    ) {
+        let wheel_changed =
+            WheelConfiguration::for_plan(previous) != WheelConfiguration::for_plan(next);
+        if wheel_changed {
+            self.wheels.cancel_session(session);
+        }
+        if wheel_changed
+            || previous.invert_wheel != next.invert_wheel
+            || previous.momentum != next.momentum
+        {
+            self.outputs.scroll.cancel_hidpp_session(session);
+        }
+
+        let shift_before = self.shift_held.active(session);
+        if self.shift_held.retain_gshift(session, next) {
+            self.publish_shift(session);
+        }
+        let shift_after = self.shift_held.active(session);
+
+        let mut changed = BTreeSet::new();
+        for button in dispatch_buttons(previous).chain(dispatch_buttons(next)) {
+            if normal_dispatch_changed(previous, next, button) {
+                changed.insert((button, PressLayer::Normal));
+            }
+            if shifted_dispatch_changed(previous, next, button, shift_before, shift_after) {
+                changed.insert((button, PressLayer::Shifted));
+            }
+        }
+        if !changed.is_empty() {
+            for &(button, layer) in &changed {
+                self.held.cancel_control(session, button, layer);
+            }
+            self.outputs.actions.cancel_hidpp_buttons(session, &changed);
+        }
     }
 
     /// Lets the OS hook's gesture buttons resolve the shifted layer too.
@@ -148,19 +211,25 @@ impl InputDispatcher {
         plan: &'p DispatchPlan,
         button: ButtonId,
         is_gesture: bool,
-    ) -> (Option<&'p Binding>, Option<PointerPress>) {
+    ) -> (Option<&'p Binding>, PressLayer, Option<PointerPress>) {
         let shifted = !is_gesture && self.shift_held.active(session);
+        let shifted_binding = shift_binding(plan, button, shifted);
+        let layer = if shifted_binding.is_some() {
+            PressLayer::Shifted
+        } else {
+            PressLayer::Normal
+        };
         let pointer = plan.pointer.as_ref().map(|pointer| {
-            if shift_binding(plan, button, shifted).is_some() {
+            if shifted_binding.is_some() {
                 pointer.unscoped_press()
             } else {
                 pointer.press(button)
             }
         });
         let binding = (!is_gesture)
-            .then(|| press_binding(plan, button, shifted))
+            .then(|| shifted_binding.or_else(|| plan.bindings.get(&button)))
             .flatten();
-        (binding, pointer)
+        (binding, layer, pointer)
     }
 
     pub(super) fn dispatch(
@@ -203,7 +272,7 @@ impl InputDispatcher {
                 // single-action projection on down.
                 let is_gesture = plan.gesture_bindings.contains_key(&button)
                     || plan.side_gesture_bindings.contains_key(&button);
-                let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
+                let (binding, layer, pointer) = self.binding_for(session, plan, button, is_gesture);
                 let tracks_hold = is_gesture
                     || binding
                         .is_some_and(|binding| binding.is_wheel_hold() || binding.is_drag_hold());
@@ -215,7 +284,7 @@ impl InputDispatcher {
                 let press = self
                     .outputs
                     .actions
-                    .try_hidpp_button_down(session, button, binding, pointer);
+                    .try_hidpp_button_down(session, button, binding, layer, pointer);
                 if tracks_hold {
                     let dpi = self.outputs.actions.sensor_dpi(key);
                     let drag = match binding {
@@ -455,12 +524,96 @@ impl HeldShift {
     fn active(&self, session: &HidppSessionId) -> bool {
         self.0.get(session).is_some_and(|held| !held.is_empty())
     }
+
+    /// Drops held shift buttons that are no longer bound to G-Shift in `plan`.
+    /// Returns whether the session's active shift state changed.
+    fn retain_gshift(&mut self, session: &HidppSessionId, plan: &DispatchPlan) -> bool {
+        let was_active = self.active(session);
+        if let Some(held) = self.0.get_mut(session) {
+            held.retain(|button| plan.bindings.get(button).is_some_and(Binding::is_gshift));
+            if held.is_empty() {
+                self.0.remove(session);
+            }
+        }
+        was_active != self.active(session)
+    }
+}
+
+fn dispatch_buttons(plan: &DispatchPlan) -> impl Iterator<Item = ButtonId> + '_ {
+    plan.bindings
+        .keys()
+        .chain(plan.gesture_bindings.keys())
+        .chain(plan.side_gesture_bindings.keys())
+        .chain(plan.shift_bindings.keys())
+        .copied()
+}
+
+fn normal_dispatch_changed(previous: &DispatchPlan, next: &DispatchPlan, button: ButtonId) -> bool {
+    let previous_gesture = previous
+        .gesture_bindings
+        .get(&button)
+        .or_else(|| previous.side_gesture_bindings.get(&button));
+    let next_gesture = next
+        .gesture_bindings
+        .get(&button)
+        .or_else(|| next.side_gesture_bindings.get(&button));
+    if previous_gesture != next_gesture {
+        return true;
+    }
+    // A gesture source resolves solely from its gesture map; unrelated button
+    // or wheel changes do not affect its hold.
+    if previous_gesture.is_some() {
+        return false;
+    }
+    let previous_binding = previous.bindings.get(&button);
+    let next_binding = next.bindings.get(&button);
+    if previous_binding != next_binding {
+        return true;
+    }
+    previous_binding.is_some_and(Binding::is_wheel_hold)
+        && previous.invert_wheel != next.invert_wheel
+}
+
+fn shifted_dispatch_changed(
+    previous: &DispatchPlan,
+    next: &DispatchPlan,
+    button: ButtonId,
+    shift_before: bool,
+    shift_after: bool,
+) -> bool {
+    let previous_gesture = previous
+        .gesture_bindings
+        .get(&button)
+        .or_else(|| previous.side_gesture_bindings.get(&button));
+    if previous_gesture.is_some() {
+        return false;
+    }
+    let Some(previous_shifted) = previous.shift_bindings.get(&button) else {
+        return false;
+    };
+    let next_gesture = next
+        .gesture_bindings
+        .get(&button)
+        .or_else(|| next.side_gesture_bindings.get(&button));
+    if next_gesture.is_some() {
+        return true;
+    }
+    let next_binding = if shift_before && !shift_after {
+        next.bindings.get(&button)
+    } else {
+        next.shift_bindings.get(&button)
+    };
+    if Some(previous_shifted) != next_binding {
+        return true;
+    }
+    previous_shifted.is_wheel_hold() && previous.invert_wheel != next.invert_wheel
 }
 
 fn shift_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shifted.then(|| plan.shift_bindings.get(&button)).flatten()
 }
 
+#[cfg(test)]
 fn press_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shift_binding(plan, button, shifted).or_else(|| plan.bindings.get(&button))
 }
