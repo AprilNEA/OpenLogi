@@ -2094,3 +2094,103 @@ fn shifted_layer_invalidation_keeps_unshifted_press_alive_and_cancels_shifted_pr
     assert_eq!(reason, EndReason::Canceled(CancelReason::Invalidated));
     assert!(owner.shutdown());
 }
+
+#[test]
+fn queued_release_invalidated_after_checkpoint_cancels_instead_of_releasing() {
+    let pressed_at = Instant::now();
+    let press_for = |id, button, binding: Binding| ActivePress {
+        token: PressToken::hook_for_test(id, button),
+        behavior: PressBehavior::new(Some(&binding), pressed_at),
+        target: ActionDispatchTarget::Keyboard,
+    };
+    let pending_long = press_for(1, ButtonId::Back, long_press(Action::Copy, Action::Paste));
+    let ring_press = press_for(
+        2,
+        ButtonId::MiddleClick,
+        Binding::Single(Action::ShowActionsRing),
+    );
+    let unchanged_long = press_for(3, ButtonId::Forward, long_press(Action::Undo, Action::Redo));
+
+    let mut state = ButtonState::default();
+    state.press(pending_long.clone());
+    state.press(ring_press.clone());
+    state.press(unchanged_long.clone());
+
+    let shared = SharedGenerations::default();
+    let mut observed = worker::ObservedGenerations::default();
+    let mut events = Vec::new();
+
+    // Worker completes its generation checkpoint before processing the queued releases.
+    synchronize_generation(&mut state, &shared, &mut observed, &mut |event| {
+        events.push(event);
+    });
+    assert!(events.is_empty());
+
+    // An app switch invalidates Back and MiddleClick in the gap between the
+    // worker's checkpoint and processing their queued releases.
+    let invalidation = AppSwitchInvalidation::new(
+        BTreeSet::from([
+            (ButtonId::Back, PressLayer::Normal),
+            (ButtonId::MiddleClick, PressLayer::Normal),
+        ]),
+        BTreeMap::new(),
+    );
+    shared.invalidate_app_switch(&invalidation);
+
+    let release = |press: &ActivePress| ButtonCommand::Input {
+        generation: 0,
+        input: ButtonInput::Up {
+            key: press.token.key.clone(),
+            released_at: pressed_at + Duration::from_millis(10),
+        },
+    };
+    // Invalidated pending long press and Actions Ring trigger must cancel
+    // instead of firing the old short action or emitting `EndReason::Released`,
+    // while the unchanged button still releases normally.
+    for press in [&pending_long, &ring_press, &unchanged_long] {
+        process_command(
+            &mut state,
+            release(press),
+            &shared,
+            observed,
+            &mut |event| {
+                events.push(event);
+            },
+        );
+    }
+
+    // Follow-up checkpoint must not double-cancel already-canceled presses.
+    synchronize_generation(&mut state, &shared, &mut observed, &mut |event| {
+        events.push(event);
+    });
+
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        &events[0],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } if press.token == pending_long.token
+    ));
+    assert!(matches!(
+        &events[1],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Canceled(CancelReason::Invalidated),
+        } if press.token == ring_press.token
+    ));
+    assert!(matches!(
+        &events[2],
+        ButtonRuntimeEvent::Triggered {
+            press,
+            action: Action::Undo,
+        } if press.token == unchanged_long.token
+    ));
+    assert!(matches!(
+        &events[3],
+        ButtonRuntimeEvent::Ended {
+            press,
+            reason: EndReason::Released,
+        } if press.token == unchanged_long.token
+    ));
+}

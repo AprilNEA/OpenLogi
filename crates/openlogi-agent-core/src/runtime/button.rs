@@ -35,7 +35,10 @@ impl std::fmt::Display for CaptureEpoch {
 mod worker;
 use worker::run_worker;
 #[cfg(test)]
-use worker::{emit_canceled, emit_selected_long_presses, process_input, settle_due_long_presses};
+use worker::{
+    emit_canceled, emit_selected_long_presses, process_command, process_input,
+    settle_due_long_presses, synchronize_generation,
+};
 
 /// The config namespace can hot-swap while the epoch remains the task's stable
 /// input identity.
@@ -275,20 +278,18 @@ impl SharedGenerations {
                 .is_none_or(|current| current == token.control_generation)
     }
 
-    fn input_is_current(&self, input: &ButtonInput) -> bool {
+    fn input_is_current(&self, state: &ButtonState, input: &ButtonInput) -> bool {
         match input {
             ButtonInput::Down(press) | ButtonInput::Pulse(press) => {
-                press.token.control_generation
-                    == self.control_for(&press.token.key, press.token.layer)
+                self.is_token_current(&press.token)
             }
-            // Global invalidation is checked on the command envelope, and
-            // `synchronize_generation` removes selectively invalidated presses
-            // before any queued `Up` runs, so `Up` needs no lock or epoch tag.
-            ButtonInput::Up { .. } => true,
+            // `try_up` stays lock-free on the producer thread, so the worker
+            // validates the active press's token before releasing it.
+            ButtonInput::Up { key, .. } => state
+                .active_for_key(key)
+                .is_none_or(|press| self.is_token_current(&press.token)),
             ButtonInput::TriggerWhilePressed { token, .. }
-            | ButtonInput::HoldUsedWhilePressed { token } => {
-                token.control_generation == self.control_for(&token.key, token.layer)
-            }
+            | ButtonInput::HoldUsedWhilePressed { token } => self.is_token_current(token),
         }
     }
 
@@ -642,6 +643,10 @@ impl ButtonState {
 
     fn release(&mut self, key: &PressKey) -> Option<ActivePress> {
         self.active.remove(key)
+    }
+
+    fn active_for_key(&self, key: &PressKey) -> Option<&ActivePress> {
+        self.active.get(key)
     }
 
     fn active(&self, token: &PressToken) -> Option<&ActivePress> {

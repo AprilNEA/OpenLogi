@@ -90,7 +90,7 @@ pub(super) fn run_worker(
     }
 }
 
-fn process_command(
+pub(super) fn process_command(
     state: &mut ButtonState,
     command: ButtonCommand,
     shared: &SharedGenerations,
@@ -101,8 +101,17 @@ fn process_command(
         ButtonCommand::Input {
             generation: input_generation,
             input,
-        } if input_generation == observed.global && shared.input_is_current(&input) => {
-            process_input(state, input, emit);
+        } if input_generation == observed.global => {
+            if shared.input_is_current(state, &input) {
+                process_input(state, input, emit);
+            } else if let ButtonInput::Up { key, .. } = input
+                && let Some(press) = state.release(&key)
+            {
+                emit(ButtonRuntimeEvent::Ended {
+                    press,
+                    reason: EndReason::Canceled(CancelReason::Invalidated),
+                });
+            }
         }
         ButtonCommand::Input { .. } | ButtonCommand::Wake => {}
         ButtonCommand::CancelStalePress(token) => {
@@ -271,7 +280,7 @@ fn finish_shutdown_if_requested(
     true
 }
 
-fn synchronize_generation(
+pub(super) fn synchronize_generation(
     state: &mut ButtonState,
     shared: &SharedGenerations,
     observed: &mut ObservedGenerations,
