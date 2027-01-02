@@ -129,7 +129,7 @@ pub(crate) use unit_id::unit_id;
 // types with no HID++ I/O, so it lives in `openlogi_core::hid::light`.
 pub use openlogi_core::hid::light::commands_for_light_settings;
 
-pub(crate) use error::classify_hidpp_error;
+pub(crate) use error::{classify_hidpp_error, hidpp_feature_error_kind};
 pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
 
 /// The direct lookup via `root().get_feature(id)` keeps route-based write/read

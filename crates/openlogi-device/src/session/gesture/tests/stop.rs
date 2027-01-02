@@ -3,7 +3,7 @@ use std::time::Duration;
 use hidpp::channel::STALE_REPLY_GRACE;
 use openlogi_fixture::RequestMatch;
 
-use super::foreign_change::{Session, written_until};
+use super::foreign_change::{CaptureTask, written_until};
 use super::release::{
     KEY_DIVERTED, KEY_HANDED_BACK, RELEASED, STALE_MUTE, STALE_VOLUME_DOWN, capture_keyboard,
     stale_keyboard, wait_until_armed,
@@ -13,7 +13,9 @@ use crate::channel::scripted::reporting_writes;
 use crate::session::capture::IDLE_INTERVAL;
 use crate::session::capture_restore::CaptureSessionFailure;
 
-async fn stop_promptly(session: Session) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+pub(super) async fn stop_promptly(
+    session: CaptureTask,
+) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     session.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
     tokio::time::timeout(Duration::from_secs(1), session.task)
         .await

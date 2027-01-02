@@ -28,7 +28,9 @@ use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use super::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
-use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
+use crate::session::capture::{
+    RepairTarget, ReportingChangeStream, open_device, read_until_stopped,
+};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
     DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
@@ -41,6 +43,8 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
+    /// Identity at arming, retained only when idle wheel recovery is possible.
+    pub(super) repair_target: Option<RepairTarget>,
     pub(super) reprog: Option<DivertedControls>,
     pub(super) controls: Vec<CapturedControl>,
     pub(super) hires_per_notch: Option<NonZeroU8>,
@@ -81,16 +85,7 @@ impl ArmedThumb {
 
     async fn divert(&self) -> Result<(), Hidpp20Error> {
         match self {
-            Self::Thumbwheel(thumb) => {
-                thumb
-                    .feature
-                    .set_thumbwheel_reporting(
-                        ThumbwheelReportingMode::Diverted,
-                        thumb.info.default_direction
-                            != ThumbwheelDirection::PositiveWhenRightOrFront,
-                    )
-                    .await
-            }
+            Self::Thumbwheel(thumb) => thumb.divert().await,
             Self::Gesture46(gesture) => gesture
                 .feature
                 .set_thumbwheel_diverted(true)
@@ -100,7 +95,7 @@ impl ArmedThumb {
     }
 }
 
-pub(super) struct ArmedThumbwheel {
+pub(in crate::session) struct ArmedThumbwheel {
     feature: ThumbwheelFeature,
     pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
@@ -114,6 +109,37 @@ impl ArmedThumbwheel {
             native_res: self.info.native_resolution,
             diverted_res: self.info.diverted_resolution,
         }
+    }
+
+    pub(in crate::session) async fn is_native(&self) -> Result<bool, Hidpp20Error> {
+        let status = self.feature.get_thumbwheel_status().await?;
+        Ok(status.reporting_mode == ThumbwheelReportingMode::Native)
+    }
+
+    async fn divert(&self) -> Result<(), Hidpp20Error> {
+        self.feature
+            .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, self.invert_direction())
+            .await
+    }
+
+    /// Finishes the native write even once `withdrawn` resolves, but then
+    /// does not wait for the reply.
+    pub(in crate::session) async fn repair(
+        &self,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<(), Hidpp20Error> {
+        self.feature
+            .set_thumbwheel_reporting_write_through(
+                ThumbwheelReportingMode::Diverted,
+                self.invert_direction(),
+                withdrawn,
+            )
+            .await
+    }
+
+    /// Whether a positive rotation must be inverted to mean forward.
+    fn invert_direction(&self) -> bool {
+        self.info.default_direction != ThumbwheelDirection::PositiveWhenRightOrFront
     }
 }
 
@@ -215,6 +241,9 @@ pub(super) async fn arm_controls(
     let mut armed = ArmedControls::default();
     let (device, plan) = read_until_stopped(shutdown, async {
         let device = open_device(shared).await?;
+        if spec.capture_thumbwheel {
+            armed.repair_target = RepairTarget::at_arming(shared).await?;
+        }
         let plan = plan_diverts(&device, chan, slot, spec, &mut armed).await?;
         Ok((device, plan))
     })
@@ -471,6 +500,10 @@ async fn arm_thumbwheel(
     let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
+            if crate::session::capture::unsupported_operation(&e) {
+                // A wheel may accept diversion but have no readable status.
+                armed.repair_target = None;
+            }
             warn!(error = ?e, "thumb wheel getStatus failed; restore will select native reporting");
             None
         }

@@ -94,7 +94,21 @@ optional physical device key.
   eases its main wheel either way
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
-- `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
+- `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×).
+  A mouse can reset its thumb wheel and buttons to their native functions
+  without disconnecting. OpenLogi can find and repair this only on a mouse with
+  a HID++ `0x2150` thumb wheel, and only while it captures that wheel: when the
+  sensitivity is not `14`, or when a thumb wheel action is not the default.
+  OpenLogi checks the wheel after 20 seconds without HID++ messages from the
+  mouse or its receiver. Each message, such as a press of a captured button,
+  restarts the 20 seconds. If the wheel is native, OpenLogi captures it again.
+  It then checks each captured button and restores the ones that were reset.
+  If only the buttons were reset, OpenLogi does not detect it.
+  On a Bolt or Unifying receiver, OpenLogi reads the mouse's unit ID before
+  each repair and skips the repair if the ID does not match. If the mouse has
+  no unit ID or permanently refuses to give it, this repair is off for that
+  capture session, but normal capture still works. A refusal logs
+  `receiver unit ID unsupported`.
 - `[app_settings.momentum_scrolling]` (off by default) is momentum scrolling
   for every mouse whose `smooth_wheel` is on; a device's own
   `momentum_scrolling` table overrides it. When SmartShift lets the wheel

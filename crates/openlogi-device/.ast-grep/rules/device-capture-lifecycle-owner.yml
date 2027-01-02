@@ -25,3 +25,22 @@ rule:
     - pattern: $CHAN.add_msg_listener_guarded($$$ARGS)
     - pattern: $CHAN.add_msg_listener($$$ARGS)
     - pattern: drop_listener_after($$$ARGS)
+---
+id: device-capture-retry-owner
+language: rust
+severity: error
+message: session::capture::definitive_refusal decides which refusals end capture retries; call unsupported_operation instead of listing error kinds.
+note: |
+  A button, a wheel, and the receiver identity (unit ID) read can each get
+  the same HID++ refusal. All must stop retrying a permanent refusal for the
+  rest of the session. The write layer turns ErrorType into
+  HidppFeatureErrorKind, so a list of either type is a copy of the decision.
+files:
+  - crates/openlogi-device/src/session/**/*.rs
+ignores:
+  - crates/openlogi-device/src/session/capture.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: scoped_identifier
+  regex: '(ErrorType|HidppFeatureErrorKind)::(InvalidArgument|LogitechInternal|OutOfRange|InvalidFeatureIndex|InvalidFunctionId|Unsupported)$'

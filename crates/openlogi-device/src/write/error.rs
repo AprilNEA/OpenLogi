@@ -9,7 +9,7 @@ use hidpp::{
 // name `hidpp` and backend types, which `openlogi-core` must never depend on.
 pub use openlogi_core::hid::{HidppFeatureErrorKind, HidppOperation, WriteError};
 
-fn hidpp_feature_error_kind(kind: ErrorType) -> HidppFeatureErrorKind {
+pub(crate) fn hidpp_feature_error_kind(kind: ErrorType) -> HidppFeatureErrorKind {
     match kind {
         ErrorType::NoError => HidppFeatureErrorKind::NoError,
         ErrorType::Unknown => HidppFeatureErrorKind::Unknown,
