@@ -3,6 +3,19 @@
 use super::*;
 use crate::protocol::{DeviceIndex, ProtocolVersion, determine_version, v20::FeatureIndex};
 
+/// Runs `test`, and fails it instead of hanging when a wait never ends.
+fn run_within_deadline(test: impl Future<Output = ()>) {
+    const DEADLINE: Duration = Duration::from_secs(20);
+    futures::executor::block_on(async {
+        futures::select_biased! {
+            () = std::pin::pin!(test.fuse()) => {}
+            () = futures_timer::Delay::new(DEADLINE).fuse() => {
+                panic!("the test did not finish within {DEADLINE:?}")
+            }
+        }
+    });
+}
+
 /// A wireless receiver can answer same-header requests out of order: on a
 /// Bolt-connected MX Master 4, three startup sessions resolving features
 /// through root `getFeature` at once had the thumbwheel's index handed to the
@@ -10,6 +23,16 @@ use crate::protocol::{DeviceIndex, ProtocolVersion, determine_version, v20::Feat
 /// of the session.
 #[test]
 fn a_request_waits_while_the_same_header_is_in_flight() {
+    // Addressed to a device on a receiver, where requests with different
+    // headers do not take turns.
+    fn on_receiver(msg: HidppMessage) -> HidppMessage {
+        let HidppMessage::Short(mut payload) = msg else {
+            panic!("the test sends short messages only");
+        };
+        payload[0] = 0x01;
+        HidppMessage::Short(payload)
+    }
+
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         // Writes park, so the first request stays in flight for as long as the
@@ -17,14 +40,18 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         handle.park_writes();
         let channel = channel_with_reader(raw).await;
 
-        let first_reply = short_msg(0x11);
-        let mut first =
-            Box::pin(channel.send(short_msg(0x10), move |candidate| *candidate == first_reply));
+        let first_reply = on_receiver(short_msg(0x11));
+        let mut first = Box::pin(
+            channel.send(on_receiver(short_msg(0x10)), move |candidate| {
+                *candidate == first_reply
+            }),
+        );
         assert!(futures::poll!(first.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 1);
         assert_eq!(pending_len(&channel), 1);
 
-        let mut same_header = std::pin::pin!(channel.send(same_header_msg(0x10, 0xa2), |_| true));
+        let mut same_header =
+            std::pin::pin!(channel.send(on_receiver(same_header_msg(0x10, 0xa2)), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(same_header.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;
@@ -36,9 +63,11 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         );
         assert_eq!(pending_len(&channel), 1);
 
-        let other_reply = short_msg(0x21);
+        let other_reply = on_receiver(short_msg(0x21));
         let mut other = std::pin::pin!(
-            channel.send(short_msg(0x20), move |candidate| *candidate == other_reply)
+            channel.send(on_receiver(short_msg(0x20)), move |candidate| {
+                *candidate == other_reply
+            }),
         );
         assert!(futures::poll!(other.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
@@ -452,5 +481,326 @@ fn same_header_requests_are_answered_in_order() {
         assert_eq!(second.unwrap(), second_reply);
         assert_eq!(handle.written_reports().len(), 2);
         assert_pending_empty(&channel);
+    });
+}
+
+/// A version ping lost while a Bluetooth link is still coming back is asked
+/// again within the request timeout, so the device is found soon after it is
+/// reachable rather than after the whole timeout.
+#[test]
+fn a_lost_version_ping_is_asked_again_within_the_request_timeout() {
+    run_within_deadline(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let started = std::time::Instant::now();
+
+        let mut version = std::pin::pin!(crate::protocol::determine_version(
+            &channel,
+            DeviceIndex::DIRECT
+        ));
+        while handle.written_reports().len() < 2 {
+            assert!(futures::poll!(version.as_mut()).is_pending());
+            assert!(started.elapsed() < Duration::from_secs(3), "no second ping");
+            futures_timer::Delay::new(Duration::from_millis(5)).await;
+        }
+        let pings = handle.written_reports();
+        assert_eq!(pings[0], pings[1], "the re-ask must be byte-identical");
+
+        let header = v20::Message::from(HidppMessage::read_raw(&pings[1]).unwrap()).header();
+        let reply = v20::Message::Short(header, [4, 5, 0]);
+        handle.send_incoming(reply.into()).await;
+        assert!(matches!(
+            version.await,
+            Ok(Some(crate::protocol::ProtocolVersion::V20 {
+                protocol_num: 4,
+                target_sw: 5,
+            }))
+        ));
+        assert!(started.elapsed() < SEND_RESPONSE_TIMEOUT);
+    });
+}
+
+/// One lost reply in a control-table walk is asked again soon. Waiting out the
+/// request timeout for it ended the whole keyboard session, which then had to
+/// start over.
+#[test]
+fn a_lost_control_table_row_is_asked_again_within_the_request_timeout() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    run_within_deadline(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let controls = ReprogControlsFeature::new(
+            Arc::clone(&channel),
+            DeviceIndex::DIRECT,
+            FeatureIndex::new(0x08),
+        );
+        let started = Instant::now();
+
+        let mut row = std::pin::pin!(controls.get_cid_info(3));
+        while handle.written_reports().len() < 2 {
+            assert!(futures::poll!(row.as_mut()).is_pending());
+            assert!(started.elapsed() < Duration::from_secs(3), "no second read");
+            futures_timer::Delay::new(Duration::from_millis(5)).await;
+        }
+        let reads = handle.written_reports();
+        assert_eq!(reads[0], reads[1], "the re-ask must be byte-identical");
+
+        let header = v20::Message::from(HidppMessage::read_raw(&reads[1]).unwrap()).header();
+        let mut payload = [0; 16];
+        payload[..2].copy_from_slice(&0x00c7u16.to_be_bytes());
+        handle
+            .send_incoming(v20::Message::Long(header, payload).into())
+            .await;
+        assert_eq!(row.await.unwrap().cid.0, 0x00c7);
+        assert!(started.elapsed() < SEND_RESPONSE_TIMEOUT);
+    });
+}
+
+/// The reply to the control-table read `written`, for control `cid`.
+fn control_row(written: &[u8], cid: u16) -> HidppMessage {
+    let header = v20::Message::from(HidppMessage::read_raw(written).unwrap()).header();
+    let mut payload = [0; 16];
+    payload[..2].copy_from_slice(&cid.to_be_bytes());
+    v20::Message::Long(header, payload).into()
+}
+
+/// The sessions of one keyboard walk the same control table at the same time.
+/// A directly connected device is asked for each row once; a slot of a receiver
+/// can be paired to another device, so it is asked every time.
+#[test]
+fn sessions_share_the_table_rows_of_a_direct_device() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    run_within_deadline(async {
+        for (device, reads) in [(0xff, 1), (0x01, 3)] {
+            let (raw, handle) = MockRawHidChannel::new();
+            let channel = Arc::new(channel_with_reader(raw).await);
+            let mouse = ReprogControlsFeature::new(
+                Arc::clone(&channel),
+                DeviceIndex::new(device),
+                FeatureIndex::new(0x08),
+            );
+            let keys = ReprogControlsFeature::new(
+                Arc::clone(&channel),
+                DeviceIndex::new(device),
+                FeatureIndex::new(0x08),
+            );
+
+            let answer_every_read = async {
+                let mut answered = 0;
+                loop {
+                    let unanswered = handle.written_reports().get(answered).cloned();
+                    if let Some(read) = unanswered {
+                        handle.send_incoming(control_row(&read, 0x00c7)).await;
+                        answered += 1;
+                    }
+                    futures_timer::Delay::new(Duration::from_millis(1)).await;
+                }
+            };
+            let walk = async {
+                let (first, second) = futures::join!(mouse.get_cid_info(3), keys.get_cid_info(3));
+                (first, second, mouse.get_cid_info(3).await)
+            };
+            let (first, second, later) = futures::select_biased! {
+                rows = std::pin::pin!(walk.fuse()) => rows,
+                () = std::pin::pin!(answer_every_read.fuse()) => unreachable!("answers forever"),
+            };
+
+            for row in [first, second, later] {
+                assert_eq!(row.unwrap().cid.0, 0x00c7);
+            }
+            assert_eq!(handle.written_reports().len(), reads, "device {device:#x}");
+        }
+    });
+}
+
+/// Only an answer is shared: a row whose read was given up or refused is asked
+/// again.
+#[test]
+fn a_table_row_that_was_not_answered_is_read_again() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    run_within_deadline(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let controls = ReprogControlsFeature::new(
+            Arc::clone(&channel),
+            DeviceIndex::DIRECT,
+            FeatureIndex::new(0x08),
+        );
+
+        {
+            let mut given_up = std::pin::pin!(controls.get_cid_info(3));
+            assert!(futures::poll!(given_up.as_mut()).is_pending());
+        }
+        {
+            let mut refused = std::pin::pin!(controls.get_cid_info(3));
+            assert!(futures::poll!(refused.as_mut()).is_pending());
+            let written = handle.written_reports().pop().unwrap();
+            let mut error = [0; 20];
+            error[..6].copy_from_slice(&[0x11, 0xff, 0xff, written[2], written[3], 0x02]);
+            handle
+                .send_incoming(HidppMessage::read_raw(&error).unwrap())
+                .await;
+            refused.await.unwrap_err();
+        }
+
+        let before = handle.written_reports().len();
+        futures_timer::Delay::new(STALE_REPLY_GRACE).await;
+        let mut read = std::pin::pin!(controls.get_cid_info(3));
+        assert!(futures::poll!(read.as_mut()).is_pending());
+        let written = handle.written_reports();
+        assert_eq!(written.len(), before + 1);
+        handle
+            .send_incoming(control_row(&written[before], 0x00c7))
+            .await;
+        assert_eq!(read.await.unwrap().cid.0, 0x00c7);
+    });
+}
+
+/// A directly connected device gets the next request only after it answered the
+/// one before: an MX Keys drops one of two that arrive together. A device that
+/// stays silent holds the next request back only briefly.
+#[test]
+fn requests_to_a_direct_device_take_turns() {
+    fn ask(device_index: u8, feature_index: u8) -> HidppMessage {
+        let header = v20::MessageHeader {
+            device_index: DeviceIndex::new(device_index),
+            feature_index: FeatureIndex::new(feature_index),
+            function_id: U4::from_lo(0),
+            software_id: U4::from_lo(2),
+        };
+        v20::Message::Long(header, [0; 16]).into()
+    }
+    run_within_deadline(async {
+        for (device, written_together) in [(0xff, 1), (0x01, 2)] {
+            let (raw, handle) = MockRawHidChannel::new();
+            let channel = channel_with_reader(raw).await;
+            let (first, second) = (ask(device, 3), ask(device, 4));
+            let mut both = std::pin::pin!(futures::future::join(
+                channel.send(first, move |reply| reply.header() == first.header()),
+                channel.send(second, move |reply| reply.header() == second.header()),
+            ));
+            assert!(futures::poll!(both.as_mut()).is_pending());
+            assert_eq!(handle.written_reports().len(), written_together);
+
+            // Unanswered, the first request gives up its turn by itself.
+            let started = Instant::now();
+            while handle.written_reports().len() < 2 {
+                assert!(futures::poll!(both.as_mut()).is_pending());
+                assert!(
+                    started.elapsed() < Duration::from_secs(1),
+                    "still held back"
+                );
+                futures_timer::Delay::new(Duration::from_millis(5)).await;
+            }
+            handle.send_incoming(second).await;
+            handle.send_incoming(first).await;
+            let (first_reply, second_reply) = both.await;
+            assert_eq!(first_reply.unwrap(), first);
+            assert_eq!(second_reply.unwrap(), second);
+        }
+    });
+}
+
+/// A short message to a directly connected device; all with the same
+/// `feature_index` share their header.
+fn direct_msg(feature_index: u8, payload: [u8; 3]) -> HidppMessage {
+    let header = v20::MessageHeader {
+        device_index: DeviceIndex::DIRECT,
+        feature_index: FeatureIndex::new(feature_index),
+        function_id: U4::from_lo(1),
+        software_id: U4::from_lo(2),
+    };
+    v20::Message::Short(header, payload).into()
+}
+
+/// Reads a fixed table row that [`direct_msg`] asks for.
+async fn read_row(
+    channel: &HidppChannel,
+    row: HidppMessage,
+    timeout: Duration,
+) -> Result<HidppMessage, ChannelError> {
+    channel
+        .send_with(
+            row,
+            move |reply| reply.header() == row.header(),
+            timeout,
+            AbandonedReply::AdoptIdentical,
+        )
+        .await
+}
+
+/// A re-asked read can be answered by the late reply to its first ask while it
+/// still waits for its turn. It must not go out after that: its own reply would
+/// land with nobody waiting for it, and once the grace is over it would answer
+/// the next lookup with the same header.
+#[test]
+fn adopted_reply_before_direct_turn_preserves_header() {
+    run_within_deadline(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let row = direct_msg(3, [1, 0, 0]);
+        let first_ask = read_row(&channel, row, Duration::from_millis(25)).await;
+        assert!(matches!(first_ask, Err(ChannelError::Timeout)));
+
+        // An unanswered request has the turn, so the re-ask waits, registered
+        // but not sent.
+        let mut ahead = std::pin::pin!(channel.send_with_timeout(
+            direct_msg(4, [0; 3]),
+            |_| false,
+            DIRECT_TURN_LIMIT * 2,
+        ));
+        assert!(futures::poll!(ahead.as_mut()).is_pending());
+        let mut re_ask = std::pin::pin!(read_row(&channel, row, SEND_RESPONSE_TIMEOUT));
+        assert!(futures::poll!(re_ask.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2);
+
+        let row_reply = direct_msg(3, [1, 0xaa, 0]);
+        handle.send_incoming(row_reply).await;
+        let (_, answer) = futures::join!(ahead, re_ask);
+        assert_eq!(answer.unwrap(), row_reply);
+        assert_eq!(
+            handle.written_reports().len(),
+            2,
+            "the re-ask was sent although it was already answered"
+        );
+
+        // Nothing is owed under the header, so the next lookup goes out at once
+        // and gets its own answer.
+        assert_eq!(pending_len(&channel), 0);
+        let other_reply = direct_msg(3, [2, 0xbb, 0]);
+        handle.queue_response(other_reply);
+        let other = read_row(&channel, direct_msg(3, [2, 0, 0]), SEND_RESPONSE_TIMEOUT).await;
+        assert_eq!(other.unwrap(), other_reply);
+        assert_eq!(
+            stale_len(&channel),
+            1,
+            "only the request ahead owes a reply"
+        );
+    });
+}
+
+/// A re-asked read that is answered while it waits returns at once. Waiting for
+/// a turn it no longer needs could use up its whole timeout.
+#[test]
+fn an_answered_re_ask_does_not_wait_for_its_turn() {
+    run_within_deadline(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let row = direct_msg(3, [1, 0, 0]);
+        let first_ask = read_row(&channel, row, Duration::from_millis(25)).await;
+        assert!(matches!(first_ask, Err(ChannelError::Timeout)));
+
+        // Never polled again, so it keeps the turn for the whole test.
+        let mut ahead = std::pin::pin!(channel.send(direct_msg(4, [0; 3]), |_| false));
+        assert!(futures::poll!(ahead.as_mut()).is_pending());
+        let mut re_ask = std::pin::pin!(read_row(&channel, row, Duration::from_secs(1)));
+        assert!(futures::poll!(re_ask.as_mut()).is_pending());
+
+        let row_reply = direct_msg(3, [1, 0xaa, 0]);
+        handle.send_incoming(row_reply).await;
+        assert_eq!(re_ask.await.unwrap(), row_reply);
     });
 }

@@ -306,6 +306,30 @@ impl FeatureEndpoint {
             .await
     }
 
+    /// [`Self::call`] for a function whose answer no write can change; see
+    /// [`HidppChannel::send_v20_fixed_read`].
+    pub(crate) async fn read_fixed(
+        &self,
+        function: u8,
+        args: [u8; 3],
+    ) -> Result<v20::Message, Hidpp20Error> {
+        self.chan
+            .send_v20_fixed_read(v20::Message::Short(self.header(function)?, args))
+            .await
+    }
+
+    /// [`Self::call_long`] for one row of a table that no write can change; see
+    /// [`HidppChannel::send_v20_table_read`].
+    pub(crate) async fn read_table_row(
+        &self,
+        function: u8,
+        args: [u8; 16],
+    ) -> Result<v20::Message, Hidpp20Error> {
+        self.chan
+            .send_v20_table_read(v20::Message::Long(self.header(function)?, args))
+            .await
+    }
+
     pub(crate) async fn call_long(
         &self,
         function: u8,

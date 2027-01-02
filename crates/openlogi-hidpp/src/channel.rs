@@ -27,11 +27,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{FutureExt, channel::oneshot, select};
+use futures::{FutureExt, channel::oneshot, select, select_biased};
 use openlogi_device_registry::UsbId;
 use tracing::trace;
 
-use crate::{nibble::U4, sync::lock};
+use crate::{
+    nibble::U4,
+    protocol::{DeviceIndex, v20},
+    sync::lock,
+};
 
 mod error;
 mod message;
@@ -77,6 +81,26 @@ const MAX_RAW_WRITE_LENGTH: usize = 4095;
 /// The default time budget for a [`HidppChannel::send`] request: the report
 /// write plus the wait for a matching response.
 pub const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a read of a fixed answer is asked before it counts as failed. The
+/// attempts together take as long as one request at [`SEND_RESPONSE_TIMEOUT`].
+const FIXED_READ_ATTEMPTS: u32 = 4;
+
+/// How long one read of a fixed answer waits before it is asked again.
+///
+/// A Bluetooth link drops single replies, and it loses requests sent while it
+/// is still coming back. Waiting out the whole request timeout for one of them
+/// delays a session by seconds although the device answers in milliseconds.
+const FIXED_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1250);
+
+/// How long a request to a directly connected device keeps the next one back
+/// while its reply is outstanding.
+///
+/// An MX Keys on Bluetooth answers only one of two requests that arrive
+/// together, so sessions that start at the same moment kept costing each other
+/// replies. It answers a lone request in about 45 ms. A device that does not
+/// answer at all must not hold the others up for long, hence the limit.
+const DIRECT_TURN_LIMIT: Duration = Duration::from_millis(200);
 
 /// How long a request abandoned unanswered — timed out, or cancelled by an
 /// outer deadline — keeps its reply header reserved. A reply that lands inside
@@ -127,6 +151,10 @@ type MessageListener = Arc<dyn Fn(HidppMessage, bool) + Send + Sync + 'static>;
 /// that share a node with the HID++ protocol and never parse as HID++
 /// messages. (OpenLogi local addition.)
 type RawReportListener = Arc<dyn Fn(&[u8]) + Send + Sync + 'static>;
+
+/// One table row of a directly connected device: its answer, once read. Locked
+/// while it is being read, so sessions that ask together share one read.
+type TableRow = Arc<futures::lock::Mutex<Option<v20::Message>>>;
 
 /// Removes a HID++ message listener when dropped.
 pub struct MessageListenerGuard {
@@ -256,6 +284,14 @@ pub struct HidppChannel {
 
     pending_messages: Arc<Mutex<PendingQueue>>,
 
+    /// Held by the request a directly connected device is answering (see
+    /// [`DIRECT_TURN_LIMIT`]).
+    direct_turns: futures::lock::Mutex<()>,
+
+    /// The table rows read from a directly connected device (see
+    /// [`Self::send_v20_table_read`]).
+    table_rows: Mutex<HashMap<v20::Message, TableRow>>,
+
     pending_message_id: AtomicU64,
 
     message_listeners: Arc<Mutex<HashMap<u32, MessageListener>>>,
@@ -361,6 +397,8 @@ impl HidppChannel {
             observer,
             sw_id_policy: SwIdPolicy::default(),
             pending_messages: pending_messages_rc,
+            direct_turns: futures::lock::Mutex::new(()),
+            table_rows: Mutex::default(),
             pending_message_id: AtomicU64::new(1),
             next_listener_hdl: AtomicU32::new(1),
             message_listeners: message_listeners_rc,
@@ -490,7 +528,7 @@ impl HidppChannel {
         let completion = {
             let mut request = std::pin::pin!(
                 async move {
-                    let pending_request = PendingRequest::register_when_key_free(
+                    let mut pending_request = PendingRequest::register_when_key_free(
                         pending_id,
                         Arc::clone(&self.pending_messages),
                         msg,
@@ -498,16 +536,17 @@ impl HidppChannel {
                         response_predicate,
                     )
                     .await;
+                    let turn = match self.turn_to_send(&mut pending_request, dev).await {
+                        Turn::Send(turn) => turn,
+                        Turn::Answered(reply) => return PendingRequestCompletion::from(reply),
+                    };
                     if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
                         // Dropping the request abandons it as a timeout would;
                         // `PendingQueue::abandon` says why a failed write still
                         // leaves its header reserved.
                         return PendingRequestCompletion::WriteFailed(error);
                     }
-                    pending_request.receive().await.map_or(
-                        PendingRequestCompletion::NoResponse,
-                        PendingRequestCompletion::Response,
-                    )
+                    receive_in_turn(&mut pending_request, turn).await.into()
                 }
                 .fuse()
             );
@@ -519,6 +558,32 @@ impl HidppChannel {
         };
 
         finish_request(completion, observation, dev.get(), feat)
+    }
+
+    /// [`Self::send`] for a read whose answer is fixed for the life of the
+    /// connection. An unanswered attempt is asked again soon instead of using
+    /// up the whole request timeout, and a late reply to an earlier one counts
+    /// as the answer.
+    pub(crate) async fn send_fixed_read(
+        &self,
+        msg: HidppMessage,
+        response_predicate: impl Fn(&HidppMessage) -> bool + Copy + Send + 'static,
+    ) -> Result<HidppMessage, ChannelError> {
+        let mut attempt = 1;
+        loop {
+            let outcome = self
+                .send_with(
+                    msg,
+                    response_predicate,
+                    FIXED_READ_ATTEMPT_TIMEOUT,
+                    AbandonedReply::AdoptIdentical,
+                )
+                .await;
+            match outcome {
+                Err(ChannelError::Timeout) if attempt < FIXED_READ_ATTEMPTS => attempt += 1,
+                outcome => return outcome,
+            }
+        }
     }
 
     /// Sends a HID++ message without timing out its transport write, then
@@ -572,7 +637,7 @@ impl HidppChannel {
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
-        let pending_request = PendingRequest::register_when_key_free(
+        let mut pending_request = PendingRequest::register_when_key_free(
             pending_id,
             Arc::clone(&self.pending_messages),
             msg,
@@ -581,22 +646,23 @@ impl HidppChannel {
         )
         .await;
 
-        let completion = if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
-            drop(pending_request);
-            PendingRequestCompletion::WriteFailed(error)
-        } else {
-            let mut response = std::pin::pin!(pending_request.receive().fuse());
-            let mut deadline = std::pin::pin!(response_deadline.fuse());
-            select! {
-                response = response => response.map_or(
-                    PendingRequestCompletion::NoResponse,
-                    PendingRequestCompletion::Response,
-                ),
-                () = deadline => {
-                    PendingRequestCompletion::TimedOut
-                },
+        let completion = match self.turn_to_send(&mut pending_request, dev).await {
+            Turn::Answered(reply) => reply.into(),
+            Turn::Send(turn) => {
+                if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
+                    PendingRequestCompletion::WriteFailed(error)
+                } else {
+                    let mut response =
+                        std::pin::pin!(receive_in_turn(&mut pending_request, turn).fuse());
+                    let mut deadline = std::pin::pin!(response_deadline.fuse());
+                    select! {
+                        response = response => response.into(),
+                        () = deadline => PendingRequestCompletion::TimedOut,
+                    }
+                }
             }
         };
+        drop(pending_request);
 
         finish_request(completion, observation, dev.get(), feat)
     }
@@ -608,7 +674,51 @@ impl HidppChannel {
             return Err(ChannelError::MessageTypeNotSupported);
         }
 
+        let _turn = self.direct_turn(msg.header().device).await;
         self.write_hidpp_report(msg, None).await
+    }
+
+    /// The entry for the table row that `request` reads, or `None` when the
+    /// device is not connected directly.
+    pub(crate) fn table_row(&self, request: v20::Message) -> Option<TableRow> {
+        (request.header().device_index == DeviceIndex::DIRECT)
+            .then(|| Arc::clone(lock(&self.table_rows).entry(request).or_default()))
+    }
+
+    /// Waits until no other request to a directly connected device is waiting
+    /// for its reply, for [`DIRECT_TURN_LIMIT`] per request ahead at most.
+    /// Requests through a receiver do not take turns.
+    async fn direct_turn(&self, device_index: DeviceIndex) -> Option<DirectTurn<'_>> {
+        if device_index == DeviceIndex::DIRECT {
+            Some(self.direct_turns.lock().await)
+        } else {
+            None
+        }
+    }
+
+    /// Waits for the turn of the registered `request` and counts it as sent.
+    ///
+    /// A request that adopted replies can be answered by one of them while it
+    /// waits. It is then not sent: its own reply would land with nobody waiting
+    /// for it, and could answer the next request with the same header.
+    async fn turn_to_send(
+        &self,
+        request: &mut PendingRequest,
+        device_index: DeviceIndex,
+    ) -> Turn<'_> {
+        let turn = {
+            let mut reply = std::pin::pin!(request.receive().fuse());
+            let mut turn = std::pin::pin!(self.direct_turn(device_index).fuse());
+            select_biased! {
+                reply = reply => return Turn::Answered(reply),
+                turn = turn => turn,
+            }
+        };
+        if request.begin_send() {
+            Turn::Send(turn)
+        } else {
+            Turn::Answered(request.receive().await)
+        }
     }
 
     async fn write_hidpp_report(
@@ -701,6 +811,34 @@ impl HidppChannel {
             hdl,
         }
     }
+}
+
+/// The exclusive turn of one request to a directly connected device.
+type DirectTurn<'a> = futures::lock::MutexGuard<'a, ()>;
+
+/// What comes next for a registered request, from
+/// [`HidppChannel::turn_to_send`].
+enum Turn<'a> {
+    /// It is written now, holding the turn if its device takes them.
+    Send(Option<DirectTurn<'a>>),
+    /// A reply it adopted already answered it.
+    Answered(Option<HidppMessage>),
+}
+
+/// Waits for the reply to `request`, giving up `turn` once it lands or after
+/// [`DIRECT_TURN_LIMIT`], whichever is first.
+async fn receive_in_turn(
+    request: &mut PendingRequest,
+    turn: Option<DirectTurn<'_>>,
+) -> Option<HidppMessage> {
+    let mut reply = std::pin::pin!(request.receive().fuse());
+    if let Some(turn) = turn {
+        select! {
+            reply = reply => return reply,
+            () = futures_timer::Delay::new(DIRECT_TURN_LIMIT).fuse() => drop(turn),
+        }
+    }
+    reply.await
 }
 
 /// `read_report` is always raced against `close` so a transport that parks

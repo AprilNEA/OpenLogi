@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use crate::{
-    channel::{AbandonedReply, ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
+    channel::{ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
     protocol::v20::FeatureIndex,
 };
@@ -162,17 +162,9 @@ async fn determine_version_with(
     };
     let response = match completion {
         // Every probe asks the same thing, and a write cannot change the
-        // answer. Without this, a ping lost while the link came up would hold
-        // the next probe back for the whole grace.
-        WriteCompletion::Bounded => {
-            chan.send_with(
-                msg.into(),
-                matches,
-                SEND_RESPONSE_TIMEOUT,
-                AbandonedReply::AdoptIdentical,
-            )
-            .await
-        }
+        // answer, so a ping lost while the link came up does not hold the next
+        // one back.
+        WriteCompletion::Bounded => chan.send_fixed_read(msg.into(), matches).await,
         WriteCompletion::Drain => {
             chan.send_write_through(msg.into(), matches, SEND_RESPONSE_TIMEOUT)
                 .await

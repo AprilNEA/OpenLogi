@@ -350,19 +350,25 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                 armed_flags,
                 restored_flags,
             );
-            let lookup = cassette
+            let position = cassette
                 .exchanges
-                .iter_mut()
-                .find(|exchange| exchange.request == root_feature_lookup_request(0x1d4b))
+                .iter()
+                .position(|exchange| exchange.request == root_feature_lookup_request(0x1d4b))
                 .expect("capture probes the wake feature");
-            lookup.response = if timeout {
-                None
+            let lookup = &mut cassette.exchanges[position];
+            if timeout {
+                // An unanswered lookup is asked four times before it fails.
+                lookup.response = None;
+                let unanswered = lookup.clone();
+                cassette
+                    .exchanges
+                    .splice(position..position, vec![unanswered; 3]);
             } else {
-                Some(crate::channel::scripted::feature_error(
+                lookup.response = Some(crate::channel::scripted::feature_error(
                     &lookup.request,
                     0x09,
-                ))
-            };
+                ));
+            }
             let replay = ArmedReplay::enumerate(cassette).await;
             let (sink, _captured) = mpsc::unbounded_channel();
             let (_shutdown, host) = replay.host(sink);
@@ -778,14 +784,14 @@ fn keyboard_cassette(name: &str, table: &[u16], session: Vec<CassetteExchange>) 
     )
 }
 
-/// The production probe, then the session's own open and control-table read.
+/// The exchanges before a capture session's first reporting read: the
+/// production probe, then the session's own open. The session takes the rows of
+/// the control table from the probe, which read them on the same channel.
 fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchange> {
     let count = u8::try_from(table.len()).expect("a test control table fits a count byte");
-    let control_table = || {
-        (0u8..)
-            .zip(table)
-            .map(|(index, &cid)| reprog_control_info_exchange(index, cid, control_flags))
-    };
+    let control_table = (0u8..)
+        .zip(table)
+        .map(|(index, &cid)| reprog_control_info_exchange(index, cid, control_flags));
     [
         root_ping_exchange(),
         root_feature_lookup_exchange(0x0001, 0x01, 0),
@@ -795,13 +801,12 @@ fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchan
         reprog_control_count_exchange(count),
     ]
     .into_iter()
-    .chain(control_table())
+    .chain(control_table)
     .chain([
         root_ping_exchange(),
         root_feature_lookup_exchange(reprog_controls::FEATURE_ID, REPROG_FEATURE_INDEX, 4),
         reprog_control_count_exchange(count),
     ])
-    .chain(control_table())
     .collect()
 }
 

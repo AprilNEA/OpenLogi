@@ -1,5 +1,6 @@
 //! Implements functionality specific to HID++2.0.
 
+use futures::{FutureExt as _, select};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use thiserror::Error;
 
@@ -219,6 +220,45 @@ impl HidppChannel {
         decode_v20_response(response)
     }
 
+    /// [`Self::send_v20`] for a read whose answer is fixed for the life of the
+    /// connection; see [`Self::send_fixed_read`]. An error from the device
+    /// returns at once: asking again cannot change it.
+    pub(crate) async fn send_v20_fixed_read(&self, msg: Message) -> Result<Message, Hidpp20Error> {
+        let response = self
+            .send_fixed_read(msg.into(), v20_response_predicate(msg.header()))
+            .await?;
+        decode_v20_response(response)
+    }
+
+    /// [`Self::send_v20_fixed_read`] for a row of a device table that several
+    /// sessions walk. A directly connected device is asked for each row once
+    /// per channel: whoever asks next, or meanwhile, gets the same answer.
+    ///
+    /// Through a receiver every read goes out. The same channel then reaches
+    /// whatever device is paired to the slot, so an answer can go out of date.
+    pub(crate) async fn send_v20_table_read(&self, msg: Message) -> Result<Message, Hidpp20Error> {
+        let Some(row) = self.table_row(msg) else {
+            return self.send_v20_fixed_read(msg).await;
+        };
+        let read = async {
+            let mut answer = row.lock().await;
+            if let Some(answer) = *answer {
+                return Ok(answer);
+            }
+            let read = self.send_v20_fixed_read(msg).await?;
+            *answer = Some(read);
+            Ok(read)
+        };
+        // Waiting for another session's read of the row counts against the
+        // same deadline as the read itself.
+        select! {
+            read = std::pin::pin!(read.fuse()) => read,
+            () = futures_timer::Delay::new(SEND_RESPONSE_TIMEOUT).fuse() => {
+                Err(ChannelError::Timeout.into())
+            }
+        }
+    }
+
     /// Does not time out the native write, then waits up to
     /// [`SEND_RESPONSE_TIMEOUT`] for the matching response.
     ///
@@ -271,7 +311,7 @@ impl HidppChannel {
 
 fn v20_response_predicate(
     header: MessageHeader,
-) -> impl Fn(&HidppMessage) -> bool + Send + 'static {
+) -> impl Fn(&HidppMessage) -> bool + Copy + Send + 'static {
     move |&response| {
         let response = Message::from(response);
         response.is_error_for(header) || response.header() == header
