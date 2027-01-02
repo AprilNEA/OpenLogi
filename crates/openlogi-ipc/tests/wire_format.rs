@@ -1523,6 +1523,13 @@ fn extra_mouse_button_actions() {
     assert_wire(&Action::MouseButton9, "45");
 }
 
+#[test]
+fn cycle_backlight_effect_action() {
+    use openlogi_core::binding::Action;
+    // Appended after MouseButton9, so every earlier index is unchanged.
+    assert_wire(&Action::CycleBacklightEffect, "46");
+}
+
 /// Raw device values as varints, all of them past one byte.
 #[test]
 fn force_sensing_dtos_and_errors() {

@@ -40,7 +40,8 @@ pub use succession::Identity;
 ///
 /// v50: `BacklightObservation.effect` appended — the agent reports the
 ///      predefined effect a keyboard just switched to, for the overlay's
-///      indicator.
+///      indicator. `Action::CycleBacklightEffect` appended — the keyboard F6
+///      binding cycles those predefined effects over the same socket.
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
 ///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
