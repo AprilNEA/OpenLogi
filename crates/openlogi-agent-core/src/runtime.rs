@@ -21,11 +21,13 @@ use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_core::hid::HostSlot;
 use tracing::{debug, info, warn};
 
+pub use self::button::HidppSessionId;
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
-pub(crate) use self::button::{CaptureEpoch, HidppSessionId, PressToken};
+pub(crate) use self::button::{CaptureEpoch, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
+use crate::action_ring::ActionRingActivation;
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
     DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
@@ -104,6 +106,9 @@ pub enum ActionRequest {
     ShowActionsRing {
         /// The pressing device.
         device_key: Option<ConfigKey>,
+        /// The HID++ capture session that pressed the trigger, kept so a slot
+        /// selected later acts for that session and not for a replacement.
+        session: Option<HidppSessionId>,
     },
     /// A button whose press opened the Actions Ring was released.
     ActionsRingTriggerReleased,
@@ -287,10 +292,17 @@ impl CycleBacklightSink {
 /// The ring is drawn by OpenLogi at the cursor and acts on no window, so no
 /// pointer target gates it. A keypad page turn acts on the keypad alone, so no
 /// window gates it either.
-fn agent_request(action: &Action, device_key: Option<&ConfigKey>) -> Option<ActionRequest> {
+fn agent_request(
+    action: &Action,
+    device_key: Option<&ConfigKey>,
+    session: Option<&HidppSessionId>,
+) -> Option<ActionRequest> {
     let device_key = device_key.cloned();
     match action {
-        Action::ShowActionsRing => Some(ActionRequest::ShowActionsRing { device_key }),
+        Action::ShowActionsRing => Some(ActionRequest::ShowActionsRing {
+            device_key,
+            session: session.cloned(),
+        }),
         Action::PreviousKeypadPage => Some(ActionRequest::TurnKeypadPage {
             device_key,
             turn: PageTurn::Previous,
@@ -494,7 +506,7 @@ impl ActionExecutor {
         target: ActionDispatchTarget,
         session: Option<&HidppSessionId>,
     ) {
-        if let Some(request) = agent_request(action, device_key) {
+        if let Some(request) = agent_request(action, device_key, session) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
             }
@@ -909,6 +921,21 @@ impl ActionDispatcher {
     /// Does not block the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&ConfigKey>) {
         self.executor.dispatch(action, device_key);
+    }
+
+    /// Dispatches a slot chosen in an open Actions Ring. The HID++ capture
+    /// session that opened the ring travels with the activation, so an action
+    /// that writes back to that keyboard (for example
+    /// [`Action::CycleBacklightEffect`]) is checked against the session that
+    /// pressed the trigger, not whichever session replaced it while the ring
+    /// stayed open.
+    pub fn dispatch_activation(&self, activation: &ActionRingActivation) {
+        self.executor.dispatch_origin(
+            &activation.action,
+            Some(&activation.device_key),
+            ActionDispatchTarget::capture(),
+            activation.session.as_ref(),
+        );
     }
 
     pub(crate) fn dispatch_pointer_action(
@@ -1345,7 +1372,8 @@ mod tests {
         assert_eq!(
             ring_rx.try_recv(),
             Ok(ActionRequest::ShowActionsRing {
-                device_key: Some(ConfigKey::legacy_model("mouse"))
+                device_key: Some(ConfigKey::legacy_model("mouse")),
+                session: None,
             })
         );
     }
@@ -1367,7 +1395,10 @@ mod tests {
         .expect("the button worker must start");
         let buttons = runtime.dispatcher().buttons;
         let ring = Binding::Single(Action::ShowActionsRing);
-        let opened = ActionRequest::ShowActionsRing { device_key: None };
+        let opened = ActionRequest::ShowActionsRing {
+            device_key: None,
+            session: None,
+        };
 
         buttons
             .try_hook_down(ButtonId::MiddleClick, Some(&ring))
@@ -1530,6 +1561,104 @@ mod tests {
             "a long-press cycle resolves at its threshold"
         );
         assert!(buttons.try_hidpp_up(&session, ButtonId::Forward));
+        runtime.shutdown();
+    }
+
+    /// A keyboard slot can open the Actions Ring whose slot cycles the
+    /// backlight. The ring outlives the press that opened it, so the keyboard's
+    /// capture session must travel from the press through the activation; a
+    /// cycle without it is dropped as origin-less and the ring does nothing.
+    #[test]
+    fn keyboard_ring_activation_preserves_cycle_origin() {
+        use openlogi_core::binding::{ActionRingConfig, ActionRingSlot, RingAction};
+
+        use crate::action_ring::{ActionRingManager, ActionRingSessionSpec};
+
+        let (_signal, device_io) = openlogi_hid::device_io_channel();
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let cycles = Arc::new(CycleBacklightSink::default());
+        let forwarded = Arc::new(Mutex::new(Vec::<(ConfigKey, HidppSessionId)>::new()));
+        cycles.register({
+            let forwarded = Arc::clone(&forwarded);
+            move |config_key, session| {
+                forwarded
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((config_key.clone(), session.clone()));
+                true
+            }
+        });
+        let mut runtime = ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            DeviceAccess {
+                device_io,
+                ..crate::test_support::device_access()
+            },
+            requests,
+            Arc::clone(&cycles),
+        )
+        .expect("the button worker must start");
+        let dispatcher = runtime.dispatcher();
+        let keyboard = ConfigKey::legacy_model("keyboard");
+        let session = HidppSessionId::new(&keyboard);
+        let trigger = Binding::Single(Action::ShowActionsRing);
+
+        dispatcher.buttons.try_hidpp_down(
+            &session,
+            ButtonId::Back,
+            Some(&trigger),
+            ActionDispatchTarget::capture(),
+        );
+        let opened = received
+            .blocking_recv()
+            .expect("the keyboard press must open the ring");
+        let ActionRequest::ShowActionsRing {
+            device_key,
+            session: opened_session,
+        } = opened
+        else {
+            panic!("the press must ask for the ring, got {opened:?}");
+        };
+        assert_eq!(device_key.as_ref(), Some(&keyboard));
+        assert_eq!(
+            opened_session.as_ref(),
+            Some(&session),
+            "the request keeps the pressing session"
+        );
+        assert!(dispatcher.buttons.try_hidpp_up(&session, ButtonId::Back));
+        assert_eq!(
+            received.blocking_recv(),
+            Some(ActionRequest::ActionsRingTriggerReleased)
+        );
+
+        let mut layout = ActionRingConfig::default().default;
+        layout.set_action(
+            ActionRingSlot::Top,
+            Some(
+                RingAction::new(Action::CycleBacklightEffect)
+                    .expect("the cycle is a valid ring action"),
+            ),
+        );
+        let ring = ActionRingManager::default();
+        let invocation = ring.begin(ActionRingSessionSpec {
+            device_key: device_key.expect("the press carried a device"),
+            session: opened_session,
+            haptic_route: None,
+            layout,
+            language: None,
+            size: openlogi_core::binding::ActionRingSize::default(),
+        });
+        let activation = ring
+            .activate(invocation.session_id, ActionRingSlot::Top)
+            .expect("the slot activates");
+        dispatcher.dispatch_activation(&activation);
+
+        assert_eq!(
+            forwarded.lock().expect("forwarded lock").as_slice(),
+            [(keyboard, session)],
+            "the slot's cycle runs against the keyboard session that opened the ring"
+        );
         runtime.shutdown();
     }
 

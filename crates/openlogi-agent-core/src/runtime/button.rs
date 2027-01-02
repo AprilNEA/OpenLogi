@@ -40,8 +40,13 @@ use worker::{emit_canceled, emit_selected_long_presses, process_input, settle_du
 
 /// The config namespace can hot-swap while the epoch remains the task's stable
 /// input identity.
+///
+/// Opaque identity of one HID++ capture session, carried beyond the press that
+/// created it when a background action must still prove it is acting for the
+/// session that pressed (for example an Actions Ring slot selected after the
+/// opening key was released).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct HidppSessionId {
+pub struct HidppSessionId {
     device_key: Arc<ConfigKey>,
     epoch: CaptureEpoch,
 }

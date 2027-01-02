@@ -100,7 +100,7 @@ Originals are backed up in the install directory: `backup-original-20270101\`
 
 - All automated tests pass: agent-core 1026, IPC 54, overlay 78, agent 150 (at the time of that build)
 - Re-verified after the follow-up review fixes: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (48/48 test binaries) all pass
-- PR #3038 review fixes: global F-key binding no longer swallows the key; queued cycles tied to the originating capture session; native-function opt-out persisted and honored by editor + agent; test waits time-bounded; `BacklightDisplay` explicit state enum; firmware-cycle wording corrected in docs
+- PR #3038 review fixes: global F-key binding no longer swallows the key; queued cycles tied to the originating capture session; native-function opt-out persisted and honored by editor + agent; test waits time-bounded; `BacklightDisplay` explicit state enum; firmware-cycle wording corrected in docs; an Actions Ring slot preserves the opening keyboard's capture session through activation
 - On-device:
   - `backlight status` reads cleanly (level=4/7), no more errors
   - Fn+F6 cycles effects correctly

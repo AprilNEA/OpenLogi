@@ -35,7 +35,7 @@ use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
 use openlogi_agent_core::observable::{HookState, ObservableState};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
-use openlogi_agent_core::runtime::{ActionRequest, hook};
+use openlogi_agent_core::runtime::{ActionRequest, HidppSessionId, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
@@ -347,8 +347,13 @@ impl Armed {
                     running.apply_watcher(event, &inventory_refresh).await;
                 }
                 Some(request) = running.inputs.triggers.recv() => match request {
-                    ActionRequest::ShowActionsRing { device_key } => {
-                        running.begin_action_ring(device_key.as_ref()).await;
+                    ActionRequest::ShowActionsRing {
+                        device_key,
+                        session,
+                    } => {
+                        running
+                            .begin_action_ring(device_key.as_ref(), session.as_ref())
+                            .await;
                     }
                     ActionRequest::ActionsRingTriggerReleased => running.release_action_ring(),
                     ActionRequest::TurnKeypadPage { device_key, turn } => {
@@ -614,7 +619,11 @@ impl Running {
         }
     }
 
-    async fn begin_action_ring(&self, device_key: Option<&ConfigKey>) {
+    async fn begin_action_ring(
+        &self,
+        device_key: Option<&ConfigKey>,
+        session: Option<&HidppSessionId>,
+    ) {
         // A second trigger press while the ring is showing closes it.
         if let Some(dismissed) = self.inputs.ring.dismiss_active() {
             self.ring_haptics.end_session(dismissed);
@@ -624,7 +633,7 @@ impl Running {
             .orchestrator
             .lock()
             .await
-            .action_ring_session(device_key)
+            .action_ring_session(device_key, session)
         {
             let haptic_route = session.haptic_route.clone();
             let invocation = self.inputs.ring.begin(session);

@@ -28,6 +28,7 @@ use crate::action_ring::ActionRingSessionSpec;
 use crate::hardware::{HardwareContext, KeptOsLayouts};
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
+use crate::runtime::HidppSessionId;
 
 mod devices;
 mod inventory;
@@ -278,6 +279,7 @@ impl Orchestrator {
     pub fn action_ring_session(
         &self,
         triggering_device: Option<&ConfigKey>,
+        session: Option<&HidppSessionId>,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
         let device = self
@@ -301,6 +303,7 @@ impl Orchestrator {
         .flatten();
         Some(ActionRingSessionSpec {
             device_key: key.to_owned(),
+            session: session.cloned(),
             haptic_route,
             layout,
             language: self.config.app_settings.language.clone(),

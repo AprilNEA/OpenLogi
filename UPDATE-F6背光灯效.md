@@ -101,7 +101,7 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 
 - 自动化测试全部通过：agent-core 1026 个、IPC 54 个、overlay 78 个、agent 150 个（当时版本）
 - 后续代码审查修复后复核：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（48/48 个测试组）全部通过
-- PR #3038 审查修复：全局功能键绑定不再吞键；排队中的循环绑定来源会话；「原生功能」退出记录持久化并在界面与后台生效；测试等待加超时；`BacklightDisplay` 显式状态枚举；修正文档里固件循环灯效的描述
+- PR #3038 审查修复：全局功能键绑定不再吞键；排队中的循环绑定来源会话；「原生功能」退出记录持久化并在界面与后台生效；测试等待加超时；`BacklightDisplay` 显式状态枚举；修正文档里固件循环灯效的描述；Actions Ring 槽位经激活后仍保留开环键盘的捕获会话
 - 真机验证：
   - `backlight status` 读取正常（level=4/7），不再报错
   - Fn+F6 灯效循环切换正常
