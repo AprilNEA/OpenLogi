@@ -40,6 +40,9 @@ openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to 
 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
+Each process logs the same line at most 10 times in a row; further identical
+lines are dropped until a different one arrives, so a loop that fails the same
+way on every pass cannot fill the journal.
 
 Fixture recording and contribution commands reject empty or whitespace-only `--id`, `--name`, and `--channel` values during argument parsing, before checking output paths or contacting the agent or hardware. For capture, privacy review, and replay verification, see [mock-device testing](MOCK_DEVICE_TESTING.md).
 
