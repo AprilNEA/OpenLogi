@@ -1,0 +1,32 @@
+id: hidpp-feature-index-owner
+language: rust
+severity: error
+message: hidpp::protocol::v20::FeatureIndex owns Root and error-response indices; use its named constants.
+files:
+  - crates/openlogi-hidpp/src/**/*.rs
+rule:
+  any:
+    - pattern: $HEADER.feature_index == $VALUE
+    - pattern: $HEADER.feature_index != $VALUE
+    - pattern:
+        context: 'MessageHeader { feature_index: $VALUE }'
+        selector: field_initializer
+constraints:
+  VALUE:
+    regex: '^(0|0x0+|0x[fF]{2})$'
+---
+id: hidpp-feature-index-no-implicit-byte
+language: rust
+severity: error
+message: hidpp::protocol::v20::FeatureIndex must be constructed explicitly with new; From<u8> hides swapped index arguments.
+files:
+  - crates/**/*.rs
+rule:
+  kind: impl_item
+  all:
+    - has:
+        field: trait
+        regex: '^From<u8>$'
+    - has:
+        field: type
+        regex: '(^|::)FeatureIndex$'

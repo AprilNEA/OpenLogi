@@ -4,7 +4,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-# Prints each argument that dpkg does not report as installed.
 missing_packages() {
   local package status
   for package in "$@"; do

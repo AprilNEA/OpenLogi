@@ -11,13 +11,11 @@
 
 use std::borrow::Cow;
 
-use num_enum::TryFromPrimitive;
 use serde::{Deserialize, Serialize};
 
-/// One key of a G-series keyboard's G-key column, by its printed number. The
-/// discriminant is the number, and bit `number - 1` of the `0x8010` state
-/// event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, TryFromPrimitive)]
+/// The discriminant is the printed number, and bit `number - 1` of the `0x8010`
+/// state event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum GKey {
     /// G1, the top of the column.
@@ -33,21 +31,14 @@ pub enum GKey {
 }
 
 impl GKey {
-    /// Every G-key OpenLogi models, top to bottom. A keyboard reporting a
-    /// longer column keeps it on its onboard actions: taking the row would
-    /// silence keys nothing can bind.
+    /// A keyboard reporting a longer column keeps it on its onboard actions:
+    /// taking the row would silence keys nothing can bind.
     pub const ALL: [Self; 5] = [Self::G1, Self::G2, Self::G3, Self::G4, Self::G5];
 
     /// The printed number.
     #[must_use]
     pub const fn number(self) -> u8 {
         self as u8
-    }
-
-    /// The key printed `G{number}`, or `None` past the modelled column.
-    #[must_use]
-    pub fn from_number(number: u8) -> Option<Self> {
-        Self::try_from(number).ok()
     }
 
     /// The persisted name on profile M1, `KeyG1`.
@@ -93,8 +84,6 @@ impl GKey {
     }
 }
 
-/// One of the three binding sets M1–M3 select for the G-key column.
-///
 /// Persisted by its variant name, which is also how it keys the per-device
 /// profile names in `config.toml`.
 #[derive(
@@ -131,7 +120,6 @@ impl GKeyProfile {
     }
 }
 
-/// Separates a later profile from the key in a persisted name: `M2:KeyG1`.
 const PROFILE_SEPARATOR: char = ':';
 
 /// A G-key on one profile — what a G-key binding is keyed by.
@@ -144,8 +132,7 @@ pub struct GKeySlot {
 }
 
 impl GKeySlot {
-    /// The persisted name: the key's name on M1, and `M2:` or `M3:` + it on
-    /// a later profile.
+    /// The key's name on M1, and `M2:` or `M3:` + it on a later profile.
     #[must_use]
     pub fn config_name(self) -> Cow<'static, str> {
         if self.profile == GKeyProfile::M1 {
@@ -159,9 +146,8 @@ impl GKeySlot {
         }
     }
 
-    /// The inverse of [`Self::config_name`]. An M1 slot has exactly one
-    /// spelling: `M1:KeyG1` is not accepted, so a config cannot bind one slot
-    /// twice under two names.
+    /// An M1 slot has exactly one spelling: `M1:KeyG1` is not accepted, so a
+    /// config cannot bind one slot twice under two names.
     #[must_use]
     pub fn from_config_name(name: &str) -> Option<Self> {
         let Some((profile, key)) = name.split_once(PROFILE_SEPARATOR) else {
@@ -194,8 +180,7 @@ impl GKeySlot {
     }
 }
 
-/// A key of the row above a G-series keyboard's G-key column: the M1–M3
-/// bank keys and MR.
+/// A key of the row above a G-series keyboard's G-key column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeKey {
     /// M1.
@@ -287,14 +272,6 @@ mod tests {
         assert_eq!(GKeySlot::from_config_name("M4:KeyG1"), None);
         assert_eq!(GKeySlot::from_config_name("M2:KeyG6"), None);
         assert_eq!(GKeySlot::from_config_name("KeyM1"), None);
-    }
-
-    #[test]
-    fn g_key_numbers_are_the_state_bits() {
-        assert_eq!(GKey::from_number(1), Some(GKey::G1));
-        assert_eq!(GKey::from_number(5), Some(GKey::G5));
-        assert_eq!(GKey::from_number(0), None);
-        assert_eq!(GKey::from_number(6), None);
     }
 
     #[test]

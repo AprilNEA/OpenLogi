@@ -1,0 +1,16 @@
+id: hidpp-register-access-owner
+language: rust
+severity: error
+message: HidppChannel::access_register owns RAP request matching and error decoding; register methods must call that transaction.
+files:
+  - crates/openlogi-hidpp/src/protocol/v10.rs
+rule:
+  any:
+    - pattern: $CHANNEL.send($$$ARGS)
+    - pattern: $CHANNEL.send_with_timeout($$$ARGS)
+  inside:
+    kind: function_item
+    has:
+      field: name
+      regex: '^(read_register|write_register|read_long_register_matching|write_long_register)$'
+    stopBy: end

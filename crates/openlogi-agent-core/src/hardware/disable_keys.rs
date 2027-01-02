@@ -5,71 +5,15 @@
 //! so a successor cannot enter the transport until the first write completes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use openlogi_hid::{DisableKeysMask, DisableKeysState, HidppOperation, WriteError};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, warn};
 
 use super::write_order::{PendingWrite, ReservedTurn, WriteTicket};
 use super::{DeviceOp, WRITE_TIMEOUT};
-
-/// Persistent cancellation state with a wake-up for pre-I/O waits.
-#[derive(Default)]
-struct Cancellation {
-    requested: AtomicBool,
-    changed: Notify,
-}
-
-impl Cancellation {
-    fn request(&self) {
-        self.requested.store(true, Ordering::Release);
-        self.changed.notify_waiters();
-    }
-
-    fn is_requested(&self) -> bool {
-        self.requested.load(Ordering::Acquire)
-    }
-
-    async fn wait(&self) {
-        let changed = self.changed.notified();
-        let mut changed = std::pin::pin!(changed);
-        // Register before checking the persistent flag, including cancellation
-        // before the worker's runtime first polls this future.
-        changed.as_mut().enable();
-        if !self.is_requested() {
-            changed.await;
-        }
-    }
-}
-
-/// A requester-owned cancellation signal for an owned native write.
-struct RequesterCancellation {
-    cancelled: Arc<Cancellation>,
-    armed: bool,
-}
-
-impl RequesterCancellation {
-    fn new(cancelled: Arc<Cancellation>) -> Self {
-        Self {
-            cancelled,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for RequesterCancellation {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancelled.request();
-        }
-    }
-}
 
 /// Native completion is not requester acceptance. An unconsumed message owns
 /// the pending intent so cancelling a buffered success still requests recovery.
@@ -90,21 +34,18 @@ impl Completion {
     }
 }
 
-/// A Disable Keys worker that owns the setting and transport turns through a
-/// native HID write. Dropping the requester handle never aborts device I/O
-/// already in progress.
+/// Dropping the requester handle never aborts device I/O already in progress.
 #[must_use = "wait for Disable Keys or explicitly detach the completion owner"]
 pub(crate) struct DisableKeysJob {
-    cancellation: RequesterCancellation,
+    cancellation: DropGuard,
     started: oneshot::Receiver<()>,
     result: oneshot::Receiver<Completion>,
     worker: JoinHandle<()>,
 }
 
 impl DisableKeysJob {
-    /// Wait for the requester deadline without timing out the worker's native
-    /// write. An elapsed wait drops this handle, while the worker keeps its
-    /// receiver lease and turns until the device operation completes.
+    /// An elapsed wait drops this handle, while the worker keeps its receiver lease
+    /// and turns until the device operation completes.
     pub(crate) async fn wait(mut self) -> Result<DisableKeysState, WriteError> {
         // Queue and lease waits do not spend the device response budget. A
         // closed start signal means the owner returned without starting I/O;
@@ -117,16 +58,15 @@ impl DisableKeysJob {
             .accept()
     }
 
-    /// Continue the completion owner in the background and return its worker
-    /// handle for deterministic tests.
-    pub(crate) fn detach(mut self) -> JoinHandle<()> {
+    /// Returns the worker handle for deterministic tests.
+    pub(crate) fn detach(self) -> JoinHandle<()> {
         self.cancellation.disarm();
         self.worker
     }
 }
 
-/// Start a manual Disable Keys write. The owner keeps `pending` until native
-/// I/O finishes, so cancellation cannot release the setting turn early.
+/// The owner keeps `pending` until native I/O finishes, so cancellation cannot
+/// release the setting turn early.
 pub(crate) fn write_manual_disable_keys(
     op: DeviceOp,
     pending: PendingWrite<Option<DisableKeysMask>>,
@@ -137,8 +77,7 @@ pub(crate) fn write_manual_disable_keys(
 }
 
 /// Re-apply a saved Disable Keys policy without giving it newer intent than a
-/// manual request. The background owner retains all I/O guards until the
-/// write-through path completes.
+/// manual request.
 pub(crate) fn write_disabled_keys_in_background(
     op: DeviceOp,
     ticket: WriteTicket<Option<DisableKeysMask>>,
@@ -182,8 +121,8 @@ where
     // Published synchronously: a reread issued after reload must not overtake
     // this worker just because its OS thread has not started polling yet.
     let reservation = ticket.reserve();
-    let cancelled = Arc::new(Cancellation::default());
-    let worker_cancelled = Arc::clone(&cancelled);
+    let cancelled = CancellationToken::new();
+    let worker_cancelled = cancelled.clone();
     let (sender, result) = oneshot::channel();
     let (started_sender, started) = oneshot::channel();
     let worker = std::thread::Builder::new()
@@ -213,7 +152,7 @@ where
         })?;
 
     Ok(DisableKeysJob {
-        cancellation: RequesterCancellation::new(cancelled),
+        cancellation: cancelled.drop_guard(),
         started,
         result,
         worker,
@@ -225,7 +164,7 @@ async fn run_disable_keys(
     ticket: WriteTicket<Option<DisableKeysMask>>,
     desired: DisableKeysMask,
     reservation: Arc<ReservedTurn<Option<DisableKeysMask>>>,
-    cancelled: Arc<Cancellation>,
+    cancelled: CancellationToken,
     started: oneshot::Sender<()>,
 ) -> Result<DisableKeysState, WriteError> {
     let transport = op.access.transport_turns.turn_for(&op.route);
@@ -233,7 +172,7 @@ async fn run_disable_keys(
         reservation.wait().await;
         ticket
             .acquire(async {
-                let lease = op.access.receiver_access.acquire_for_io().await;
+                let lease = op.access.receiver_access.acquire_for_io(&op.route).await;
                 let turn = transport.lock().await;
                 (lease, turn)
             })
@@ -241,11 +180,11 @@ async fn run_disable_keys(
     };
     let (_setting, (_lease, _transport)) = tokio::select! {
         biased;
-        () = cancelled.wait() => return Err(timed_out()),
+        () = cancelled.cancelled() => return Err(timed_out()),
         guards = ready => guards,
     };
     let check = || {
-        if cancelled.is_requested() {
+        if cancelled.is_cancelled() {
             return Err(timed_out());
         }
         if !op.access.device_io.allows_io() {
@@ -265,7 +204,7 @@ async fn run_disable_keys(
     // the requester gives up, since it writes nothing.
     let shared = tokio::select! {
         biased;
-        () = cancelled.wait() => return Err(timed_out()),
+        () = cancelled.cancelled() => return Err(timed_out()),
         reached = tokio::time::timeout(
             WRITE_TIMEOUT,
             op.reach(HidppOperation::WriteDisableKeys),

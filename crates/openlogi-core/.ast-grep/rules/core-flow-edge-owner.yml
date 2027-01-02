@@ -1,0 +1,15 @@
+# Owner: openlogi_core::config::FlowEdge, the sides of a display that Flow names.
+id: core-flow-edge-owner
+language: rust
+severity: error
+message: Use openlogi_core::config::FlowEdge for the side of a display. A second enum of the four sides needs a conversion at every boundary between the config, the hook, and Flow.
+files:
+  - crates/openlogi-hook/src/**/*.rs
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+rule:
+  kind: enum_item
+  all:
+    - has: { kind: enum_variant, regex: ^Left$, stopBy: end }
+    - has: { kind: enum_variant, regex: ^Right$, stopBy: end }
+    - has: { kind: enum_variant, regex: ^Top$, stopBy: end }
+    - has: { kind: enum_variant, regex: ^Bottom$, stopBy: end }

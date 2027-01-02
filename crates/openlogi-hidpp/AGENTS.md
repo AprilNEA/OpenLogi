@@ -32,6 +32,9 @@ about licensing or attribution:
 
 ## Rules that hold regardless of fork/vendor status
 
+To add a feature or extend a wrapper, load the
+[adding-hidpp-features](../../.agents/skills/adding-hidpp-features/SKILL.md) skill.
+
 These never had anything to do with tracking upstream — they're this crate's own
 protocol-correctness contract:
 

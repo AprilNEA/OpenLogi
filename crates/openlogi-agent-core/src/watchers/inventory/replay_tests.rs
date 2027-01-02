@@ -5,24 +5,24 @@ use std::time::Duration;
 
 use openlogi_core::config::Config;
 use openlogi_core::device::DeviceInventory;
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{CassetteExchange, HidCassette};
 use openlogi_hid::backend::HotplugEvent;
+use openlogi_hid::replay::test_support::{cassette, h20, long, node_info, replay_channel, short};
 use openlogi_hid::replay::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
-    ReplayChannel, ReplayNode, ReplayTopology,
+    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode,
+    ReplayTopology,
 };
 use openlogi_hid::{
-    ChannelRegistry, DeviceRoute, Dpi, HidppOperation, NodeId, NodeInfo, device_io_channel,
-    get_dpi_info_on,
+    ChannelRegistry, DeviceRoute, Dpi, HidppOperation, NodeId, device_io_channel, get_dpi_info_on,
 };
 
 use crate::hardware::HardwareContext;
 use crate::observable::ObservableState;
 use crate::orchestrator::Orchestrator;
 
-use super::{InventoryEvent, InventoryWatcher, spawn_with_hardware};
+use super::{
+    InventoryEvent, InventoryRefreshKind, InventorySnapshot, InventoryWatcher, spawn_with_hardware,
+};
 
 fn empty_worker(
     registry: ChannelRegistry,
@@ -154,7 +154,7 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         matches!(
             published.try_recv().unwrap(),
             InventoryEvent::Snapshot {
-                confirms_volatile_settings: true,
+                refresh: InventoryRefreshKind::SettingsConfirmation,
                 ..
             }
         ),
@@ -192,9 +192,12 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
         .expect("inventory watcher must publish its initial snapshot");
     let (inventories, standalone, hid_open_failures) = match event {
         InventoryEvent::Snapshot {
-            inventories,
-            standalone,
-            hid_open_failures,
+            snapshot:
+                InventorySnapshot {
+                    inventories,
+                    standalone,
+                    hid_open_failures,
+                },
             ..
         } => (inventories, standalone, hid_open_failures),
         InventoryEvent::Unavailable
@@ -226,7 +229,14 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
         "registry lookup must remain exact"
     );
 
-    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: inventories.clone(),
+            standalone,
+            hid_open_failures,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orchestrator.inventory(), inventories);
 
     let dpi = shared
@@ -255,27 +265,14 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
 fn direct_topology(node_id: NodeId) -> ReplayTopology {
     ReplayTopology {
         nodes: vec![ReplayNode {
-            info: NodeInfo {
-                id: node_id,
-                vendor_id: 0x046d,
-                product_id: PRODUCT_ID,
-                usage_page: 0xff00,
-                usage_id: 0x0002,
-                name: "Agent Replay Mouse".to_string(),
-                manufacturer: Some("Logitech".to_string()),
-                serial_number: None,
-            },
+            info: node_info(node_id, PRODUCT_ID, "Agent Replay Mouse"),
             presence: NodePresence::Present,
             open_outcome: OpenOutcome::Hidpp,
             channel: Some(CHANNEL.to_string()),
             raw_writer: RawWriterAvailability::Unavailable,
             receiver_slots: Vec::new(),
         }],
-        channels: vec![ReplayChannel {
-            id: CHANNEL.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(CHANNEL)],
     }
 }
 
@@ -310,16 +307,9 @@ fn direct_inventory_and_dpi_cassette() -> HidCassette {
             ),
         ),
     ]);
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: "agent inventory and DPI read".to_string(),
-        channel: CHANNEL.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
+    cassette("agent inventory and DPI read", CHANNEL, exchanges)
 }
 
-/// The feature walk one inventory probe of the replay mouse performs.
 fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     vec![
         h20(
@@ -345,10 +335,10 @@ fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     ]
 }
 
-/// A Bluetooth-direct mouse across one idle sleep. macOS tears down a BLE
-/// peripheral's HID node when the link drops and publishes a new one, under a
-/// new registry id, when it reconnects; both lifetimes speak for the same
-/// logical channel, so the cassette holds one probe for each.
+/// macOS tears down a BLE peripheral's HID node when the link drops and
+/// publishes a new one, under a new registry id, when it reconnects; both
+/// lifetimes speak for the same logical channel, so the cassette holds one probe
+/// for each.
 struct SleepingMouse {
     backend: Arc<ReplayBackend>,
     before_sleep: NodeId,
@@ -366,13 +356,7 @@ impl SleepingMouse {
         topology.nodes.push(woken);
         let mut exchanges = direct_probe_exchanges();
         exchanges.extend(direct_probe_exchanges());
-        let cassette = HidCassette {
-            schema_version: FIXTURE_SCHEMA_VERSION,
-            name: "agent BLE mouse across an idle sleep".to_string(),
-            channel: CHANNEL.to_string(),
-            report_support: ReportSupport::ShortAndLong,
-            exchanges,
-        };
+        let cassette = cassette("agent BLE mouse across an idle sleep", CHANNEL, exchanges);
         let backend = Arc::new(
             ReplayBackend::new(topology, vec![cassette]).expect("valid sleeping-mouse replay"),
         );
@@ -383,8 +367,6 @@ impl SleepingMouse {
         }
     }
 
-    /// The link drops: the old node leaves the OS tree and its open handle
-    /// goes dead.
     fn sleep(&self) {
         self.backend
             .set_node_presence(&self.before_sleep, NodePresence::Absent)
@@ -395,7 +377,6 @@ impl SleepingMouse {
         self.backend.emit_hotplug(HotplugEvent::Disconnected);
     }
 
-    /// The link comes back as a new node.
     fn wake(&self) {
         self.backend
             .set_channel_connection(CHANNEL, ChannelConnection::Connected)
@@ -414,7 +395,6 @@ const PUBLISH_WINDOW: Duration = Duration::from_secs(5);
 /// delays: a reconciliation the gate failed to hold would publish inside it.
 const PAUSED_WINDOW: Duration = Duration::from_secs(1);
 
-/// The first inventory snapshot within `window` that satisfies `wanted`.
 /// Repair retries publish their own snapshots, so the one a test waits for is
 /// not necessarily the next one.
 async fn published_within(
@@ -425,8 +405,10 @@ async fn published_within(
     tokio::time::timeout(window, async {
         loop {
             match watcher.events.recv().await {
-                Some(InventoryEvent::Snapshot { inventories, .. }) if wanted(&inventories) => {
-                    return inventories;
+                Some(InventoryEvent::Snapshot { snapshot, .. })
+                    if wanted(&snapshot.inventories) =>
+                {
+                    return snapshot.inventories;
                 }
                 Some(
                     InventoryEvent::Snapshot { .. }
@@ -518,8 +500,8 @@ async fn a_mouse_that_wakes_while_device_io_is_paused_is_published_on_resume() {
     mouse.sleep();
     published(&mut watcher, <[DeviceInventory]>::is_empty).await;
 
-    // The mouse wakes while device I/O is paused: the inventory keeps serving
-    // its last snapshot, empty here, until the gate reopens.
+    // The inventory keeps serving its last snapshot, empty here, until the
+    // gate reopens.
     assert!(device_io_signal.suspend());
     mouse.wake();
     assert!(
@@ -557,13 +539,11 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
     let node_id = NodeId::from("agent-stale-mouse".to_string());
     // The replacement is probed inside the cache window, so only the first
     // open walks the feature table.
-    let cassette = HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: "agent mouse across a dead handle".to_string(),
-        channel: CHANNEL.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges: direct_probe_exchanges(),
-    };
+    let cassette = cassette(
+        "agent mouse across a dead handle",
+        CHANNEL,
+        direct_probe_exchanges(),
+    );
     let backend = Arc::new(
         ReplayBackend::new(direct_topology(node_id.clone()), vec![cassette])
             .expect("valid stale-mouse replay"),
@@ -641,7 +621,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
     assert!(
         matches!(
             recovery.get(wakes[0] + 1),
-            Some(InventoryEvent::Snapshot { inventories, .. }) if !inventories.is_empty()
+            Some(InventoryEvent::Snapshot { snapshot, .. }) if !snapshot.inventories.is_empty()
         ),
         "DeviceWake must come right before the snapshot that publishes the replacement"
     );
@@ -657,22 +637,18 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
 }
 
 /// After a wake the capture watchdog can find a direct channel dead long
-/// before inventory's own probes would (#2020). Its report must wake the
-/// worker, which retires the channel without probing it and reopens it, with
-/// the same single `DeviceWake` as the probe-driven path above.
+/// before inventory's own probes would (#2020).
 #[tokio::test]
 async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel() {
     use super::schedule::{ReconcileTrigger, Schedule, WakeDetector};
     use std::time::{Instant, SystemTime};
 
     let node_id = NodeId::from("agent-dead-report-mouse".to_string());
-    let cassette = HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: "agent mouse reported dead by capture".to_string(),
-        channel: CHANNEL.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges: direct_probe_exchanges(),
-    };
+    let cassette = cassette(
+        "agent mouse reported dead by capture",
+        CHANNEL,
+        direct_probe_exchanges(),
+    );
     let backend = Arc::new(
         ReplayBackend::new(direct_topology(node_id.clone()), vec![cassette])
             .expect("valid dead-report replay"),
@@ -749,25 +725,4 @@ fn drain(
     published: &mut tokio::sync::mpsc::UnboundedReceiver<InventoryEvent>,
 ) -> Vec<InventoryEvent> {
     std::iter::from_fn(|| published.try_recv().ok()).collect()
-}
-
-fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10, device, feature, function, payload[0], payload[1], payload[2],
-    ]
-}
-
-fn long(device: u8, feature: u8, function: u8, payload: [u8; 16]) -> Vec<u8> {
-    let mut report = vec![0x11, device, feature, function];
-    report.extend_from_slice(&payload);
-    report
 }

@@ -1,10 +1,7 @@
-//! Pointer speed and precision mode as the orchestrator drives them: which
-//! mice get the saved speed, and which reloads end precision mode.
-
 use openlogi_core::hid::PointerSpeed;
 use openlogi_hid::DpiTarget;
 
-use super::super::{assignments_changed, saved_speed};
+use super::super::devices::{assignments_changed, saved_speed};
 use super::*;
 use crate::pointer_speed::{PrecisionPress, SavedSpeed, SpeedTarget};
 
@@ -12,7 +9,6 @@ fn speed(raw: u16) -> PointerSpeed {
     PointerSpeed::try_new(raw).expect("a speed in range")
 }
 
-/// An online mouse `a` whose speed `0x2205` scales.
 fn scaled_mouse() -> AgentDevice {
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
@@ -22,7 +18,6 @@ fn scaled_mouse() -> AgentDevice {
     device
 }
 
-/// An online mouse `a` whose sensor DPI sets its speed.
 fn dpi_mouse() -> AgentDevice {
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
@@ -32,12 +27,10 @@ fn dpi_mouse() -> AgentDevice {
     device
 }
 
-/// An orchestrator with [`scaled_mouse`] online, its precision mode on.
 fn orchestrator_in_precision(config: Config) -> Orchestrator {
     orchestrator_with_precision_on(config, scaled_mouse())
 }
 
-/// An orchestrator with `mouse` online as `a`, its precision mode on.
 fn orchestrator_with_precision_on(config: Config, mouse: AgentDevice) -> Orchestrator {
     let mut orch = orchestrator(config);
     orch.devices = vec![mouse];
@@ -45,7 +38,10 @@ fn orchestrator_with_precision_on(config: Config, mouse: AgentDevice) -> Orchest
     let (on, _) = orch
         .shared
         .pointer_speeds
-        .toggle_precision(Some("a"), PrecisionPress::Assigned)
+        .toggle_precision(
+            Some(&ConfigKey::legacy_model("a")),
+            PrecisionPress::Assigned,
+        )
         .expect("an online mouse whose speed OpenLogi sets");
     assert!(on);
     orch
@@ -59,7 +55,9 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
         saved_speed(&config, &device),
         Some(SavedSpeed::Scaled(None))
     );
-    config.set_pointer_speed("a", speed(0x0180));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     assert_eq!(
         saved_speed(&config, &device),
         Some(SavedSpeed::Scaled(Some(speed(0x0180))))
@@ -72,13 +70,14 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
         ..Capabilities::default()
     });
     assert_eq!(saved_speed(&config, &device), Some(SavedSpeed::Dpi(None)));
-    config.set_dpi("a", Dpi::new(1600));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
     assert_eq!(
         saved_speed(&config, &device),
         Some(SavedSpeed::Dpi(Some(Dpi::new(1600))))
     );
 
-    // A mouse without either feature, or not yet probed, is never written.
     device.capabilities = Some(Capabilities::default());
     assert_eq!(saved_speed(&config, &device), None);
     device.capabilities = None;
@@ -88,34 +87,63 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
 #[test]
 fn assignments_change_with_bindings_but_not_with_other_settings() {
     let mut previous = Config::default();
-    previous.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    previous.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
 
     let mut same = previous.clone();
-    same.set_dpi_presets("a", vec![Dpi::new(800), Dpi::new(1600)]);
-    assert!(!assignments_changed(&previous, &same, "a"));
-    assert!(!assignments_changed(&previous, &previous, "absent"));
-    // Creating the entry with a first preset leaves the default assignments.
+    same.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
+    });
+    assert!(!assignments_changed(
+        &previous,
+        &same,
+        &ConfigKey::legacy_model("a")
+    ));
+    assert!(!assignments_changed(
+        &previous,
+        &previous,
+        &ConfigKey::legacy_model("absent")
+    ));
     let mut created = Config::default();
-    created.set_dpi_presets("b", vec![Dpi::new(800)]);
-    assert!(!assignments_changed(&Config::default(), &created, "b"));
+    created.edit_device(&ConfigKey::legacy_model("b"), |device| {
+        device.dpi_presets = vec![Dpi::new(800)];
+    });
+    assert!(!assignments_changed(
+        &Config::default(),
+        &created,
+        &ConfigKey::legacy_model("b")
+    ));
 
     let mut rebound = previous.clone();
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::TogglePrecisionMode),
-    );
-    assert!(assignments_changed(&previous, &rebound, "a"));
+    rebound.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::TogglePrecisionMode));
+    });
+    assert!(assignments_changed(
+        &previous,
+        &rebound,
+        &ConfigKey::legacy_model("a")
+    ));
 
     let mut per_app = previous.clone();
-    per_app.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
-    assert!(assignments_changed(&previous, &per_app, "a"));
+    per_app.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
+    });
+    assert!(assignments_changed(
+        &previous,
+        &per_app,
+        &ConfigKey::legacy_model("a")
+    ));
 
-    assert!(assignments_changed(&Config::default(), &previous, "a"));
+    assert!(assignments_changed(
+        &Config::default(),
+        &previous,
+        &ConfigKey::legacy_model("a")
+    ));
 }
 
 #[test]
@@ -124,14 +152,19 @@ fn a_reload_that_rebinds_a_button_ends_precision_mode() {
     let mut orch = orchestrator_in_precision(orch_config.clone());
 
     let mut rebound = orch_config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
-    assert!(!orch.shared.pointer_speeds.precision("a"));
+    assert!(
+        !orch
+            .shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
 }
 
 #[test]
@@ -140,10 +173,16 @@ fn an_unrelated_reload_keeps_precision_mode() {
     let mut orch = orchestrator_in_precision(config.clone());
 
     let mut presets = config;
-    presets.set_dpi_presets("a", vec![Dpi::new(800), Dpi::new(1600)]);
+    presets.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
+    });
     orch.replace_config(presets);
 
-    assert!(orch.shared.pointer_speeds.precision("a"));
+    assert!(
+        orch.shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
 }
 
 #[test]
@@ -154,20 +193,28 @@ fn a_reload_ends_precision_mode_on_a_mouse_that_is_offline() {
     orch.publish_device_runtime();
 
     let mut rebound = config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
-    assert!(!orch.shared.pointer_speeds.precision("a"));
-    // Nothing is saved, so the reconnect writes 1×, not the precision speed.
+    assert!(
+        !orch
+            .shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
     let route = orch.devices[0].route.clone().expect("a route");
     let write = orch
         .shared
         .pointer_speeds
-        .reapply("a", &route, SavedSpeed::Scaled(None))
+        .reapply(
+            &ConfigKey::legacy_model("a"),
+            &route,
+            SavedSpeed::Scaled(None),
+        )
         .expect("a write owed to the reconnect");
     assert_eq!(write.target, SpeedTarget::Scaled(PointerSpeed::DEFAULT));
 }
@@ -178,10 +225,47 @@ fn a_reload_with_a_new_speed_ends_precision_mode() {
     let mut orch = orchestrator_in_precision(config.clone());
 
     let mut faster = config;
-    faster.set_pointer_speed("a", speed(0x0200));
+    faster.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.pointer_speed = Some(speed(0x0200));
+    });
     orch.replace_config(faster);
 
-    assert!(!orch.shared.pointer_speeds.precision("a"));
+    assert!(
+        !orch
+            .shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
+}
+
+/// The reconnect writes the lowest DPI again, not the saved one.
+#[tokio::test]
+async fn a_dpi_mouse_that_reconnects_in_precision_mode_is_known_to_be_at_its_lowest_dpi() {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
+    let mouse = dpi_mouse();
+    let orch = orchestrator_with_precision_on(config, dpi_mouse());
+    orch.rebuild();
+    crate::test_support::publish_dpi_mouse(
+        &orch.shared.channel_registry,
+        mouse.route.clone().unwrap(),
+        || true,
+    )
+    .await;
+
+    orch.reapply_volatile_settings(&mouse, &[dpi_mouse()]);
+
+    let route = mouse.route.clone().unwrap();
+    let sensor = || orch.shared.sensor_dpis.get(&route);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sensor() != Some(Dpi::new(800)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the lowest DPI lands");
 }
 
 #[test]
@@ -193,7 +277,10 @@ fn a_mouse_not_yet_probed_has_no_precision_mode() {
     assert!(
         orch.shared
             .pointer_speeds
-            .toggle_precision(Some("a"), PrecisionPress::Assigned)
+            .toggle_precision(
+                Some(&ConfigKey::legacy_model("a")),
+                PrecisionPress::Assigned
+            )
             .is_none()
     );
 }
@@ -204,10 +291,17 @@ fn a_reload_with_a_new_dpi_ends_precision_mode_on_a_dpi_mouse() {
     let mut orch = orchestrator_with_precision_on(config.clone(), dpi_mouse());
 
     let mut faster = config;
-    faster.set_dpi("a", Dpi::new(1600));
+    faster.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
     orch.replace_config(faster);
 
-    assert!(!orch.shared.pointer_speeds.precision("a"));
+    assert!(
+        !orch
+            .shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
 }
 
 #[test]
@@ -218,19 +312,24 @@ fn an_offline_dpi_mouse_whose_mode_a_reload_ends_reconnects_at_its_default_dpi()
     orch.publish_device_runtime();
 
     let mut rebound = config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
-    assert!(!orch.shared.pointer_speeds.precision("a"));
+    assert!(
+        !orch
+            .shared
+            .pointer_speeds
+            .precision(&ConfigKey::legacy_model("a"))
+    );
     let route = orch.devices[0].route.clone().expect("a route");
     let write = orch
         .shared
         .pointer_speeds
-        .reapply("a", &route, SavedSpeed::Dpi(None))
+        .reapply(&ConfigKey::legacy_model("a"), &route, SavedSpeed::Dpi(None))
         .expect("a write owed to the reconnect");
     assert_eq!(write.target, SpeedTarget::Dpi(DpiTarget::Default));
 }

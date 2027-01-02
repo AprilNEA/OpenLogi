@@ -133,11 +133,10 @@ impl ResponseBarrierState {
     }
 }
 
-/// One explicitly held replay response and its request-written barrier.
+/// One explicitly held replay response.
 ///
-/// Holding affects only the next matching request. The raw write completes,
-/// but its cassette response is not delivered to the production channel until
-/// [`Self::release`] is called.
+/// Holding affects only the next matching request, whose raw write still
+/// completes.
 #[derive(Clone)]
 pub struct ReplayResponseBarrier {
     state: Arc<ResponseBarrierState>,
@@ -220,9 +219,8 @@ impl WriteCompletionBarrierState {
     }
 }
 
-/// One accepted replay raw write whose native completion waits for an explicit
-/// release. This models an operating system that accepted a HID report while
-/// the Rust `write_report` future is still pending.
+/// Models an operating system that accepted a HID report while the Rust
+/// `write_report` future is still pending.
 #[derive(Clone)]
 pub struct ReplayWriteBarrier {
     state: Arc<WriteCompletionBarrierState>,
@@ -238,12 +236,6 @@ impl ReplayWriteBarrier {
             }
             accepted.await;
         }
-    }
-
-    /// Whether the matching report has reached the raw transport.
-    #[must_use]
-    pub fn is_write_accepted(&self) -> bool {
-        self.state.is_accepted()
     }
 
     /// Complete the held raw write.

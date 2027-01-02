@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-/// A USB signalling speed, slowest first.
+/// Slowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UsbSpeed {
     /// USB 1.0 low speed, 1.5 Mbps.
@@ -50,8 +50,7 @@ impl fmt::Display for UsbSpeed {
 
 #[cfg(any(test, target_os = "macos"))]
 impl UsbSpeed {
-    /// The speed class of a link running at `bits_per_second`, as the OS
-    /// reports it. `None` for a rate below low speed, which is no USB link.
+    /// `None` for a rate below low speed, which is no USB link.
     pub(crate) const fn from_bits_per_second(bits_per_second: u64) -> Option<Self> {
         Some(match bits_per_second {
             10_000_000_000.. => Self::SuperPlus,
@@ -68,12 +67,10 @@ impl UsbSpeed {
 /// the camera says it supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbLink {
-    /// The speed the link runs at now, which is what bounds the modes the
-    /// camera lists.
+    /// Bounds the modes the camera lists.
     pub speed: UsbSpeed,
-    /// The highest speed the camera declares it supports. `None` when it
-    /// declares none, which includes a camera that is plainly USB 2.0 only,
-    /// and when it could not be asked.
+    /// `None` when the camera declares none, which includes a camera that is
+    /// plainly USB 2.0 only, and when it could not be asked.
     pub capable: Option<UsbSpeed>,
 }
 
@@ -102,9 +99,6 @@ const CAP_SUPERSPEED_PLUS: u8 = 0x0A;
 #[cfg(any(test, target_os = "macos"))]
 const SPEEDS_SUPERSPEED: u16 = 1 << 3;
 
-/// The fastest speed the BOS descriptor `bos` declares, when it declares one
-/// beyond high speed.
-///
 /// A device without a SuperSpeed capability tops out at high speed, which its
 /// link already shows, so that is `None` rather than a claim. Malformed or
 /// truncated input also yields what was readable before the damage: this
@@ -144,31 +138,29 @@ pub(crate) fn declared_speed(bos: &[u8]) -> Option<UsbSpeed> {
     fastest
 }
 
-/// Each camera's link as the latest scan found it, by `unique_id`. The one
-/// place a platform's findings land, so reading them is the same everywhere.
-static LINKS: LazyLock<Mutex<HashMap<String, UsbLink>>> = LazyLock::new(Mutex::default);
+/// Keyed by `unique_id`. The one place a platform's findings land, so reading
+/// them is the same everywhere.
+static LINKS: LazyLock<Mutex<HashMap<crate::CameraId, UsbLink>>> = LazyLock::new(Mutex::default);
 
 /// Held only to read or swap the map, never across I/O, so a UI thread asking
 /// for a link does not wait on a scan.
-fn links() -> MutexGuard<'static, HashMap<String, UsbLink>> {
+fn links() -> MutexGuard<'static, HashMap<crate::CameraId, UsbLink>> {
     LINKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Record what a scan found, replacing what earlier scans did: a camera that
-/// is no longer attached reports no link.
+/// Replaces what earlier scans found: a camera that is no longer attached
+/// reports no link.
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
-pub(crate) fn remember_links(found: HashMap<String, UsbLink>) {
+pub(crate) fn remember_links(found: HashMap<crate::CameraId, UsbLink>) {
     *links() = found;
 }
 
-/// How the camera with `unique_id` is attached, as the latest
-/// [`crate::enumerate_cameras`] found it.
-///
-/// Answers from that scan and does no USB I/O of its own, so it is cheap
-/// enough for a UI thread. `None` when no scan has seen the camera or its
-/// link could not be read, and always on Linux, which cannot tell yet.
+/// Answers from the latest [`crate::enumerate_cameras`] scan and does no USB
+/// I/O of its own, so it is cheap enough for a UI thread. `None` when no scan
+/// has seen the camera or its link could not be read, and always on Linux,
+/// which cannot tell yet.
 #[must_use]
-pub fn usb_link(unique_id: &str) -> Option<UsbLink> {
+pub fn usb_link(unique_id: &crate::CameraId) -> Option<UsbLink> {
     links().get(unique_id).copied()
 }
 
@@ -184,7 +176,6 @@ mod tests {
         0x0a, 0x10, 0x03, 0x00, 0x0e, 0x00, 0x02, 0x0a, 0x00, 0x01, // SuperSpeed
     ];
 
-    /// A BOS with one capability of `body` after the three-byte head.
     fn bos_with(capability_type: u8, body: &[u8]) -> Vec<u8> {
         let capability_len = u8::try_from(3 + body.len()).expect("a short capability");
         let total = 5 + usize::from(capability_len);
@@ -261,7 +252,6 @@ mod tests {
         longer_claim[2] = 0xff;
         assert_eq!(declared_speed(&longer_claim), Some(UsbSpeed::Super));
 
-        // A zero-length descriptor ends the walk instead of repeating it.
         let mut zero_length = STREAMCAM_BOS;
         zero_length[5] = 0x00;
         assert_eq!(declared_speed(&zero_length), None);
@@ -314,12 +304,17 @@ mod tests {
             speed: UsbSpeed::High,
             capable: Some(UsbSpeed::Super),
         };
-        remember_links(HashMap::from([("store-a".to_owned(), link)]));
-        assert_eq!(usb_link("store-a"), Some(link));
-        assert_eq!(usb_link("store-unseen"), None);
+        let camera = "store-a".parse().unwrap();
+        remember_links(HashMap::from([(camera, link)]));
+        assert_eq!(usb_link(&"store-a".parse().unwrap()), Some(link));
+        assert_eq!(usb_link(&"store-unseen".parse().unwrap()), None);
 
         remember_links(HashMap::new());
-        assert_eq!(usb_link("store-a"), None, "a camera that left reports none");
+        assert_eq!(
+            usb_link(&"store-a".parse().unwrap()),
+            None,
+            "a camera that left reports none"
+        );
     }
 
     #[test]

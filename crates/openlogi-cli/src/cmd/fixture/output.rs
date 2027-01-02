@@ -1,10 +1,7 @@
-//! Validated fixture-only atomic publication.
-
-use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use atomic_write_file::AtomicWriteFile;
+use openlogi_core::fs::write_atomic;
 use serde::Serialize;
 
 pub(super) fn ensure_output_available(path: &Path, force: bool) -> Result<()> {
@@ -35,20 +32,7 @@ pub(super) fn write_json_atomically<T: Serialize>(
             .with_context(|| format!("could not create {asset} output directory"))?;
     }
     ensure_output_available(path, force)?;
-    let mut output = AtomicWriteFile::open(path)
-        .with_context(|| format!("could not open atomic {asset} output"))?;
-    output
-        .write_all(&json)
-        .with_context(|| format!("could not write atomic {asset} output"))?;
-    if let Err(error) = ensure_output_available(path, force) {
-        output
-            .discard()
-            .with_context(|| format!("could not discard refused {asset} output"))?;
-        return Err(error);
-    }
-    output
-        .commit()
-        .with_context(|| format!("could not commit atomic {asset} output"))
+    write_atomic(path, &json, None).with_context(|| format!("could not write {asset} output"))
 }
 
 #[cfg(test)]

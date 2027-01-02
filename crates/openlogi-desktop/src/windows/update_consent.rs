@@ -1,10 +1,5 @@
-//! First-run prompt asking whether to enable the opt-in update check.
-//!
-//! Update checks default to off (the README's "no telemetry, no auto-update
-//! poller" promise). This small window — shown once, gated by
-//! [`AppSettings::update_prompt_seen`](openlogi_core::config::AppSettings) —
-//! is how a user opts in on first launch. Either choice marks the prompt seen
-//! so it never reappears; "Enable" also runs one check immediately.
+//! Update checks default to off, so this first-run prompt is how a user opts
+//! in. Either choice marks the prompt seen so it never reappears.
 
 use crate::ui::theme::Typography as _;
 use gpui::{
@@ -61,8 +56,8 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// Persist the user's answer, run one check if they opted in, and close. The
-/// check is the launch check's: no window, the result in Settings → Updates.
+/// The check is the launch check's: no window, the result in Settings →
+/// Updates.
 fn answer(enabled: bool, window: &mut Window, cx: &mut App) {
     AppState::apply(cx, |state| state.record_update_consent(enabled));
     if enabled {
@@ -87,8 +82,7 @@ impl Render for UpdateConsentView {
             .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(|_: &Dismiss, window, cx| answer(false, window, cx))
-            // Only where the compositor left the chrome to us; the centred
-            // content sits in the flex-column below it.
+            // Only where the compositor left the chrome to us.
             .when(windows::needs_client_titlebar(window), |this| {
                 this.child(windows::aux_title_bar(tr!("app.openlogi"), cx))
             })
@@ -178,8 +172,8 @@ mod tests {
             ("de", UiScale::ExtraLarge, 220., false),
         ] {
             rust_i18n::set_locale(locale);
-            let handle = cx.update(|cx| {
-                let mut config = Config::ephemeral();
+            cx.update(|cx| {
+                let mut config = Config::default();
                 config.app_settings.ui_scale = scale;
                 let (commands, _) = tokio::sync::mpsc::unbounded_channel();
                 let state = cx.new(|_| {
@@ -187,8 +181,12 @@ mod tests {
                 });
                 AppState::set_global(state, cx);
                 open(cx);
+            });
+            cx.run_until_parked();
+            let handle = cx.update(|cx| {
                 cx.global::<windows::WindowRegistry>()
                     .update_consent
+                    .handle()
                     .unwrap()
             });
             let mut visual = VisualTestContext::from_window(handle.into(), cx);
@@ -249,7 +247,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))

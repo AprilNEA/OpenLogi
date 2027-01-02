@@ -9,6 +9,7 @@
 mod controller;
 mod devices;
 pub mod edge;
+mod follow_up;
 mod handoff;
 mod identity;
 mod pairing;
@@ -20,3 +21,12 @@ mod test_support;
 pub use controller::{FlowController, FlowInput};
 pub(crate) use devices::InventoryDevice;
 pub use pairing::{FlowPairing, PairedPeer, SavePeerError, save_peer};
+
+async fn within<T>(
+    limit: std::time::Duration,
+    call: impl Future<Output = Result<T, openlogi_flow::transport::TransportError>>,
+) -> Result<T, openlogi_flow::transport::TransportError> {
+    tokio::time::timeout(limit, call)
+        .await
+        .unwrap_or(Err(openlogi_flow::transport::TransportError::StreamTimeout))
+}

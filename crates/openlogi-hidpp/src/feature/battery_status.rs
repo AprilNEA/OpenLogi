@@ -1,17 +1,8 @@
-//! Implements the legacy `BatteryStatus` feature (ID `0x1000`) that reports a
-//! device's battery charge as a discharge level plus a charging status.
+//! Implements the legacy `BatteryStatus` feature (ID `0x1000`).
 //!
 //! This is the predecessor of `UnifiedBattery` (`0x1004`): older mice such as
 //! the MX Master 2S expose `0x1000` and never `0x1004`, so the inventory probe
-//! falls back to this feature when the unified one is absent — the same
-//! enhanced-then-legacy pattern `SmartShift` uses for `0x2111` / `0x2110`.
-//!
-//! `getBatteryLevelStatus` (function `0`) reads the charge.
-//! `getBatteryCapability` (function `1`) says how to read it: without mileage,
-//! the charge is one of four coarse levels encoded as a percentage. The device
-//! also broadcasts event `0` when its level or charging status changes;
-//! [`BatteryStatusFeature::is_status_broadcast`] recognises it so a listener
-//! can re-read the battery instead of waiting for a poll.
+//! falls back to this feature when the unified one is absent.
 
 use std::hash::Hash;
 
@@ -24,14 +15,13 @@ use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 #[derive(Feature)]
 #[creatable(id = 0x1000, version = 0)]
 pub struct BatteryStatusFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl BatteryStatusFeature {
-    /// Whether an unsolicited report on this feature's index is its
-    /// battery-level broadcast (event `0`; the Linux driver's
-    /// `EVENT_BATTERY_LEVEL_STATUS_BROADCAST`).
+    /// Event `0`; the Linux driver's `EVENT_BATTERY_LEVEL_STATUS_BROADCAST`.
+    /// Sent when the level or charging status changes, so a listener can
+    /// re-read the battery instead of waiting for a poll.
     ///
     /// Deliberately independent of the payload: the broadcast carries the same
     /// three bytes as [`Self::get_battery_level_status`], and a listener that
@@ -42,8 +32,7 @@ impl BatteryStatusFeature {
         function_id == 0
     }
 
-    /// Reads the current battery level and charging status (function `0`,
-    /// `getBatteryLevelStatus`).
+    /// Function `0`, `getBatteryLevelStatus`.
     pub async fn get_battery_level_status(&self) -> Result<LegacyBatteryInfo, Hidpp20Error> {
         let payload = self.endpoint.call(0, [0; 3]).await?.extend_payload();
 
@@ -55,8 +44,7 @@ impl BatteryStatusFeature {
         })
     }
 
-    /// Reads the device's static battery capability (function `1`,
-    /// `getBatteryCapability`).
+    /// Function `1`, `getBatteryCapability`.
     ///
     /// Only bytes `0` and `1` are decoded, so a short reply is enough. In the
     /// HID++ 2.0 draft, bytes `2`–`4` carry a nominal battery life and a
@@ -82,16 +70,14 @@ pub struct LegacyBatteryInfo {
     /// reports `0`, meaning unknown, as the Linux HID++ driver reads it.
     pub discharge_level: u8,
 
-    /// The next lower discharge step the firmware will report — a hint at the
-    /// reporting granularity. Unused for display.
+    /// The next lower discharge step the firmware will report.
     pub next_level: u8,
 
     /// The current charging status.
     pub status: LegacyBatteryStatus,
 }
 
-/// The static capability from the legacy `0x1000` `getBatteryCapability`
-/// function.
+/// The static capability from `getBatteryCapability`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -105,7 +91,6 @@ pub struct LegacyBatteryCapability {
 }
 
 impl LegacyBatteryCapability {
-    /// Decodes bytes `0` and `1` of a `getBatteryCapability` reply.
     fn from_wire(payload: &[u8; 16]) -> Self {
         Self {
             number_of_levels: payload[0],
@@ -113,9 +98,7 @@ impl LegacyBatteryCapability {
         }
     }
 
-    /// Whether [`LegacyBatteryInfo::discharge_level`] is a mileage reading.
-    ///
-    /// That needs [`LegacyBatteryCapabilityFlags::MILEAGE`] and at least ten
+    /// Needs [`LegacyBatteryCapabilityFlags::MILEAGE`] and at least ten
     /// levels: the HID++ 2.0 draft has host software ignore the flag below ten.
     /// Otherwise the firmware reports one of four levels as a percentage, such
     /// as `25` for low and `50` for good. The Linux HID++ driver applies the
@@ -136,16 +119,15 @@ bitflags::bitflags! {
     pub struct LegacyBatteryCapabilityFlags: u8 {
         /// Host software should not show a battery on-screen display.
         const DISABLE_OSD = 1 << 0;
-        /// The device calculates battery mileage. Ignored below ten levels
-        /// (see [`LegacyBatteryCapability::reports_mileage`]).
+        /// The device calculates battery mileage.
         const MILEAGE = 1 << 1;
         /// The battery is rechargeable.
         const RECHARGEABLE = 1 << 2;
     }
 }
 
-/// Charging status reported by the legacy `0x1000` feature. Values follow the
-/// HID++ `batteryStatus` enumeration (see Solaar / `hid-logitech-hidpp`).
+/// Values follow the HID++ `batteryStatus` enumeration (see Solaar /
+/// `hid-logitech-hidpp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -175,7 +157,6 @@ pub enum LegacyBatteryStatus {
 mod tests {
     use super::{LegacyBatteryCapability, LegacyBatteryCapabilityFlags};
 
-    /// A `getBatteryCapability` reply payload: level count, then flags.
     fn capability(number_of_levels: u8, flags: u8) -> LegacyBatteryCapability {
         let mut payload = [0; 16];
         payload[0] = number_of_levels;
@@ -202,7 +183,6 @@ mod tests {
         for (levels, flags, mileage) in [
             (100, 0b010, true),
             (10, 0b010, true),
-            // The draft has software ignore the flag below ten levels.
             (9, 0b010, false),
             (2, 0b110, false),
             (100, 0b100, false),

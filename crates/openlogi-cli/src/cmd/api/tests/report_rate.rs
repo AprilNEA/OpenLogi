@@ -2,7 +2,6 @@ use openlogi_core::hid::{ReportRate, ReportRateInfo};
 
 use super::*;
 
-/// What the scripted mouse lists for its connection.
 const LISTED: [u16; 3] = [125, 500, 1000];
 
 pub(super) fn info(current: u16) -> ReportRateInfo {
@@ -29,7 +28,6 @@ pub(super) fn report_rate_read(current: u16) -> Step {
     })
 }
 
-/// A write of 1000 Hz answered with `response`.
 pub(super) fn report_rate_write(response: Result<ReportRateInfo, WriteError>) -> Step {
     Box::new(move |request| {
         let AgentRequest::SetReportRate {

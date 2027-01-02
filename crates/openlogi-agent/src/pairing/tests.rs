@@ -2,7 +2,7 @@ use super::*;
 
 use openlogi_agent_core::orchestrator::Orchestrator;
 use openlogi_core::config::Config;
-use openlogi_hid::{DiscoveredDevice, PairingError, PairingEvent};
+use openlogi_hid::{DeviceRoute, DiscoveredDevice, PairingError, PairingEvent};
 use openlogi_ipc::{FoundDevice, PairingPhase};
 
 fn shared_handles() -> SharedHandles {
@@ -27,6 +27,11 @@ fn published_session() -> PublishedSession {
     PublishedSession::new(Arc::new(ObservableState::new("test".to_string())))
 }
 
+fn receiver_requested(manager: &PairingManager) -> bool {
+    let requests = manager.shared.receiver_access.subscribe_requests();
+    requests.borrow().any()
+}
+
 fn published(manager: &PairingManager) -> Option<PairingPhase> {
     manager.session.observable.snapshot().pairing
 }
@@ -42,6 +47,13 @@ async fn start_session(
     match ctrl_rx.recv().await.expect("start control") {
         PairingControl::Start { session, .. } => session,
         control => panic!("expected start control, got {control:?}"),
+    }
+}
+
+fn device_route() -> DeviceRoute {
+    DeviceRoute::Bolt {
+        receiver_uid: "cafe".into(),
+        slot: 1,
     }
 }
 
@@ -76,7 +88,7 @@ async fn cancellation_acknowledges_only_after_terminal_cleanup() {
         &manager.session,
     );
     cancel.await.unwrap();
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     manager
         .start(ReceiverSelector::First)
         .await
@@ -149,12 +161,12 @@ async fn start_rolls_back_pause_when_watcher_send_fails() {
 
     assert_eq!(result, Err(PairingCommandError::WatcherUnavailable));
     assert_eq!(published(&manager), None);
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     assert!(
         manager
             .shared
             .receiver_access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[device_route()])
             .is_some()
     );
     assert_eq!(
@@ -188,6 +200,26 @@ fn admission_is_owned_and_rolled_back_by_session_identity() {
         ),
         "a stale rollback must leave the newer admission in place"
     );
+}
+
+#[tokio::test]
+async fn a_dead_watcher_keeps_the_result_shown_while_the_next_session_is_admitted() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let session = start_session(&manager, &mut ctrl_rx).await;
+    apply_session_event(
+        PairingSessionEvent {
+            session,
+            event: PairingEvent::Paired { slot: 2 },
+        },
+        &manager.session,
+    );
+    let _admission =
+        SessionAdmission::new(Arc::clone(&manager.session)).expect("the owner is idle");
+
+    manager.session.transition(SessionOwner::abort);
+
+    assert_eq!(published(&manager), Some(PairingPhase::Paired { slot: 2 }));
 }
 
 #[tokio::test]
@@ -332,7 +364,7 @@ async fn queued_discovery_cannot_revert_passkey() {
         );
         assert!(matches!(terminal, Some(PairingUpdate::Paired { slot: 2 })));
         assert_eq!(published(&manager), Some(PairingPhase::Paired { slot: 2 }));
-        assert!(!manager.shared.receiver_access.exclusive_requested());
+        assert!(!receiver_requested(&manager));
     }
 }
 
@@ -411,7 +443,7 @@ async fn initial_discovery_keeps_devices_available_for_repeat_selection() {
         published(&manager),
         Some(PairingPhase::Failed(PairingFailure::Timeout))
     );
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
 }
 
 #[tokio::test]
@@ -528,12 +560,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
         matches!(ctrl_rx.try_recv().unwrap(), PairingControl::Cancel { session } if session == first)
     );
     assert_eq!(published(&manager), Some(PairingPhase::Pairing));
-    assert!(
-        manager
-            .shared
-            .receiver_access
-            .requested(ExclusiveAccessReason::Pairing)
-    );
+    assert!(receiver_requested(&manager));
 
     assert!(matches!(
         apply_session_event(
@@ -547,12 +574,12 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
     ));
     cancel.await.unwrap();
     assert_eq!(published(&manager), None);
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     assert!(
         manager
             .shared
             .receiver_access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[device_route()])
             .is_some()
     );
 
@@ -583,7 +610,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
             .transition(|owner| owner.subscribe_completion().map(|(id, _)| id)),
         Some(second)
     );
-    assert!(manager.shared.receiver_access.exclusive_requested());
+    assert!(receiver_requested(&manager));
     assert_eq!(published(&manager), Some(PairingPhase::Searching));
 
     let second_terminal = apply_session_event(
@@ -597,7 +624,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
         second_terminal,
         Some(PairingUpdate::Paired { slot: 4 })
     ));
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
 }
 
 #[tokio::test(start_paused = true)]
@@ -614,4 +641,68 @@ async fn unpair_is_refused_while_a_pairing_session_holds_the_receiver() {
         manager.unpair(&route).await,
         Err(PairingFailure::ReceiverBusy)
     );
+}
+
+#[tokio::test]
+async fn finishing_waits_for_the_receiver_and_starts_nothing_until_resumed() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let session = start_session(&manager, &mut ctrl_rx).await;
+    let mut finish = std::pin::pin!(manager.finish());
+    assert!(
+        futures::poll!(&mut finish).is_pending(),
+        "the agent must not leave before the receiver is restored"
+    );
+    assert!(matches!(
+        ctrl_rx.try_recv(),
+        Ok(PairingControl::Cancel { session: cancelled }) if cancelled == session
+    ));
+    apply_session_event(
+        PairingSessionEvent {
+            session,
+            event: PairingEvent::Failed(PairingError::Cancelled),
+        },
+        &manager.session,
+    );
+    finish.await;
+
+    assert_eq!(
+        manager.start(ReceiverSelector::First).await,
+        Err(PairingCommandError::ReceiverBusy)
+    );
+    manager.resume();
+    start_session(&manager, &mut ctrl_rx).await;
+}
+
+#[tokio::test]
+async fn a_start_waiting_for_the_receiver_does_not_outlive_finishing() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let held = manager
+        .shared
+        .receiver_access
+        .acquire_exclusive(ExclusiveAccessReason::Pairing)
+        .await;
+    let mut start = std::pin::pin!(manager.start(ReceiverSelector::First));
+    assert!(futures::poll!(&mut start).is_pending());
+
+    manager.finish().await;
+    drop(held);
+
+    assert!(start.await.is_err());
+    assert!(
+        ctrl_rx.try_recv().is_err(),
+        "no session may open the receiver once the agent is leaving"
+    );
+    assert!(!receiver_requested(&manager));
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_gives_up_on_a_receiver_that_does_not_answer() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    start_session(&manager, &mut ctrl_rx).await;
+    let started = tokio::time::Instant::now();
+    manager.finish().await;
+    assert_eq!(started.elapsed(), FINISH_BUDGET);
 }

@@ -60,7 +60,6 @@ fn hid_swipe_reader() -> Option<CopyHidEvent> {
     Some(unsafe { std::mem::transmute::<*mut c_void, CopyHidEvent>(copy_hid) })
 }
 
-/// What a Dock swipe's attached `IOHIDEvent` carries.
 #[derive(Debug)]
 struct HidSwipeReading {
     phase: u32,
@@ -162,7 +161,11 @@ fn hid_slide_frames_carry_the_flipped_progress_and_an_exit_velocity_on_end() {
                 for ((at, event), frame) in events.iter().zip(&frames) {
                     assert_eq!(*at, frame.at);
                     let reading = read_hid_swipe(copy_hid, event);
-                    assert_eq!(reading.phase, slide_phase(frame.phase), "{frame:?}");
+                    assert_eq!(
+                        reading.phase,
+                        DockPhase::from(frame.phase).bits(),
+                        "{frame:?}"
+                    );
                     // The attached event may round the progress it stores.
                     let expected = flip * frame.progress;
                     assert!(
@@ -250,9 +253,8 @@ fn the_host_choice_decides_how_the_next_switch_posts() {
 
 #[test]
 fn an_animated_switch_prepares_every_slide_frame_with_its_time() {
-    // Posting at those times is `space_switch::pace`, tested with a fake clock.
-    // With the user's Space shortcut enabled the slide is its fallback, so
-    // either way the switch carries every frame.
+    // With the user's Space shortcut enabled the slide is its fallback, so either
+    // way the switch carries every frame.
     for direction in [Direction::Previous, Direction::Next] {
         let output =
             Output::prepare(DesktopSwitch::Animated, direction).expect("CGEvent allocation");
@@ -271,7 +273,7 @@ fn an_animated_switch_prepares_every_slide_frame_with_its_time() {
             }
             assert_eq!(
                 CGEvent::integer_value_field(Some(event), CGEventField(132)),
-                i64::from(slide_phase(frame.phase))
+                i64::from(DockPhase::from(frame.phase).bits())
             );
             // The event keeps its progress at f32 precision, as the Dock reads it.
             let progress = CGEvent::double_value_field(Some(event), CGEventField(124));
@@ -287,9 +289,8 @@ fn an_animated_switch_prepares_every_slide_frame_with_its_time() {
     }
 }
 
-/// A display configuration as Quartz would report it, one
-/// `(display, primary, mirrors)` row per mirrored display. A display without
-/// a row is unmirrored.
+/// One `(display, primary, mirrors)` row per mirrored display. A display
+/// without a row is unmirrored.
 struct Displays(&'static [(u32, u32, u32)]);
 
 impl Displays {
@@ -297,7 +298,6 @@ impl Displays {
         self.0.iter().find(|row| row.0 == display)
     }
 
-    /// The target for a cursor that lies on all of `hits`.
     fn cursor_target<const N: usize>(&self, hits: [u32; N]) -> Option<u32> {
         mirror_set(hits.map(|display| self.root(display)))
     }

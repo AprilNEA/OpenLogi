@@ -1,7 +1,3 @@
-//! Receivers settings page: every pairing slot of each connected receiver —
-//! which device sits in it, whether it is connected, and which slots are
-//! empty or hold a leftover pairing that can be removed on its own.
-
 use gpui::App;
 use openlogi_core::hid::ReceiverBrand;
 
@@ -13,7 +9,6 @@ use super::{
 use crate::state::{ReceiverSlot, ReceiverSlots, RemovalOrigin, SlotOccupant};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// The Receivers page for the receivers `AppState` currently lists.
 pub(super) fn receivers_page(receivers: &[ReceiverSlots]) -> SettingPage {
     let page = SettingPage::new(tr!("receivers.receivers"))
         .icon(Icon::empty().path("action-icons/bolt.svg"))
@@ -57,8 +52,6 @@ fn receiver_group(index: usize, receiver: &ReceiverSlots) -> SettingGroup {
         )
 }
 
-/// The receiver's family name, or what the agent called it when the family
-/// has no name of its own here.
 fn receiver_title(receiver: &ReceiverSlots) -> SharedString {
     match receiver.brand {
         Some(ReceiverBrand::Bolt) => tr!("device.bolt_receiver"),
@@ -177,7 +170,7 @@ mod tests {
                 name: "Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("OL-BOLT-UID-0002".to_string()),
+                unique_id: Some("OL-BOLT-UID-0002".into()),
             },
             paired: [2u8, 3, 4]
                 .into_iter()
@@ -191,7 +184,7 @@ mod tests {
                     model_info: Some(DeviceModelInfo {
                         entity_count: 1,
                         serial_number: Some("OLKB00000001".to_string()),
-                        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                        unit_id: [0x4f, 0x4c, 0x4b, 0x01].into(),
                         transports: DeviceTransports::default(),
                         model_ids: [0xb366, 0, 0],
                         extended_model_id: 0,
@@ -204,8 +197,6 @@ mod tests {
         }
     }
 
-    /// The Unpair control on the Receivers page sends one slot's route to the
-    /// agent when clicked.
     #[gpui::test]
     fn receiver_slot_unpair_from_settings(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
@@ -215,7 +206,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::register_builtin_themes(cx);
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             let state = cx.new(|_| {
                 AppState::new(Sources {
@@ -226,7 +217,7 @@ mod tests {
             AppState::set_global(state, cx);
         });
         let route = DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0002".to_string(),
+            receiver_uid: "OL-BOLT-UID-0002".into(),
             slot: 3,
         };
         let occupant = cx.update(|cx| {

@@ -1,9 +1,7 @@
-//! `openlogi fixture record profile` Agent-only semantic capture.
-
 use std::future::Future;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use clap::Args;
 use openlogi_core::device::{DeviceInventory, PairedDevice, StandaloneDevice};
 use openlogi_core::hid::{DeviceRoute, WriteError};
@@ -14,6 +12,7 @@ use openlogi_ipc::client::ConnectError;
 use openlogi_ipc::{AgentClient, AgentSnapshot};
 use tarpc::context;
 
+use super::ProfileMetadata;
 use crate::agent::{self, CallFailure};
 
 mod sanitize;
@@ -25,10 +24,10 @@ use selection::TargetLocation;
 #[derive(Debug, Args)]
 pub struct RecordProfileArgs {
     /// Synthetic fixture profile ID; never use a hardware serial or host identifier.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub id: String,
     /// Human-readable synthetic profile name.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub name: String,
     /// Final version-1 JSON profile path.
     #[arg(long)]
@@ -41,10 +40,9 @@ pub struct RecordProfileArgs {
     pub force: bool,
 }
 
-/// Capture only through the running Agent. This path deliberately has no
-/// native-enumeration import, fallback, or process-spawn branch.
+/// This path deliberately has no native-enumeration import, fallback, or
+/// process-spawn branch.
 pub async fn run(args: RecordProfileArgs) -> Result<()> {
-    validate_metadata(&args)?;
     super::output::ensure_output_available(&args.output, args.force)?;
     let client = connect_to_agent().await?;
     capture_connected(args, client).await
@@ -63,12 +61,11 @@ type ProfileCaptureParts = (
 );
 
 pub(super) async fn capture_for_contribution(
-    id: String,
-    name: String,
+    metadata: ProfileMetadata,
     selector: Option<&str>,
 ) -> Result<CapturedProfile> {
     let connection = connect_to_agent().await?;
-    capture_connected_profile(&connection, selector, id, name).await
+    capture_connected_profile(&connection, selector, metadata).await
 }
 
 async fn connect_to_agent() -> Result<AgentClient> {
@@ -98,8 +95,15 @@ fn safe_connect_error(error: &ConnectError) -> anyhow::Error {
 }
 
 async fn capture_connected(args: RecordProfileArgs, client: AgentClient) -> Result<()> {
-    let captured =
-        capture_connected_profile(&client, args.device.as_deref(), args.id, args.name).await?;
+    let captured = capture_connected_profile(
+        &client,
+        args.device.as_deref(),
+        ProfileMetadata {
+            id: args.id,
+            name: args.name,
+        },
+    )
+    .await?;
     let profile = captured.profile;
     super::output::write_json_atomically(&args.output, &profile, args.force, "device profile")?;
 
@@ -118,12 +122,11 @@ async fn capture_connected(args: RecordProfileArgs, client: AgentClient) -> Resu
 async fn capture_connected_profile(
     client: &AgentClient,
     selector: Option<&str>,
-    id: String,
-    name: String,
+    metadata: ProfileMetadata,
 ) -> Result<CapturedProfile> {
     let snapshot = agent::snapshot(client).await?;
 
-    let captured = capture_profile(client, snapshot, selector, id, name).await?;
+    let captured = capture_profile(client, snapshot, selector, metadata).await?;
     captured
         .profile
         .validate()
@@ -131,22 +134,11 @@ async fn capture_connected_profile(
     Ok(captured)
 }
 
-fn validate_metadata(args: &RecordProfileArgs) -> Result<()> {
-    if args.id.trim().is_empty() {
-        bail!("--id must be a nonempty synthetic identifier");
-    }
-    if args.name.trim().is_empty() {
-        bail!("--name must be a nonempty synthetic profile name");
-    }
-    Ok(())
-}
-
 async fn capture_profile(
     client: &AgentClient,
     snapshot: AgentSnapshot,
     selector: Option<&str>,
-    id: String,
-    name: String,
+    metadata: ProfileMetadata,
 ) -> Result<CapturedProfile> {
     // Runtime status, camera, foreground-app, and pairing facts are dropped at
     // this boundary and can never enter the serializable profile value.
@@ -179,8 +171,8 @@ async fn capture_profile(
     Ok(CapturedProfile {
         profile: DeviceProfile {
             schema_version: FIXTURE_SCHEMA_VERSION,
-            id,
-            name,
+            id: metadata.id,
+            name: metadata.name,
             inventories,
             standalone,
             settings,
@@ -201,15 +193,6 @@ async fn capture_inventory(
         })?];
     }
 
-    let source_routes = retained
-        .paired
-        .iter()
-        .map(|device| {
-            DeviceRoute::for_slot(&retained, device.slot).ok_or_else(|| {
-                anyhow!("a retained Agent inventory route is not safely addressable")
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
     let retained_selected = if retained.receiver.unique_id.is_none() {
         0
     } else {
@@ -228,43 +211,23 @@ async fn capture_inventory(
         .get(retained_selected)
         .ok_or_else(|| anyhow!("the selected device is absent from the retained inventory"))?
         .slot;
-    let mut paired_with_routes: Vec<(DeviceRoute, PairedDevice)> =
-        source_routes.into_iter().zip(retained.paired).collect();
-    paired_with_routes.retain(|(_, device)| {
+    retained.paired.retain(|device| {
         device.slot == selected_slot
             || device
                 .model_info
                 .as_ref()
-                .is_some_and(|model| model.unit_id != [0; 4] || model.serial_number.is_some())
+                .is_some_and(|model| model.unit_id.is_known() || model.serial_number.is_some())
     });
-    let (source_routes, paired): (Vec<_>, Vec<_>) = paired_with_routes.into_iter().unzip();
-    retained.paired = paired;
-
-    let profile_routes = retained
-        .paired
-        .iter()
-        .map(|device| {
-            DeviceRoute::for_slot(&retained, device.slot)
-                .ok_or_else(|| anyhow!("a sanitized profile route is not addressable"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let retained_selected = retained
-        .paired
-        .iter()
-        .position(|device| device.slot == selected_slot)
-        .ok_or_else(|| anyhow!("the selected device did not survive capture filtering"))?;
-    let selected_route = profile_routes
-        .get(retained_selected)
-        .cloned()
+    let selected_route = DeviceRoute::for_slot(&retained, selected_slot)
         .ok_or_else(|| anyhow!("the sanitized selected profile route is absent"))?;
 
     let mut settings = Vec::with_capacity(retained.paired.len());
-    for ((source_route, profile_route), device) in source_routes
-        .iter()
-        .zip(profile_routes)
-        .zip(&retained.paired)
-    {
-        settings.push(capture_hidpp_settings(client, source_route, profile_route, device).await?);
+    for device in &retained.paired {
+        let source_route = DeviceRoute::for_slot(source, device.slot)
+            .ok_or_else(|| anyhow!("a retained Agent inventory route is not safely addressable"))?;
+        let profile_route = DeviceRoute::for_slot(&retained, device.slot)
+            .ok_or_else(|| anyhow!("a sanitized profile route is not addressable"))?;
+        settings.push(capture_hidpp_settings(client, &source_route, profile_route, device).await?);
     }
     Ok((vec![retained], Vec::new(), settings, selected_route))
 }
@@ -369,9 +332,8 @@ async fn capture_hidpp_settings(
     })
 }
 
-/// One setting family: what the capability facts settle without asking, else
-/// what the agent reads from the online device. `read` runs only in the
-/// second case, so no request goes out for a setting the facts settle.
+/// `read` runs only when the capability facts do not settle the setting, so no
+/// request goes out for one they do.
 async fn gated_read<T, Fut>(
     family: &'static str,
     online: bool,

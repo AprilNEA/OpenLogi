@@ -1,0 +1,12 @@
+id: device-keyboard-control-set-owner
+language: rust
+severity: error
+message: Use the typed control and grid sets from KeyboardWanted; ButtonId is derived from each key.
+files:
+  - crates/openlogi-device/src/session/keyboard.rs
+  - crates/openlogi-agent-core/src/watchers/keyboard.rs
+  - crates/openlogi-agent-core/src/orchestrator/keyboard.rs
+rule:
+  all:
+    - kind: generic_type
+    - regex: '^BTreeMap<u(8|16), ButtonId>$'

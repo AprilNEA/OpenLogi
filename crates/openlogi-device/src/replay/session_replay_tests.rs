@@ -1,22 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::PairingError;
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{CassetteExchange, HidCassette, RequestMatch};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
-    ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
+use super::test_support::{
+    cassette, exact_echo as exact_echo_exchange, h20 as hidpp20_exchange, hidpp20_long,
+    hidpp20_short, node_info, replay_channel,
 };
-use crate::session::gesture::CaptureSpec;
+use super::{
+    NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode,
+    ReplayResponseBarrier, ReplayTopology,
+};
+use crate::session::gesture::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, ChannelRegistry, DeviceIoGate, DeviceIoSignal, DeviceRoute,
-    Enumerator, GamingWanted, KeyboardWanted, NodeId, NodeInfo, PairingCommand, PairingEvent,
+    Enumerator, GamingWanted, KeyboardWanted, NodeId, PairingCommand, PairingEvent,
     ReceiverSelector, SharedChannel, device_io_channel, reprog_controls, run_capture_session,
     run_keyboard_capture_session, run_pairing,
 };
@@ -62,7 +64,11 @@ async fn gesture_capture_replay_restores_original_reporting_on_normal_shutdown()
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,
@@ -110,14 +116,12 @@ async fn keyboard_capture_replay_restores_original_reporting_on_normal_shutdown(
     );
 }
 
-/// The `0x8010` feature index the G-key replay places `GamingGKeys` at.
 const G_KEYS_FEATURE_INDEX: u8 = 0x03;
 
-/// Taking a G-series keyboard's G-key row is a whole-row write, owed back
-/// on teardown like a diverted control: the session reads the row's length,
-/// takes it, and hands it back before it completes. The strict cassette
-/// fails on any other request — a session asked for nothing of the gaming
-/// cluster never looks it up (the other keyboard replays prove that).
+/// Taking a G-series keyboard's G-key row is a whole-row write, owed back on
+/// teardown like a diverted control. The strict cassette fails on any other
+/// request — a session asked for nothing of the gaming cluster never looks it up
+/// (the other keyboard replays prove that).
 #[tokio::test]
 async fn keyboard_capture_replay_takes_and_hands_back_the_g_key_row() {
     let replay = ArmedReplay::enumerate(keyboard_cassette(
@@ -170,9 +174,8 @@ async fn keyboard_capture_replay_takes_and_hands_back_the_g_key_row() {
         .expect("the G-key cassette is strictly consumed");
 }
 
-/// A G-key row whose release write fails is still owed: the firmware may
-/// hold the row. The failed change ends the session, and its teardown writes
-/// the release again instead of forgetting the row.
+/// A G-key row whose release write fails is still owed: the firmware may hold
+/// the row.
 #[tokio::test]
 async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let release = hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 2, [0, 0, 0]);
@@ -210,7 +213,11 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (wanted_tx, wanted) = watch::channel(g_row(true));
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
-    let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    let capture = Box::pin(run_keyboard_capture_session(
+        replay.route.clone(),
+        wanted,
+        host,
+    ));
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(g_row(false));
@@ -235,12 +242,8 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
         .expect("the G-key cassette is strictly consumed");
 }
 
-/// A per-app binding change retargets a running keyboard session in place
-/// (#2140). The session hands back only the key that left the set and
-/// diverts only the key that joined it. It does not read the control table
-/// again or write the key that stays, and teardown hands back exactly the
-/// keys diverted at that moment. The strict cassette fails on any other
-/// request.
+/// The strict cassette fails if the session reads the control table again or
+/// writes the key that stays (#2140).
 #[tokio::test]
 async fn keyboard_capture_replay_changes_the_diverted_keys_in_place() {
     const STAYS: u16 = KEYBOARD_CID;
@@ -292,8 +295,8 @@ async fn keyboard_capture_replay_changes_the_diverted_keys_in_place() {
         .expect("keyboard cassette is strictly consumed");
 }
 
-/// A keyboard that binds keys only for some apps holds its session with no
-/// key diverted, and diverts a key in place when the app in front binds it.
+/// A keyboard that binds keys only for some apps holds its session with no key
+/// diverted.
 #[tokio::test]
 async fn keyboard_capture_replay_diverts_a_key_into_an_empty_session() {
     let replay = ArmedReplay::enumerate(keyboard_cassette(
@@ -376,7 +379,11 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                     run_capture_session(
                         replay.route.clone(),
                         CaptureSpec {
-                            divert_gesture_sources: vec![cid],
+                            controls: vec![CapturedControl {
+                                cid: reprog_controls::ControlId(cid),
+                                button: ButtonId::GestureButton,
+                                role: CaptureRole::Source,
+                            }],
                             ..CaptureSpec::default()
                         },
                         host,
@@ -408,7 +415,11 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,
@@ -432,9 +443,8 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     );
 }
 
-/// One replayed direct device, enumerated the production way, whose `0x1d4b`
-/// lookup is held so a capture session can be observed between arming and
-/// monitoring.
+/// The `0x1d4b` lookup is held so a capture session can be observed between
+/// arming and monitoring.
 struct ArmedReplay {
     backend: Arc<ReplayBackend>,
     registry: ChannelRegistry,
@@ -503,8 +513,6 @@ impl ArmedReplay {
         }
     }
 
-    /// The host handles one session runs against, and the sender that shuts
-    /// it down.
     fn host(
         &self,
         sink: mpsc::UnboundedSender<CapturedInput>,
@@ -520,8 +528,6 @@ impl ArmedReplay {
         (shutdown, host)
     }
 
-    /// Once the session has armed and asked for `0x1d4b`, check that it has
-    /// published its channel, then shut it down and let the lookup answer.
     async fn stop_after_arm(&self, shutdown: oneshot::Sender<CaptureSessionStop>) {
         self.wireless_lookup.request_written().await;
         let published = self
@@ -537,10 +543,8 @@ impl ArmedReplay {
         self.wireless_lookup.release();
     }
 
-    /// Run a keyboard session over the keys `from`, ask for the keys `to`
-    /// once it monitors, and shut it down while the change's last write —
-    /// diverting `last_diverted` — waits for its response, so shutdown can
-    /// only land after the change.
+    /// Shuts down while the change's last write — diverting `last_diverted` —
+    /// waits for its response, so shutdown can only land after the change.
     async fn retarget_keyboard_then_stop(
         &self,
         from: &[u16],
@@ -579,8 +583,6 @@ impl ArmedReplay {
         outcome
     }
 
-    /// A normal shutdown restored `cid`'s reporting through the channel the
-    /// enumerator owns, cleared the slot, and consumed the whole cassette.
     fn assert_restored(
         &self,
         outcome: Result<CaptureSessionOutcome, CaptureSessionFailure>,
@@ -721,16 +723,7 @@ fn bolt_pairing_node(id: NodeId) -> ReplayNode {
 
 fn replay_node(id: NodeId, product_id: u16, name: &str) -> ReplayNode {
     ReplayNode {
-        info: NodeInfo {
-            id,
-            vendor_id: crate::LOGITECH_VENDOR_ID,
-            product_id,
-            usage_page: 0xff00,
-            usage_id: 0x0002,
-            name: name.to_string(),
-            manufacturer: Some("Logitech".to_string()),
-            serial_number: None,
-        },
+        info: node_info(id, product_id, name),
         presence: NodePresence::Present,
         open_outcome: OpenOutcome::Hidpp,
         channel: Some(if product_id == BOLT_PRODUCT_ID {
@@ -746,16 +739,10 @@ fn replay_node(id: NodeId, product_id: u16, name: &str) -> ReplayNode {
 fn replay_topology(node: ReplayNode, channel: &str) -> ReplayTopology {
     ReplayTopology {
         nodes: vec![node],
-        channels: vec![ReplayChannel {
-            id: channel.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(channel)],
     }
 }
 
-/// The exchanges one capture session over `cid` costs, from the production
-/// probe through arming, the held `0x1d4b` lookup, and the restore on shutdown.
 fn capture_cassette(
     name: &str,
     cid: u16,
@@ -779,8 +766,7 @@ fn capture_cassette(
     )
 }
 
-/// The exchanges of a keyboard session over the control table `table`: the
-/// shared prelude, then `session` from the first reporting read on.
+/// `session` holds the exchanges from the first reporting read on.
 fn keyboard_cassette(name: &str, table: &[u16], session: Vec<CassetteExchange>) -> HidCassette {
     cassette(
         name,
@@ -792,8 +778,7 @@ fn keyboard_cassette(name: &str, table: &[u16], session: Vec<CassetteExchange>) 
     )
 }
 
-/// The exchanges before a capture session's first reporting read: the
-/// production probe, then the session's own open and control-table read.
+/// The production probe, then the session's own open and control-table read.
 fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchange> {
     let count = u8::try_from(table.len()).expect("a test control table fits a count byte");
     let control_table = || {
@@ -820,19 +805,19 @@ fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchan
     .collect()
 }
 
-/// `0x1b04` controls that dispatch as their own control buttons.
 fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     KeyboardWanted {
         controls: cids
             .iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
+            .copied()
+            .map(reprog_controls::ControlId)
             .collect(),
-        grid: BTreeMap::new(),
+        grid: BTreeSet::new(),
         gaming: GamingWanted::default(),
     }
 }
 
-/// The payload of every `setCidReporting` write in `reports`, in order.
+/// Function `3` is `setCidReporting`.
 fn reporting_writes(reports: &[Vec<u8>]) -> Vec<Vec<u8>> {
     reports
         .iter()
@@ -868,16 +853,6 @@ fn bolt_pairing_cancel_cassette() -> HidCassette {
         )
         .collect(),
     )
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
 }
 
 fn root_ping_exchange() -> CassetteExchange {
@@ -994,40 +969,4 @@ fn hidpp10_register_write(address: u8, payload: [u8; 3]) -> Vec<u8> {
     vec![
         0x10, 0xff, 0x80, address, payload[0], payload[1], payload[2],
     ]
-}
-
-fn exact_echo_exchange(report: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Exact,
-        request: report.clone(),
-        response: Some(report),
-        required: true,
-    }
-}
-
-fn hidpp20_exchange(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-fn hidpp20_short(device_index: u8, feature_index: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10,
-        device_index,
-        feature_index,
-        function << 4,
-        payload[0],
-        payload[1],
-        payload[2],
-    ]
-}
-
-fn hidpp20_long(device_index: u8, feature_index: u8, function: u8, payload: [u8; 16]) -> Vec<u8> {
-    let mut report = vec![0x11, device_index, feature_index, function << 4];
-    report.extend_from_slice(&payload);
-    report
 }

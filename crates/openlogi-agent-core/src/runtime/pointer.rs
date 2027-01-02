@@ -2,15 +2,14 @@
 
 use std::collections::BTreeSet;
 
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{Action, ButtonId, Effect, NativeAction};
 use openlogi_hook::PointerTarget;
 use tracing::debug;
 
 use super::ActionDispatchTarget;
 
-/// The pointer context a snapshot selected its mouse bindings for.
-///
-/// It also names the buttons that the hovered context binds unlike the
+/// `unlike_focus` names the buttons that the hovered context binds unlike the
 /// focused application. A per-app override replaces a whole button, so every
 /// other button resolves to the binding that focus resolves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,8 +19,6 @@ pub(crate) struct PointerSelection {
 }
 
 impl PointerSelection {
-    /// `target`'s selection. `unlike_focus` holds the buttons bound there
-    /// unlike the focused application.
     #[must_use]
     pub(crate) fn new(target: PointerTarget, unlike_focus: BTreeSet<ButtonId>) -> Self {
         Self {
@@ -30,7 +27,6 @@ impl PointerSelection {
         }
     }
 
-    /// The pointer identity that one press of `button` carries to the worker.
     pub(crate) fn press(&self, button: ButtonId) -> PointerPress {
         let focus = if self.unlike_focus.contains(&button) {
             FocusBinding::Distinct
@@ -43,8 +39,8 @@ impl PointerSelection {
         }
     }
 
-    /// The pointer identity that a press from a layer no app profile changes
-    /// carries, such as a held G-Shift layer. Focus shares such a binding.
+    /// For a press from a layer no app profile changes, such as a held G-Shift
+    /// layer. Focus shares such a binding.
     pub(crate) fn unscoped_press(&self) -> PointerPress {
         PointerPress {
             target: self.target,
@@ -53,19 +49,14 @@ impl PointerSelection {
     }
 }
 
-/// Whether the focused application binds a pointer-selected button the same
-/// way as the hovered context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusBinding {
-    /// Focus resolves the same binding. The keystrokes of the press are the
-    /// ones that focused mode sends.
+    /// The keystrokes of the press are the ones that focused mode sends.
     Shared,
-    /// The hovered context binds the button its own way. The keystrokes of
-    /// the press run only while the hovered window has focus.
+    /// The keystrokes of the press run only while the hovered window has focus.
     Distinct,
 }
 
-/// The pointer identity captured with one press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PointerPress {
     pub(crate) target: PointerTarget,
@@ -74,7 +65,6 @@ pub(crate) struct PointerPress {
 
 #[cfg(test)]
 impl PointerSelection {
-    /// The surface under the pointer that selected the bindings.
     pub(crate) fn target(&self) -> PointerTarget {
         self.target
     }
@@ -82,8 +72,7 @@ impl PointerSelection {
 
 #[cfg(test)]
 impl PointerPress {
-    /// A press of a button that the hovered context binds its own way, the
-    /// strictest admission.
+    /// The strictest admission.
     pub(crate) fn distinct(target: PointerTarget) -> Self {
         Self {
             target,
@@ -92,11 +81,9 @@ impl PointerPress {
     }
 }
 
-/// How an admitted pointer-selected press runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PointerRoute {
-    /// Against the surface that selected the press. Focus stands in only for
-    /// an unidentified surface.
+    /// Focus stands in only for an unidentified surface.
     Selected,
     /// As focused mode runs it, because focus binds the button the same way.
     Focus,
@@ -117,7 +104,7 @@ impl ActionDispatchTarget {
         action: &Action,
         current: impl FnOnce() -> PointerTarget,
         is_focused: impl FnOnce(PointerTarget) -> bool,
-        frontmost_safari_pid: impl FnOnce() -> Option<i32>,
+        frontmost_safari_pid: impl FnOnce() -> Option<ProcessId>,
     ) -> Option<Self> {
         let Self::Pointer {
             target,
@@ -154,8 +141,7 @@ impl ActionDispatchTarget {
     }
 }
 
-/// Whether `press` may run `action` with the pointer now over `current`, and
-/// how. `is_focused` is consulted only when nothing else decides, because its
+/// `is_focused` is consulted only when nothing else decides, because its
 /// Accessibility lookup can block.
 fn pointer_route(
     action: &Action,
@@ -181,8 +167,6 @@ fn pointer_route(
     }
 }
 
-/// Whether `action` acts on the focused window: keystrokes, workflows, and
-/// App Exposé.
 fn needs_focus(action: &Action) -> bool {
     match action.effect() {
         Effect::Shortcut(_)
@@ -205,11 +189,11 @@ mod tests {
     use super::*;
 
     const BROWSER: PointerTarget = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     const OTHER_WINDOW: PointerTarget = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 9,
     };
     const BOTH: [FocusBinding; 2] = [FocusBinding::Shared, FocusBinding::Distinct];
@@ -383,13 +367,15 @@ mod tests {
                 &Action::BrowserBack,
                 || target,
                 |_| panic!("a shared binding needs no focus check"),
-                || Some(999),
+                || ProcessId::new(999),
             )
         };
         for target in [PointerTarget::Desktop, BROWSER] {
             assert_eq!(
-                resolve(target, Some(417)),
-                Some(ActionDispatchTarget::SafariProcess(417))
+                resolve(target, ProcessId::new(417)),
+                Some(ActionDispatchTarget::SafariProcess(
+                    ProcessId::new(417).unwrap()
+                ))
             );
             assert_eq!(resolve(target, None), Some(ActionDispatchTarget::Keyboard));
         }
@@ -405,7 +391,7 @@ mod tests {
             &Action::BrowserBack,
             || PointerTarget::Desktop,
             |_| true,
-            || Some(417),
+            || ProcessId::new(417),
         );
         assert_eq!(resolved, None);
     }

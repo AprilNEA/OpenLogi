@@ -1,7 +1,4 @@
-//! DPI read-back snapshot and capability math — pure data, no I/O.
-//!
-//! The HID++ reads/writes that produce a [`DpiInfo`] live in
-//! `openlogi_hid::write::dpi`.
+//! DPI read-back snapshot and capability math.
 
 use std::num::TryFromIntError;
 
@@ -60,14 +57,25 @@ impl From<Dpi> for f32 {
 }
 
 /// Supported DPI values reported by a device's HID++ AdjustableDpi feature.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DpiCapabilities {
     values: Vec<Dpi>,
 }
 
+impl<'de> Deserialize<'de> for DpiCapabilities {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            values: Vec<u16>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.values).map_err(serde::de::Error::custom)
+    }
+}
+
 impl DpiCapabilities {
-    /// Build capabilities from a device-reported DPI list. Values are sorted
-    /// and deduplicated so callers can rely on stable ordering.
+    /// Values are sorted and deduplicated so callers can rely on stable ordering.
     pub fn new(values: Vec<u16>) -> Result<Self, WriteError> {
         let mut values: Vec<Dpi> = values.into_iter().map(Dpi::from).collect();
         values.sort_unstable();
@@ -118,8 +126,7 @@ impl DpiCapabilities {
         nearest
     }
 
-    /// Best-effort step size for UI widgets that need a single increment.
-    /// Returns the smallest positive gap between adjacent reported values.
+    /// Best-effort step size: the smallest gap between adjacent reported values.
     #[must_use]
     pub fn step_hint(&self) -> Dpi {
         self.values
@@ -151,8 +158,6 @@ impl DpiCapabilities {
     }
 }
 
-/// Current DPI plus the supported values reported by the device.
-///
 /// Crosses the agent↔GUI IPC (`read_dpi`, [`DpiCapabilities`] included), so
 /// field order is wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
@@ -195,6 +200,22 @@ mod tests {
         assert_matches!(
             DpiCapabilities::new(Vec::new()),
             Err(WriteError::EmptyDpiList)
+        );
+    }
+
+    #[test]
+    fn deserialization_enforces_capability_invariants() {
+        let caps: DpiCapabilities = toml::from_str("values = [1600, 400, 800, 800]").unwrap();
+        assert_eq!(caps, DpiCapabilities::new(vec![400, 800, 1600]).unwrap());
+        assert_eq!(
+            toml::to_string(&caps).unwrap(),
+            "values = [400, 800, 1600]\n"
+        );
+        let error = toml::from_str::<DpiCapabilities>("values = []").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&WriteError::EmptyDpiList.to_string())
         );
     }
 

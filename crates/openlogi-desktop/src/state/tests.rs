@@ -1,6 +1,7 @@
 //! AppState unit tests: the shared fixtures, and one module per area.
 
 use std::collections::BTreeMap;
+
 use std::sync::Arc;
 
 use openlogi_camera::Camera;
@@ -14,7 +15,7 @@ use openlogi_core::config::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind,
     DeviceModelInfo, DeviceTransports, LightCapabilities, LightValueRange, LightValueUnit,
-    PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     DeviceRoute, Dpi, DpiCapabilities, DpiInfo, SmartShiftAutoDisengage, SmartShiftMode,
@@ -36,13 +37,9 @@ use super::bindings::apply_thumbwheel_pair;
 use super::devices::build_device_list;
 use super::devices::presence::INVENTORY_MISS_GRACE;
 use super::dpi::resolve_dpi;
-use super::scroll::set_scroll_resolution_if_supported;
-use super::smartshift::{
-    ConfirmationOutcome, SmartShiftDeviceState, smartshift_read_is_current,
-    smartshift_write_outcome,
-};
+use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
-    AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
+    AppState, ConfigKey, ConfigPersistence, DeviceRecord, LightCommandStatus, Link, Load, Presence,
     RemovalOrigin, Sources, StateEvent,
 };
 
@@ -53,9 +50,10 @@ mod camera;
 pub(crate) mod device_list;
 mod device_names;
 mod dpi;
+mod drag_hold;
 mod easy_switch;
 mod flow;
-mod fn_lock;
+pub(crate) mod fn_lock;
 pub(crate) mod force_sensing;
 pub(crate) mod keypad_pages;
 mod light_adoption;
@@ -72,14 +70,55 @@ mod transient_identity;
 mod wheel_hold;
 mod wheel_resolution;
 
-/// Config key of the mouse [`direct_inventory`] builds with a real unit id.
-///
 /// The transport-free identity, not the `direct:046d:b023:…` route it is
 /// reached on: a device whose unit id is known resolves to its identity key,
 /// which is what settings are now written under.
 pub(crate) const KNOWN_MOUSE_KEY: &str = "unit:a393cae0";
 
-pub(crate) fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+pub(crate) fn state_with_inventory(
+    config: Config,
+    inventories: &[DeviceInventory],
+) -> (
+    AppState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
+) {
+    let resolver = AssetResolver::new();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories,
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    (state, receiver)
+}
+
+pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
+        let client = swr_core::SwrClient::builder().build(runtime.clone());
+        let state = cx.new(|_| {
+            let mut state = state;
+            state.connect_device_reads(client, runtime);
+            state
+        });
+        AppState::set_global(state, cx);
+        AppState::load_current_device_reads(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Move the fixture onto Bolt without changing its physical identity.
+fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
+    inventory.receiver = ReceiverInfo {
+        name: "Bolt Receiver".to_string(),
+        vendor_id: 0x046d,
+        product_id: 0xc548,
+        unique_id: Some("82839805".into()),
+    };
+    inventory.paired[0].slot = 1;
+    inventory
+}
+
+pub(crate) fn direct_inventory(unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "MX Master 3S".to_string(),
@@ -121,7 +160,7 @@ fn superseded_litra_light() -> StandaloneDevice {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-superseded".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -137,30 +176,24 @@ fn superseded_litra_light() -> StandaloneDevice {
     }
 }
 
-/// What a light-write result that belonged to a live request announces.
-fn lighting_changed(key: &DeviceKey) -> StateEvent {
+fn lighting_changed(key: &ConfigKey) -> StateEvent {
     StateEvent::LightingChanged(key.clone())
 }
 
 /// A state holding the one persistent mouse, so per-device config has a key.
 pub(super) fn state_with_a_known_mouse() -> AppState {
-    let resolver = AssetResolver::new();
-    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
         .unwrap()
         .dpi_gestures = true;
-    AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    })
+    state_with_inventory(Config::default(), &[inventory]).0
 }
 
 fn app(id: &str, display_name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_string(),
+        id: id.into(),
         display_name: display_name.to_string(),
     }
 }

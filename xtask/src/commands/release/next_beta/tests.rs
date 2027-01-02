@@ -2,13 +2,12 @@ use anyhow::Result;
 use xshell::{Shell, cmd};
 
 use super::{NextBeta, Repo, next_beta, plan};
+use crate::support::release_tag::ReleaseTag;
 
-fn tags(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| (*name).to_owned()).collect()
+fn tags(names: &[&str]) -> Vec<ReleaseTag> {
+    ReleaseTag::list(names)
 }
 
-/// A `master` five commits past `v0.8.17`, with the release PR preparing
-/// `0.8.18` and no beta yet.
 fn repo() -> Repo {
     Repo {
         release: "0.8.18".to_owned(),
@@ -40,17 +39,17 @@ fn refusal(repo: &Repo, commits: u64) -> String {
 fn a_beta_is_the_release_prs_version_numbered_by_commits() {
     let next = cut(&repo(), 5).unwrap();
     assert_eq!(next.tag.to_string(), "v0.8.18-beta.5");
-    assert_eq!(next.base.tag, "v0.8.17");
+    assert_eq!(next.base.tag.to_string(), "v0.8.17");
     assert_eq!(next.build.to_string(), "0.8.17.5");
 }
 
 #[test]
 fn a_later_beta_rises_above_the_last() {
     let mut repo = repo();
-    repo.merged.push("v0.8.18-beta.3".to_owned());
-    repo.tags.push("v0.8.18-beta.3".to_owned());
+    repo.merged.extend(tags(&["v0.8.18-beta.3"]));
+    repo.tags.extend(tags(&["v0.8.18-beta.3"]));
     // Tags that are not release tags do not count as betas.
-    repo.tags.push("v0.8.18-rc.9".to_owned());
+    repo.tags.extend(tags(&["v0.8.18-rc.9"]));
     assert_eq!(cut(&repo, 7).unwrap().tag.to_string(), "v0.8.18-beta.7");
 }
 
@@ -58,8 +57,8 @@ fn a_later_beta_rises_above_the_last() {
 fn betas_of_an_older_cycle_do_not_hold_the_next_one_back() {
     let mut repo = repo();
     for beta in ["v0.8.17-beta.40", "v0.8.16-beta.2"] {
-        repo.merged.push(beta.to_owned());
-        repo.tags.push(beta.to_owned());
+        repo.merged.extend(tags(&[beta]));
+        repo.tags.extend(tags(&[beta]));
     }
     assert_eq!(cut(&repo, 1).unwrap().tag.to_string(), "v0.8.18-beta.1");
 }
@@ -115,9 +114,9 @@ fn the_stable_release_itself_gets_no_beta() {
 #[test]
 fn a_commit_gets_one_beta() {
     let mut repo = repo();
-    repo.merged.push("v0.8.18-beta.5".to_owned());
-    repo.tags.push("v0.8.18-beta.5".to_owned());
-    repo.on_head.push("v0.8.18-beta.5".to_owned());
+    repo.merged.extend(tags(&["v0.8.18-beta.5"]));
+    repo.tags.extend(tags(&["v0.8.18-beta.5"]));
+    repo.on_head.extend(tags(&["v0.8.18-beta.5"]));
     let error = refusal(&repo, 5);
     assert!(error.contains("HEAD is already v0.8.18-beta.5"), "{error}");
 }
@@ -126,7 +125,7 @@ fn a_commit_gets_one_beta() {
 fn an_existing_tag_is_not_cut_again() {
     let mut repo = repo();
     // Same count on another line of history, for example a rewritten master.
-    repo.tags.push("v0.8.18-beta.5".to_owned());
+    repo.tags.extend(tags(&["v0.8.18-beta.5"]));
     let error = refusal(&repo, 5);
     assert!(error.contains("v0.8.18-beta.5 exists already"), "{error}");
 }
@@ -135,8 +134,8 @@ fn an_existing_tag_is_not_cut_again() {
 fn betas_only_rise() {
     let mut repo = repo();
     // The release PR went from 0.9.0 back to 0.8.18 after a 0.9.0 beta.
-    repo.merged.push("v0.9.0-beta.4".to_owned());
-    repo.tags.push("v0.9.0-beta.4".to_owned());
+    repo.merged.extend(tags(&["v0.9.0-beta.4"]));
+    repo.tags.extend(tags(&["v0.9.0-beta.4"]));
     let error = refusal(&repo, 5);
     assert!(error.contains("is not above v0.9.0-beta.4"), "{error}");
 }
@@ -144,7 +143,7 @@ fn betas_only_rise() {
 #[test]
 fn the_newest_beta_must_be_on_heads_history() {
     let mut repo = repo();
-    repo.tags.push("v0.8.18-beta.3".to_owned());
+    repo.tags.extend(tags(&["v0.8.18-beta.3"]));
     let error = refusal(&repo, 5);
     assert!(
         error.contains("v0.8.18-beta.3, the newest beta, is not on HEAD's history"),
@@ -161,8 +160,7 @@ fn a_beta_number_past_the_msi_limit_is_refused() {
     );
 }
 
-/// A Git repository in a temporary directory, for what `next_beta` reads
-/// from Git, which `plan` cannot see.
+/// For what `next_beta` reads from Git, which `plan` cannot see.
 ///
 /// Git runs without the user's and the system's configuration, so commit
 /// signing or a global hooks path on the machine cannot change it.
@@ -172,7 +170,6 @@ struct Git {
 }
 
 impl Git {
-    /// An empty repository on `master`.
     fn init() -> Git {
         let git = Git::at(tempfile::tempdir().unwrap(), "repo");
         let sh = &git.sh;
@@ -180,7 +177,6 @@ impl Git {
         git
     }
 
-    /// A shell in `dir/name`, with Git's configuration shut out.
     fn at(dir: tempfile::TempDir, name: &str) -> Git {
         let sh = Shell::new().unwrap();
         let config = dir.path().join("gitconfig");
@@ -199,7 +195,6 @@ impl Git {
         Git { sh, _dir: dir }
     }
 
-    /// Write a root `Cargo.toml` with workspace version `version`.
     fn write_version(&self, version: &str) {
         let manifest = format!(
             "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"{version}\"\nrust-version = \"1.85\"\n"
@@ -207,8 +202,6 @@ impl Git {
         fs_err::write(self.sh.current_dir().join("Cargo.toml"), manifest).unwrap();
     }
 
-    /// Commit workspace version `version` with message `message`, and return
-    /// the commit's SHA.
     fn commit(&self, version: &str, message: &str) -> String {
         self.write_version(version);
         let sh = &self.sh;
@@ -219,8 +212,6 @@ impl Git {
         cmd!(sh, "git rev-parse HEAD").read().unwrap()
     }
 
-    /// Commit the release PR's version `version` on a new branch `release`
-    /// off the current commit, then go back to `master`.
     fn release_branch(&self, version: &str) {
         let sh = &self.sh;
         cmd!(sh, "git checkout -q -b release").run().unwrap();
@@ -233,8 +224,6 @@ impl Git {
     }
 }
 
-/// `master` two commits past `v0.8.17`, and a release PR preparing `0.8.18`
-/// on top. Also returns `master`'s SHA.
 fn two_past_v0_8_17() -> (Git, String) {
     let git = Git::init();
     git.commit("0.8.17", "chore: release v0.8.17");

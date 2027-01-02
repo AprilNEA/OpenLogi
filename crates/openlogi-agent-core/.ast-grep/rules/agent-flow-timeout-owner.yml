@@ -1,0 +1,51 @@
+id: agent-flow-timeout-owner
+language: rust
+severity: error
+message: Use flow::within for transport deadlines, watchers::retry::wait_for_deadline for optional deadlines, and flow::pairing::shown_name for peer names.
+files:
+  - crates/openlogi-agent-core/src/flow.rs
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+rule:
+  any:
+    - all:
+        - pattern: $RESULT.unwrap_or(Err($ERROR))
+        - has:
+            regex: 'StreamTimeout'
+            stopBy: end
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^within$'
+    - all:
+        - pattern: $VALUE.is_control()
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^shown_name$'
+    - all:
+        - kind: function_item
+        - has:
+            field: name
+            regex: '^(until|sleep_until)$'
+        - has:
+            pattern:
+              context: 'type Deadline = Option<Instant>;'
+              selector: generic_type
+            stopBy: end
+---
+id: agent-flow-entry-owner
+language: rust
+severity: error
+message: Validate Flow wire entry points through edge::EntrySpot before storing or placing them.
+files:
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/flow/edge.rs
+rule:
+  pattern: $ENTRY.t.is_finite()

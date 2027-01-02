@@ -18,24 +18,17 @@ use std::path::Path;
 
 use anyhow::Result;
 
-/// The set itself is [`openlogi_core::config::AppIcon`]: the app persists the
-/// user's choice, so the build and the running app have to agree on which icons
-/// exist and what each is called. Packaging only adds how they are made — which
-/// is the platform's business, not the type's: macOS compiles an Icon Composer
-/// document, Windows would want a `.ico`. Each [`IconPipeline`] maps a variant
-/// to its own source.
+/// The app persists the user's choice, so the build and the running app have to
+/// agree on which icons exist and what each is called. How they are made is the
+/// platform's business, not the type's: macOS compiles an Icon Composer
+/// document, Windows would want a `.ico`.
 pub(crate) use openlogi_core::config::AppIcon;
 
-/// What one platform's packaging does with [`AppIcon`].
 pub(crate) trait IconPipeline {
-    /// Compile every icon in the set into build outputs this platform's
-    /// packaging can consume.
     fn compile(&self) -> Result<()>;
 
-    /// Put whatever the packaged app reads at runtime inside `package`.
     fn install(&self, package: &Path) -> Result<()>;
 
-    /// Fail unless `package` carries everything [`Self::install`] promised, so
-    /// a picker offering an icon can never point at a file that is not there.
+    /// A picker offering an icon must never point at a file that is not there.
     fn verify(&self, package: &Path) -> Result<()>;
 }

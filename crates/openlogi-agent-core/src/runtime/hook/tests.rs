@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::runtime::FocusBinding;
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{GESTURE_SWIPE_THRESHOLD, LongPressBinding};
 use openlogi_core::config::KeyModifiers;
 
@@ -46,13 +47,7 @@ fn test_dispatcher() -> (
         executor: super::super::ActionExecutor {
             dpi_cycle: Arc::new(RwLock::new(crate::DpiCycles::default())),
             pointer_speeds: Arc::default(),
-            access: crate::hardware::DeviceAccess {
-                channel: Arc::new(RwLock::new(None)),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
-                device_io: openlogi_hid::device_io_channel().1,
-                transport_turns: crate::hardware::TransportTurns::default(),
-            },
+            access: crate::test_support::device_access(),
             requests: action_ring,
         },
         buttons: owner.input(),
@@ -60,23 +55,19 @@ fn test_dispatcher() -> (
     (dispatcher, owner, received)
 }
 
-/// A hold of `press` begun now.
 fn held(press: PressToken) -> PressPhase {
     PressPhase::HeldAsGesture {
         hold: GestureHold::new(press, Instant::now()),
     }
 }
 
-/// A hold of `press` already past the swipe gate, so its next long-enough
-/// motion commits.
+/// Already past the swipe gate, so its next long-enough motion commits.
 fn held_for_swipe(press: PressToken) -> PressPhase {
     let mut hold = GestureHold::new(press, Instant::now());
     hold.swipe.backdate_hold_for_test();
     PressPhase::HeldAsGesture { hold }
 }
 
-/// The token of a released hold and whether it was a click; `None` for any
-/// other release.
 fn ended_hold(released: Option<PressPhase>) -> Option<(PressToken, bool)> {
     match released? {
         PressPhase::HeldAsGesture { hold } => Some(hold.end()),
@@ -84,9 +75,6 @@ fn ended_hold(released: Option<PressPhase>) -> Option<(PressToken, bool)> {
     }
 }
 
-/// Every recorded phase against every event: a press enters its own phase
-/// whatever was recorded, a release ends the press, and an interrupt ends only
-/// a hold.
 #[test]
 fn press_transition_truth_table() {
     use EventDisposition::{PassThrough, Suppress};
@@ -142,8 +130,7 @@ fn press_transition_truth_table() {
 }
 
 // The mid-swipe gate itself is unit-tested on `SwipeAccumulator` in
-// `openlogi-core`; these cover only what a hold adds on top — tagging a
-// commit with the exact press and held button, and matching the release.
+// `openlogi-core`; these cover only what a hold adds on top.
 
 #[test]
 fn accumulate_tags_a_committed_swipe_with_the_held_press() {
@@ -276,9 +263,7 @@ fn end_matches_the_held_button_and_returns_its_token() {
     );
 }
 
-/// The OS may drop a hold's release with the interrupt. The hold ends with
-/// it, so the next stray pointer move cannot commit a phantom swipe, while
-/// other presses keep their release's disposition.
+/// The OS may drop a hold's release with the interrupt.
 #[test]
 fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     let mut presses = ButtonPresses::default();
@@ -302,8 +287,6 @@ fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     ));
 }
 
-/// A repeated down replaces the suppressed phase, and losing the attribution
-/// returns that replacement's token rather than an earlier press.
 #[test]
 fn invalidating_a_suppressed_press_returns_its_token() {
     let mut presses = ButtonPresses::default();
@@ -401,33 +384,59 @@ fn rejected_key_edges_fail_open() {
 #[test]
 fn queued_key_action_retains_its_press_time_target() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::BrowserBack,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
-    let target = ActionDispatchTarget::SafariProcess(417);
-
-    assert_eq!(
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
+    let edge = |pressed| {
         handle_key(
             KeyEvent {
-                keycode,
-                pressed: true,
+                key,
+                pressed,
                 modifiers: KeyModifiers::default(),
             },
             &bindings,
             &actions,
             &dispatcher,
             || target,
-        ),
-        EventDisposition::Suppress
-    );
+        )
+    };
+
+    assert_eq!(edge(true), EventDisposition::Suppress);
+    assert_eq!(edge(true), EventDisposition::Suppress, "full repeat queue");
+    bindings.write().expect("bindings").clear();
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(keycode))
+        (Action::BrowserBack, target, PressControl::Key(key))
     );
+    assert_eq!(edge(true), EventDisposition::Suppress, "press-time action");
+    assert_eq!(
+        queued.recv().expect("repeat should be queued"),
+        (Action::BrowserBack, target, PressControl::Key(key))
+    );
+    assert_eq!(edge(false), EventDisposition::Suppress);
+    bindings
+        .write()
+        .expect("bindings")
+        .insert(KeyTrigger { key, modifiers }, Action::Copy);
+    assert!(try_queue_action(
+        &actions,
+        Action::Copy,
+        target,
+        PressControl::Key(key),
+    ));
+    assert_eq!(edge(true), EventDisposition::PassThrough, "full first down");
+    queued.recv().expect("prefilled action");
+    assert_eq!(edge(true), EventDisposition::PassThrough, "native repeat");
+    assert_eq!(edge(false), EventDisposition::PassThrough);
+    queued
+        .try_recv()
+        .expect_err("native repeat must not dispatch");
     assert!(owner.shutdown());
 }
 
@@ -444,17 +453,17 @@ fn held_actions_on_a_key_run_as_held_presses() {
         Action::HoldModifier("Ctrl+Shift".parse().expect("valid modifiers")),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
-        let keycode = 0x7a;
+        let key = FunctionKey::F1;
         let modifiers = KeyModifiers::default();
         let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-            KeyTrigger { keycode, modifiers },
+            KeyTrigger { key, modifiers },
             action,
         )])));
         let (actions, queued) = mpsc::sync_channel(1);
         let key = |pressed| {
             handle_key(
                 KeyEvent {
-                    keycode,
+                    key,
                     pressed,
                     modifiers,
                 },
@@ -485,10 +494,10 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     // A function key carries no device, so dispatching an Easy-Switch action
     // from it would move the selected device instead of the keyboard pressed.
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::EasySwitchChannel2,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
@@ -496,7 +505,7 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     assert_eq!(
         handle_key(
             KeyEvent {
-                keycode,
+                key,
                 pressed: true,
                 modifiers,
             },
@@ -622,7 +631,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
         shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
-        selected_device: Some("mouse".into()),
+        selected_device: Some(ConfigKey::legacy_model("mouse")),
         pointer: Some(PointerSelection::new(
             PointerTarget::Desktop,
             BTreeSet::from([ButtonId::Back]),
@@ -634,7 +643,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     assert_eq!(focus(&maps, ButtonId::Forward), Some(FocusBinding::Shared));
     // No app profile changes the G-Shift layer, so focus shares its binding
     // even where the base layer differs.
-    maps.shift_held.insert("mouse".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("mouse"));
     assert_eq!(
         maps.press_binding(ButtonId::Back).0,
         Some(Action::Copy.into())
@@ -657,10 +666,14 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     };
     let mut routes = Vec::new();
     for (pressed_safari, later_safari, current_pointer) in [
-        (Some(417), None, PointerTarget::Unavailable),
-        (None, Some(518), PointerTarget::Unavailable),
-        (Some(417), Some(518), PointerTarget::Unavailable),
-        (Some(417), None, PointerTarget::Desktop),
+        (ProcessId::new(417), None, PointerTarget::Unavailable),
+        (None, ProcessId::new(518), PointerTarget::Unavailable),
+        (
+            ProcessId::new(417),
+            ProcessId::new(518),
+            PointerTarget::Unavailable,
+        ),
+        (ProcessId::new(417), None, PointerTarget::Desktop),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
         let hooks = Arc::new(RwLock::new(HookMaps {
@@ -729,9 +742,9 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     assert_eq!(
         routes,
         [
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, true),
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, false)
         ]
     );
@@ -774,7 +787,7 @@ fn safari_target_never_relaxes_device_isolation() {
                         &[],
                         &hooks,
                         &dispatcher,
-                        || { Some(417) }
+                        || { ProcessId::new(417) }
                     ),
                     EventDisposition::PassThrough
                 );
@@ -840,7 +853,7 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
 #[test]
 fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let mut maps = HookMaps {
-        selected_device: Some("g502".into()),
+        selected_device: Some(ConfigKey::legacy_model("g502")),
         ..HookMaps::default()
     };
     maps.gestures.insert(ButtonId::Back, BTreeMap::new());
@@ -850,12 +863,11 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
-    maps.shift_held.insert("g502".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("g502"));
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
 
-    // A button with no shifted binding keeps its gestures under G-Shift.
     maps.gestures.insert(ButtonId::Forward, BTreeMap::new());
     assert!(maps.press_binding(ButtonId::Forward).1);
 }
@@ -877,7 +889,7 @@ fn m650_route() -> openlogi_hid::DeviceRoute {
 }
 
 fn m650_session(epoch: u64) -> crate::runtime::HidppSessionId {
-    crate::runtime::HidppSessionId::with_epoch("m650", epoch)
+    crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("m650"), epoch)
 }
 
 #[test]
@@ -1025,9 +1037,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
     assert!(owner.shutdown());
 }
 
-/// A release follows its press: an echo whose session ends mid-press still
-/// has its release dropped, rather than a stray native Back release reaching
-/// the desktop.
+/// Otherwise a stray native Back release would reach the desktop.
 #[test]
 fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     let (dispatcher, mut owner, events) = test_dispatcher();
@@ -1075,7 +1085,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     assert!(owner.shutdown());
 }
 
-/// A Bolt receiver slot, the route of a mouse whose OS input names no device.
+/// The route of a mouse whose OS input names no device.
 fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
     openlogi_hid::DeviceRoute::Bolt {
         receiver_uid: "C0FFEE".into(),
@@ -1083,17 +1093,15 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
     }
 }
 
-/// Hook maps for an MX Master 3S on Bolt slot 2 whose Middle opens the Actions
-/// Ring, with its capture session having diverted Middle.
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
-        selected_device: Some("mx-master-3s".into()),
+        selected_device: Some(ConfigKey::legacy_model("mx-master-3s")),
         selected_route: Some(bolt_route(2)),
         ..HookMaps::default()
     };
     maps.diverted_buttons.record(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
         &bolt_route(2),
         ButtonId::MiddleClick,
     );
@@ -1122,7 +1130,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
     );
     // The release follows its press even when the session ends in between.
     hooks.write().expect("maps").diverted_buttons.release(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
     );
     assert_eq!(
         handle_button(
@@ -1144,8 +1152,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
 }
 
 /// Without a diversion on the selected device the unattributed press may be
-/// its own, so the binding still applies — through a release that arrives
-/// after a session diverted the control mid-press.
+/// its own, so the binding still applies.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_diverted_it() {
@@ -1193,7 +1200,6 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
     assert!(owner.shutdown());
 }
 
-/// Wait for the runtime to end `hold`'s lifecycle as a stale hold.
 fn assert_stale_hold_ended(
     events: &mpsc::Receiver<super::super::button::ButtonRuntimeEvent>,
     hold: &super::super::button::ActivePress,
@@ -1208,10 +1214,8 @@ fn assert_stale_hold_ended(
     ));
 }
 
-/// A press the runtime refused as a gesture went native, so its release must
-/// too, even though an earlier press of the button was suppressed and lost its
-/// release. Suppressing this release would leave the button stuck down on the
-/// desktop.
+/// The refused press went native, so suppressing its release would leave the
+/// button stuck down on the desktop.
 #[test]
 fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
@@ -1244,10 +1248,8 @@ fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     assert_eq!(back(false), EventDisposition::PassThrough);
 }
 
-/// The same for a gesture hold that lost its release: it must not claim the
-/// release of the button's next press, which went native once the button
-/// stopped being a gesture button. The hold's lifecycle, which may hold a
-/// shortcut down, ends at that press instead.
+/// The hold's lifecycle may hold a shortcut down, so it ends at the native
+/// press.
 #[test]
 fn a_native_press_after_a_lost_hold_passes_both_edges() {
     use super::super::button::ButtonRuntimeEvent;
@@ -1282,10 +1284,63 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
     assert!(owner.shutdown());
 }
 
-/// A gesture hold that lost its release ends at the button's next press, even
-/// one that is no gesture: here an echo of a HID++ diversion recorded since.
-/// Left behind, the hold would turn that press's motion into a phantom swipe
-/// and dispatch it on the still-live lifecycle, which ends at the press instead.
+#[test]
+fn an_unbound_swipe_only_falls_back_after_the_button_leaves_gestures() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    for removed in [false, true] {
+        let (dispatcher, mut owner, events) = test_dispatcher();
+        let press = dispatcher
+            .buttons
+            .try_hook_down(ButtonId::Back, None)
+            .expect("gesture hold admitted");
+        let ButtonRuntimeEvent::Started(_) = events.recv().expect("started") else {
+            panic!("started");
+        };
+        PRESSES.with_borrow_mut(|presses| {
+            presses.press(ButtonId::Back, held_for_swipe(press));
+        });
+        let hooks = Arc::new(RwLock::new(HookMaps {
+            gestures: if removed {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(
+                    ButtonId::Back,
+                    BTreeMap::from([(GestureDirection::Up, Action::NextTab)]),
+                )])
+            },
+            ..HookMaps::default()
+        }));
+        handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher);
+        PRESSES.with_borrow_mut(|presses| {
+            presses.release(ButtonId::Back);
+        });
+        dispatcher.try_hook_button_up(None, ButtonId::Back);
+        let mut actions = Vec::new();
+        loop {
+            match events
+                .recv_timeout(Duration::from_secs(1))
+                .expect("hold ends")
+            {
+                ButtonRuntimeEvent::Triggered { action, .. } => actions.push(action),
+                ButtonRuntimeEvent::Ended { .. } => break,
+                ButtonRuntimeEvent::Started(_) => panic!("hold already started"),
+            }
+        }
+        assert_eq!(
+            actions,
+            if removed {
+                vec![Action::MouseBack]
+            } else {
+                vec![]
+            }
+        );
+        assert!(owner.shutdown());
+    }
+}
+
+/// Left behind, the hold would turn the next press's motion into a phantom
+/// swipe and dispatch it on the still-live lifecycle.
 #[test]
 fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     use super::super::button::ButtonRuntimeEvent;
@@ -1336,18 +1391,23 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     assert!(owner.shutdown());
 }
 
-/// Press and release G6 on a Logitech mouse against `maps`, returning both
-/// dispositions and the action the press triggered while held.
+/// The G309 whose G6 the hook takes, over Bluetooth.
 #[cfg(target_os = "macos")]
-fn g6_press(maps: HookMaps) -> ([EventDisposition; 2], Option<Action>) {
+const G309: UsbId = UsbId::logitech(0xb03c);
+
+/// Press and release button 6 on the Logitech mouse at `source` against
+/// `maps`, returning both dispositions and the action the press triggered
+/// while held.
+#[cfg(target_os = "macos")]
+fn g6_press(source: UsbId, maps: HookMaps) -> ([EventDisposition; 2], Option<Action>) {
     use super::super::button::ButtonRuntimeEvent;
 
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(maps));
     let mouse = EventDevice {
-        vendor_id: Some(0x046d),
-        product_name: Some("G309 LIGHTSPEED".into()),
-        ..EventDevice::default()
+        vendor_id: Some(source.vendor.into()),
+        product_id: Some(source.product.into()),
+        product_name: None,
     };
     let edges = [true, false].map(|pressed| {
         handle_button(
@@ -1381,17 +1441,21 @@ fn g6_press(maps: HookMaps) -> ([EventDisposition; 2], Option<Action>) {
 #[test]
 #[cfg(target_os = "macos")]
 fn g6_per_app_none_suppresses_native_edges() {
-    let (edges, _) = g6_press(HookMaps {
-        bindings: BTreeMap::from([(ButtonId::G6, Action::None.into())]),
-        ..HookMaps::default()
-    });
+    let (edges, _) = g6_press(
+        G309,
+        HookMaps {
+            bindings: BTreeMap::from([(ButtonId::G6, Action::None.into())]),
+            g6_source: Some(G309),
+            ..HookMaps::default()
+        },
+    );
     assert_eq!(edges, [EventDisposition::Suppress; 2]);
 }
 
 #[test]
 #[cfg(target_os = "macos")]
 fn an_unclaimed_button_six_passes_through() {
-    let (edges, triggered) = g6_press(HookMaps::default());
+    let (edges, triggered) = g6_press(G309, HookMaps::default());
     assert_eq!(edges, [EventDisposition::PassThrough; 2]);
     assert_eq!(triggered, None);
 }
@@ -1399,7 +1463,22 @@ fn an_unclaimed_button_six_passes_through() {
 #[test]
 #[cfg(target_os = "macos")]
 fn a_gesturing_g6_released_without_a_swipe_runs_its_click() {
-    let (edges, triggered) = g6_press(HookMaps {
+    let (edges, triggered) = g6_press(G309, gesturing_g309());
+    assert_eq!(edges, [EventDisposition::Suppress; 2]);
+    assert_eq!(triggered, Some(Action::CycleDpiPresets));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn another_mouse_button_six_stays_native_while_g309_gestures() {
+    let (edges, triggered) = g6_press(UsbId::logitech(0xb034), gesturing_g309());
+    assert_eq!(edges, [EventDisposition::PassThrough; 2]);
+    assert_eq!(triggered, None);
+}
+
+#[cfg(target_os = "macos")]
+fn gesturing_g309() -> HookMaps {
+    HookMaps {
         gestures: BTreeMap::from([(
             ButtonId::G6,
             BTreeMap::from([
@@ -1407,8 +1486,142 @@ fn a_gesturing_g6_released_without_a_swipe_runs_its_click() {
                 (GestureDirection::Left, Action::NextDesktop),
             ]),
         )]),
+        g6_source: Some(G309),
         ..HookMaps::default()
-    });
-    assert_eq!(edges, [EventDisposition::Suppress; 2]);
-    assert_eq!(triggered, Some(Action::CycleDpiPresets));
+    }
+}
+
+#[test]
+fn a_non_runtime_press_ends_a_displaced_suppressed_press() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    for diverted in [false, true] {
+        let (dispatcher, mut owner, events) = test_dispatcher();
+        let hooks = Arc::new(RwLock::new(HookMaps {
+            bindings: BTreeMap::from([(
+                ButtonId::Back,
+                Action::HoldModifier("Ctrl".parse().expect("modifiers")).into(),
+            )]),
+            ..HookMaps::default()
+        }));
+        let mouse = m650_bluetooth();
+        let back = |pressed| {
+            handle_button(
+                ButtonId::Back,
+                pressed,
+                Some(&mouse),
+                &[],
+                &hooks,
+                &dispatcher,
+                || None,
+            )
+        };
+        assert_eq!(back(true), EventDisposition::Suppress);
+        let ButtonRuntimeEvent::Started(press) =
+            events.recv_timeout(Duration::from_secs(1)).expect("down")
+        else {
+            panic!("started");
+        };
+        // The release is lost, then the binding or capture owner changes.
+        {
+            let mut maps = hooks.write().expect("maps");
+            maps.bindings
+                .insert(ButtonId::Back, Action::MouseBack.into());
+            if diverted {
+                maps.diverted_buttons
+                    .record(&m650_session(7), &m650_route(), ButtonId::Back);
+            }
+        }
+        let disposition = if diverted {
+            EventDisposition::Suppress
+        } else {
+            EventDisposition::PassThrough
+        };
+        assert_eq!(back(true), disposition);
+        assert_stale_hold_ended(&events, &press);
+        assert_eq!(back(false), disposition);
+        assert!(owner.shutdown());
+    }
+}
+
+#[test]
+fn function_key_repeats_and_release_follow_the_first_down() {
+    use super::super::button::{ButtonRuntimeEvent, EndReason};
+
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    for action in [
+        Action::Copy,
+        Action::HoldModifier("Shift".parse().expect("modifiers")),
+    ] {
+        for bound_first in [false, true] {
+            let (dispatcher, mut owner, events) = test_dispatcher();
+            let key = FunctionKey::F5;
+            let bindings = Arc::new(RwLock::new(BTreeMap::from([(
+                KeyTrigger {
+                    key,
+                    modifiers: none,
+                },
+                action.clone(),
+            )])));
+            let (actions, queued) = mpsc::sync_channel(8);
+            let modifiers = if bound_first {
+                [none, ctrl, ctrl]
+            } else {
+                [ctrl, none, none]
+            };
+            let actual: Vec<_> = [true, true, false]
+                .into_iter()
+                .zip(modifiers)
+                .map(|(pressed, modifiers)| {
+                    handle_key(
+                        KeyEvent {
+                            key,
+                            pressed,
+                            modifiers,
+                        },
+                        &bindings,
+                        &actions,
+                        &dispatcher,
+                        ActionDispatchTarget::capture,
+                    )
+                })
+                .collect();
+            let expected = if bound_first {
+                EventDisposition::Suppress
+            } else {
+                EventDisposition::PassThrough
+            };
+            assert_eq!(
+                actual, [expected; 3],
+                "{action:?}, bound first: {bound_first}"
+            );
+            if bound_first && action.is_held() {
+                let ButtonRuntimeEvent::Started(started) =
+                    events.recv_timeout(Duration::from_secs(1)).expect("down")
+                else {
+                    panic!("started");
+                };
+                let ButtonRuntimeEvent::Ended {
+                    press,
+                    reason: EndReason::Released,
+                } = events.recv_timeout(Duration::from_secs(1)).expect("up")
+                else {
+                    panic!("released");
+                };
+                assert_eq!(started.token(), press.token());
+            }
+            assert!(owner.shutdown());
+            assert_eq!(events.try_iter().count(), 0);
+            let queued: Vec<_> = queued.try_iter().map(|(action, ..)| action).collect();
+            if bound_first && !action.is_held() {
+                assert_eq!(queued, [action.clone(), action.clone()]);
+            } else {
+                assert!(queued.is_empty(), "{queued:?}");
+            }
+        }
+    }
 }

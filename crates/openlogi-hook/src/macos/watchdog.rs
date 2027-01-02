@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use tracing::error;
 
 pub(super) const CALLBACK_STUCK_BUDGET: Duration = Duration::from_millis(200);
-/// How often the callback watchdog polls.
 pub(super) const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// The callback watchdog's [`OBSERVATION_GAP`]: the most stall one poll may
 /// charge for a gap that spanned a kernel sleep or wake. The freeze that
@@ -29,7 +28,6 @@ pub(super) const TAP_SHUTDOWN_BUDGET: Duration = Duration::from_millis(1_500);
 /// budget is generous enough to clear the seconds WindowServer can go without
 /// answering around a sleep transition (#952) and still bounded.
 pub(super) const TAP_PROBE_BUDGET: Duration = Duration::from_secs(10);
-/// How often the lifecycle watchdog evaluates.
 pub(super) const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// The most stall one evaluation may charge for a gap that spanned a kernel
 /// sleep or wake ([`PowerEpoch`]). Around such a transition the watchdog
@@ -41,12 +39,11 @@ pub(super) const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// charges every discounted gap, so repeated sleep cycles cannot hide a
 /// wedged tap thread indefinitely.
 pub(super) const OBSERVATION_GAP: Duration = LIFECYCLE_POLL_INTERVAL.saturating_mul(5);
-/// How many re-arms the hook grants inside [`REARM_WINDOW`] before it gives
-/// the tap up.
+/// How many re-arms the hook grants inside [`REARM_WINDOW`] before it gives the
+/// tap up.
 pub(super) const REARM_LIMIT: u32 = 10;
-/// The rolling window [`REARM_LIMIT`] applies to. Re-arming happens at most
-/// once per run-loop slice, so a spent budget means the OS has been disabling
-/// the tap for seconds on end.
+/// Re-arming happens at most once per run-loop slice, so a spent budget means
+/// the OS has been disabling the tap for seconds on end.
 pub(super) const REARM_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,8 +64,7 @@ pub(super) enum TapPhase {
 }
 
 impl TapPhase {
-    /// The phase `byte` encodes, or `None` for a byte no phase encodes. Every
-    /// byte has its own arm, so no byte falls through to a phase it does not
+    /// Every byte has its own arm, so no byte falls through to a phase it does not
     /// encode.
     const fn decode(byte: u8) -> Option<Self> {
         match byte {
@@ -82,17 +78,16 @@ impl TapPhase {
         }
     }
 
-    /// Whether a HID tap may be installed while the tap thread is judged by
-    /// its progress mark: creating or activating the tap, servicing it, or
-    /// probing between slices.
+    /// Whether a HID tap may be installed while the tap thread is judged by its
+    /// progress mark.
     const fn judged_by_progress(self) -> bool {
         matches!(self, Self::Arming | Self::Armed | Self::Probing)
     }
 }
 
-/// A step the hook publishes in the tap lifecycle. Each compare-and-swaps
-/// from the phases it may follow ([`Self::edge`]), so a step out of order is
-/// refused instead of overwriting the phase both watchdogs rely on.
+/// Each compare-and-swaps from the phases it may follow ([`Self::edge`]), so a
+/// step out of order is refused instead of overwriting the phase both watchdogs
+/// rely on.
 ///
 /// The thread-exit edge is not one of these: only [`TapThreadExitGuard`]
 /// publishes it.
@@ -117,7 +112,6 @@ pub(super) enum Transition {
 }
 
 impl Transition {
-    /// The phases this step may follow, and the phase it publishes.
     const fn edge(self) -> (&'static [TapPhase], TapPhase) {
         match self {
             Self::BeginArming => (&[TapPhase::Starting], TapPhase::Arming),
@@ -130,7 +124,6 @@ impl Transition {
     }
 }
 
-/// The phases the tap thread may exit from: every one but `ThreadExited`.
 const THREAD_EXIT_FROM: &[TapPhase] = &[
     TapPhase::Starting,
     TapPhase::Arming,
@@ -139,15 +132,12 @@ const THREAD_EXIT_FROM: &[TapPhase] = &[
     TapPhase::TapStopped,
 ];
 
-/// What a refused step found in the phase cell: a phase the step may not
-/// follow, or (`None`) a byte no phase encodes.
+/// `None` is a byte no phase encodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OutOfOrder {
     found: Option<TapPhase>,
 }
 
-/// Whether the tap callback is idle or the monotonic millisecond when it entered.
-///
 /// Zero is idle; [`WatchdogSignals::now_millis`] reserves nonzero values for
 /// entries. One Release store publishes each whole state, so an Acquire load
 /// cannot observe "entered" without its matching timestamp as it could with
@@ -274,7 +264,7 @@ impl WatchdogSignals {
         self.advance(from, to)
     }
 
-    /// The phase cell's one write: `to`, when the cell holds a phase in `from`.
+    /// The phase cell's one write.
     fn advance(&self, from: &[TapPhase], to: TapPhase) -> Result<(), OutOfOrder> {
         self.phase
             .try_update(Ordering::Release, Ordering::Acquire, |byte| {
@@ -385,14 +375,10 @@ pub(super) enum LifecycleDecision {
 #[derive(Debug, Default)]
 pub(super) struct LifecycleWatchdog {
     stop_at: Option<Duration>,
-    /// When the previous evaluation ran, and the power epoch it saw.
     last_evaluated: Option<(Duration, PowerEpoch)>,
-    /// The stall being timed, if any.
     stall: Option<Stall>,
 }
 
-/// One stall under watch: what it would exit for, when it began, which budget
-/// judges it, and how much of it the watchdog was awake to see.
 #[derive(Clone, Copy, Debug)]
 struct Stall {
     reason: LifecycleExitReason,
@@ -409,8 +395,6 @@ struct Stall {
     largest_gap: Duration,
 }
 
-/// The budget a stall observed in `phase` is judged by.
-///
 /// A thread that published `Probing` reached that store, so it is alive and
 /// inside a named CoreGraphics/TCC call rather than wedged servicing the tap.
 /// Judge it against the probe budget for either exit reason — a stop request
@@ -534,8 +518,6 @@ impl LifecycleWatchdog {
     }
 }
 
-/// Bounded re-arming of a tap the OS has disabled.
-///
 /// `TapDisabledByUserInput` fires during ordinary heavy input and self-heals,
 /// so a burst has to be re-armed or the hook goes deaf. A tap the OS disables
 /// again slice after slice is a different animal: nothing is servicing it, and
@@ -548,7 +530,7 @@ pub(super) struct RearmBudget {
 }
 
 impl RearmBudget {
-    /// Charge a re-arm at `now`; `false` once this window's budget is spent.
+    /// `false` once this window's budget is spent.
     pub fn allow(&mut self, now: Duration) -> bool {
         match self.window_start {
             Some(start) if now.saturating_sub(start) < REARM_WINDOW => self.used += 1,
@@ -561,7 +543,6 @@ impl RearmBudget {
     }
 }
 
-/// A callback entry the watchdog was awake to see outlast [`CALLBACK_STUCK_BUDGET`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StuckCallback {
     /// Stall the watchdog was awake to see; what the budget is judged on.
@@ -570,9 +551,8 @@ pub(super) struct StuckCallback {
     pub stalled: Duration,
 }
 
-/// The callback watchdog's decision state: the same watched-time rule as
-/// [`LifecycleWatchdog`], over the callback's entry time instead of the tap
-/// thread's progress mark.
+/// The same watched-time rule as [`LifecycleWatchdog`], over the callback's
+/// entry time instead of the tap thread's progress mark.
 ///
 /// Unlike the lifecycle watchdog it reads the [`PowerEpoch`] only on a poll
 /// that finds a callback entered: an idle poll charges nothing, so the two
@@ -585,7 +565,6 @@ pub(super) struct StuckCallback {
 /// callback first seen after a transition.
 #[derive(Debug, Default)]
 pub(super) struct CallbackWatchdog {
-    /// When the previous poll ran.
     last_polled_ms: Option<u64>,
     /// The power epoch the newest entered poll (or the spawn) read.
     power: Option<PowerEpoch>,
@@ -594,10 +573,9 @@ pub(super) struct CallbackWatchdog {
 }
 
 impl CallbackWatchdog {
-    /// A watchdog that began watching at `now_ms`. Its thread sleeps one poll
-    /// interval before the first poll, so that poll's gap — and any
-    /// scheduling delay in it — is charged like every later one, instead of
-    /// a first poll with no predecessor crediting nothing.
+    /// The watchdog's thread sleeps one poll interval before the first poll, so
+    /// that poll's gap — and any scheduling delay in it — is charged like every
+    /// later one, instead of a first poll with no predecessor crediting nothing.
     pub fn watching_since(now_ms: u64, power: PowerEpoch) -> Self {
         Self {
             last_polled_ms: Some(now_ms),
@@ -606,9 +584,7 @@ impl CallbackWatchdog {
         }
     }
 
-    /// Fold one poll at `now_ms`; `entered_at_ms` is the callback's entry time
-    /// while it is inside the callback, `None` while it is idle. `read_power`
-    /// runs only when a callback is entered.
+    /// `entered_at_ms` is `None` while the callback is idle.
     pub fn evaluate(
         &mut self,
         now_ms: u64,
@@ -663,8 +639,8 @@ mod tests {
         Transition::SpawnFailed,
     ];
 
-    /// Signals in `phase` with no progress marked, on a clock started 2 s
-    /// ago: past the short budget, so a fresh mark stands apart from none.
+    /// The clock started 2 s ago, past the short budget, so a fresh mark stands
+    /// apart from none.
     fn signals_at(phase: TapPhase) -> WatchdogSignals {
         WatchdogSignals {
             origin: Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
@@ -747,7 +723,6 @@ mod tests {
             assert_eq!(signals.phase(), TapPhase::ThreadExited, "{path:?}");
         }
 
-        // Every other step is refused, and leaves the phase where it was.
         for transition in TRANSITIONS {
             for from in PHASES {
                 if taken.contains(&(transition, from)) {
@@ -771,7 +746,6 @@ mod tests {
             let signals = signals_at(from[0]);
             signals.publish(transition);
             assert_eq!(signals.phase(), to);
-            // Only the steps out of the live tap leave the mark alone.
             let marks = !matches!(
                 transition,
                 Transition::TapDestroyed | Transition::SpawnFailed
@@ -796,9 +770,8 @@ mod tests {
             BeginTeardown,
             TapDestroyed,
         ];
-        // A stop may land before any step; before `Arm` only in principle,
-        // since `HookInner` exists only once the tap is armed. Either way it
-        // blocks no step, and no step clears it.
+        // A stop may land before any step; before `Arm` only in principle, since
+        // `HookInner` exists only once the tap is armed.
         for stop_at in 0..=path.len() {
             let signals = Arc::new(signals_at(TapPhase::Starting));
             let thread_exit = signals.thread_exit_guard();
@@ -859,7 +832,6 @@ mod tests {
         }
     }
 
-    /// `observation` as seen after the kernel slept and woke once more.
     fn after_sleep(observation: LifecycleObservation) -> LifecycleObservation {
         LifecycleObservation {
             power: PowerEpoch {
@@ -870,9 +842,7 @@ mod tests {
         }
     }
 
-    /// Drive `watchdog` the way its thread does: one evaluation per poll tick
-    /// after the previous one, each of which must keep watching, then one at
-    /// `until`, whose decision is returned.
+    /// Drive `watchdog` the way its thread does: one evaluation per poll tick.
     fn watched(
         watchdog: &mut LifecycleWatchdog,
         until: Duration,
@@ -1356,7 +1326,6 @@ mod tests {
             Duration::ZERO
         )));
 
-        // The withdrawn exit leaves a fresh stall that gets the full budget.
         let fresh = observation(TapPhase::Armed, false, returned);
         assert_eq!(
             watchdog.evaluate(returned, fresh),
@@ -1416,7 +1385,6 @@ mod tests {
         );
         assert_eq!(watchdog.largest_gap(), Duration::from_millis(450));
 
-        // A new stall keeps its own record, from where it began.
         let restarted = late + Duration::from_millis(50);
         assert_eq!(
             watchdog.evaluate(
@@ -1568,7 +1536,6 @@ mod tests {
             None,
             "5 ms watched + one capped gap is under budget"
         );
-        // The thawed callback returns; the next entry starts over.
         assert_eq!(watchdog.evaluate(thawed + poll, None, || epoch(1)), None);
         assert_eq!(
             watchdog.evaluate(thawed + 2 * poll, Some(thawed + poll + 3), || epoch(1)),
@@ -1683,7 +1650,7 @@ mod tests {
             })
         );
         // With no transition at all, the same delayed sighting is charged in
-        // full, as before the epoch read became lazy.
+        // full.
         let mut awake = CallbackWatchdog::watching_since(0, epoch(0));
         for tick in 1..=50 {
             assert_eq!(awake.evaluate(tick * poll, None, || epoch(0)), None);

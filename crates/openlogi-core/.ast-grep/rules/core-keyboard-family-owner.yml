@@ -30,3 +30,43 @@ rule:
     - all:
         - kind: macro_invocation
         - regex: '(?s)^matches!\s*[\(\[\{].*(DeviceKind::Keyboard\b.*\|.*DeviceKind::Numpad\b|DeviceKind::Numpad\b.*\|.*DeviceKind::Keyboard\b)'
+---
+id: core-pointing-family-owner
+language: rust
+severity: error
+message: DeviceKind::is_pointing owns the pointer family; reuse that decision.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/device.rs
+rule:
+  all:
+    - any:
+        - kind: or_pattern
+        - kind: macro_invocation
+          regex: '^matches!'
+    - regex: 'DeviceKind::Mouse\b'
+    - regex: 'DeviceKind::Trackball\b'
+    - regex: 'DeviceKind::Touchpad\b'
+    - not:
+        regex: 'DeviceKind::(Keyboard|Numpad|Presenter|Remote|Tablet|Gamepad|Joystick|Headset|Camera|Unknown|Light)\b'
+---
+id: core-scroll-wheel-family-owner
+language: rust
+severity: error
+message: DeviceKind::has_scroll_wheel owns the software wheel family; reuse that decision.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/device.rs
+rule:
+  all:
+    - any:
+        - kind: or_pattern
+        - kind: macro_invocation
+          regex: '^matches!'
+    - regex: 'DeviceKind::Mouse\b'
+    - regex: 'DeviceKind::Trackball\b'
+    - regex: 'DeviceKind::Unknown\b'
+    - not:
+        regex: 'DeviceKind::(Keyboard|Numpad|Presenter|Remote|Touchpad|Tablet|Gamepad|Joystick|Headset|Camera|Light)\b'

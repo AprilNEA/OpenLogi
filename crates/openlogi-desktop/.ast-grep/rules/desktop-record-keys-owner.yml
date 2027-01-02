@@ -1,0 +1,16 @@
+id: desktop-record-keys-owner
+language: rust
+severity: error
+message: Use RecordKeys::new in state/devices.rs to resolve record identities together.
+note: RecordKeys owns the settings, canonical, route, and persistence projection for paired and standalone records.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  any:
+    - pattern: $CONFIG.resolve_device_key($$$ARGS)
+    - pattern: canonical_device_key($$$ARGS)
+  not:
+    inside:
+      kind: impl_item
+      regex: '^impl RecordKeys'
+      stopBy: end

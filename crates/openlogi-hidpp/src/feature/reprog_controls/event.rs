@@ -1,11 +1,16 @@
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::{feature::DecodeEvent, nibble::U4, protocol::v20};
+use crate::{
+    feature::DecodeEvent,
+    nibble::U4,
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex},
+    },
+};
 
 use super::{CidReportingChangeEcho, ControlId};
 
-/// `setCidReporting`, the function whose response [`ReprogControlsEvent::ReportingChangedElsewhere`]
-/// carries.
 const SET_CID_REPORTING: u8 = 3;
 
 fn i16_from_be_payload(bytes: &[u8]) -> i16 {
@@ -61,15 +66,14 @@ pub enum ReprogControlsEvent {
     DivertedRawWheel {
         /// Wheel movement resolution.
         resolution: RawWheelResolution,
-        /// Number of wheel periods encoded in the event header.
+        /// Number of wheel periods, from the low nibble of payload byte 0.
         periods: U4,
         /// Vertical wheel delta.
         delta_vertical: i16,
     },
-    /// Another client changed how one control reports: the device's response
-    /// to a `setCidReporting` (function `3`) request that this channel did
-    /// not send. Another application (Logi Options+, for example) or another
-    /// OpenLogi channel to the same HID node sent it.
+    /// The device's response to a `setCidReporting` (function `3`) request that
+    /// this channel did not send. Another application (Logi Options+, for
+    /// example) or another OpenLogi channel to the same HID node sent it.
     ///
     /// The echo carries only the settings that request changed; a `None`
     /// field kept its value. The feature defines no notification for such a
@@ -92,15 +96,13 @@ impl ReprogControlsEvent {
     }
 }
 
-/// Decode an unsolicited `0x1b04` HID++ message.
-///
 /// Only broadcasts (software id `0`) decode here. A response never does, so
 /// this never returns [`ReprogControlsEvent::ReportingChangedElsewhere`].
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<ReprogControlsEvent> {
     let header = msg.header();
     if header.device_index != device_index
@@ -148,9 +150,8 @@ impl DecodeEvent for ReprogControlsEvent {
         decode_event_payload(sub_id, payload)
     }
 
-    /// Decodes another client's `setCidReporting` response. Every other
-    /// response is dropped, and so is a short one: the echo is a long report,
-    /// and a short one would lack its remap and second flags byte.
+    /// A short response is dropped: the echo is a long report, and a short one
+    /// would lack its remap and second flags byte.
     fn decode_foreign_response(response: &v20::Message) -> Option<Self> {
         match response {
             v20::Message::Long(header, payload)

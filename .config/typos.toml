@@ -11,6 +11,8 @@ extend-exclude = [
   "!crates/openlogi-ui/locales/en.toml",
   "docs/README.*.md",
   ".github/scripts/i18n/merge_crowdin_download.py",
+  # Copies that stay byte-identical to their source.
+  ".agents/skills/external",
 ]
 
 [default]
@@ -21,10 +23,14 @@ extend-ignore-re = ['\bOL-SER-[0-9]{5}\b']
 [default.extend-identifiers]
 # Protocol and domain identifiers whose source spelling must stay exact.
 PNGs = "PNGs"
+# Mathlib's `IntervalIntegral.FundThmCalculus`.
+FundThmCalculus = "FundThmCalculus"
 # async-hid's `Device::open_writeable`.
 open_writeable = "open_writeable"
 SWCustomHighligt2 = "SWCustomHighligt2"
 udid = "udid"
+# evdev's key between left Shift and Z on ISO keyboards.
+KEY_102ND = "KEY_102ND"
 
 [default.extend-words]
 # Technical terms and prefixes accepted in prose and compound identifiers.
