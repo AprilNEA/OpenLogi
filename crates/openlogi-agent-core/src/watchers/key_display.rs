@@ -233,7 +233,7 @@ impl Tiles {
             Ok(tile) => Some(tile),
             Err(error) => {
                 warn!(%error, ?face, "key image could not be rendered — showing it blank");
-                self.get(KeyFace::Blank, size)
+                self.get(KeyFace::BLANK, size)
                     .inspect_err(|error| warn!(%error, "blank key image could not be rendered"))
                     .ok()
             }

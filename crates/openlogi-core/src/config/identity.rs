@@ -292,6 +292,8 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         onboard_memory,
         gshift_bindings,
         keypad_pages,
+        key_colors,
+        per_app_key_colors,
         g_key_owner,
         gaming_key_mode,
         g_key_profile_names,
@@ -321,6 +323,8 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_map_field!(bindings);
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
+    fold_map_field!(key_colors);
+    fold_map_field!(per_app_key_colors);
     fold_map_field!(camera_profiles);
     fold_map_field!(g_key_profile_names);
 

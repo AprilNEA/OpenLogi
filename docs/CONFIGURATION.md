@@ -69,10 +69,12 @@ sync on.
 v12 also adds the microphone indicator settings. A v11 file without them loads
 with the indicator off.
 v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
+v14 adds the keypad face colours `key_colors` and `per_app_key_colors` below.
+v13 files load unchanged.
 
 ## Shape
 
-`schema_version` is required and currently `13`. `selected_device` is an
+`schema_version` is required and currently `14`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -284,6 +286,23 @@ Common device fields are:
   Hyprland) report the xdg-shell `app_id` instead, which does not match a
   `WM_CLASS` key. An overlay holds one action per button; gesture-direction
   maps live in `bindings`
+- `key_colors` for the MX Creative Keypad: each LCD key's face colours, keyed
+  by the same grid-slot names as `bindings` (`gridTopLeft`, and
+  `"page2:gridTopLeft"` on a later page). `background` is required and
+  `foreground` optional, both written `"#rrggbb"`:
+
+  ```toml
+  [devices."serial:…".key_colors]
+  gridTopLeft = { background = "#1f6feb", foreground = "#ffffff" }
+  "page2:gridBottomRight" = { background = "#2da44e" }
+  ```
+
+  The bound action's glyph is drawn on the background; without `foreground`
+  OpenLogi picks black or white for contrast. An unbound key still shows its
+  colour, with no glyph. A key absent from the table keeps the default face: a
+  white glyph on a black tile. `per_app_key_colors` holds sparse per-application
+  colour overlays keyed like `per_app_bindings`; an application absent there
+  inherits `key_colors`
 - `gshift_bindings` for G-series mice: the G-Shift layer, one action per
   button, for example `G7 = "Copy"`. While a button bound to `GShift` is held,
   a button in this layer runs its layer action; a button the layer leaves out

@@ -1803,11 +1803,64 @@ fn keypad_key_faces_follow_the_bound_actions() {
     assert_eq!(spec.faces.len(), 9);
     assert_eq!(
         spec.faces[&GridKey::Middle],
-        KeyFace::Icon(ActionRingIcon::for_action(&Action::Copy))
+        KeyFace::icon(ActionRingIcon::for_action(&Action::Copy))
     );
-    assert_eq!(spec.faces[&GridKey::BottomRight], KeyFace::Blank);
-    assert_eq!(spec.faces[&GridKey::TopLeft], KeyFace::Blank);
+    assert_eq!(spec.faces[&GridKey::BottomRight], KeyFace::BLANK);
+    assert_eq!(spec.faces[&GridKey::TopLeft], KeyFace::BLANK);
     assert_eq!(spec.display.key_size, 118);
+}
+
+#[test]
+fn keypad_key_colours_apply_per_key_page_and_foreground_app() {
+    use openlogi_core::app::{AppProfileKey, ForegroundApp};
+    use openlogi_core::config::{KeyColor, Rgb};
+    use std::collections::BTreeMap;
+
+    let blue = KeyColor {
+        background: Rgb::new([0x1f, 0x6f, 0xeb]),
+        foreground: None,
+    };
+    let green = KeyColor {
+        background: Rgb::new([0x2d, 0xa4, 0x4e]),
+        foreground: Some(Rgb::new([0x00, 0x00, 0x00])),
+    };
+    let mut config = Config::default();
+    let key = ConfigKey::legacy_model("keypad");
+    config.edit_device(&key, |device| {
+        device.set_keypad_pages(page(2));
+        device
+            .bindings
+            .insert(on_page(2, GridKey::TopLeft), Binding::Single(Action::Copy));
+        device
+            .key_colors
+            .insert(ButtonId::grid(GridKey::TopLeft), blue);
+        device
+            .key_colors
+            .insert(on_page(2, GridKey::TopLeft), green);
+        device.per_app_key_colors.insert(
+            AppProfileKey::from("com.example.editor"),
+            BTreeMap::from([(ButtonId::grid(GridKey::TopLeft), green)]),
+        );
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key];
+
+    assert_eq!(face(&orch, GridKey::TopLeft).colors, Some(blue));
+    assert_eq!(face(&orch, GridKey::Middle).colors, None);
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("com.example.editor".into())));
+    assert_eq!(face(&orch, GridKey::TopLeft).colors, Some(green));
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("com.example.browser".into())));
+    assert_eq!(face(&orch, GridKey::TopLeft).colors, Some(blue));
+
+    orch.turn_keypad_page(Some(&key), crate::runtime::PageTurn::Next);
+    assert_eq!(
+        face(&orch, GridKey::TopLeft).colors,
+        Some(green),
+        "page 2 reads its own slot"
+    );
 }
 
 #[test]
@@ -2065,10 +2118,10 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     use openlogi_core::binding::ActionRingIcon;
     let mut orch = paged_keypad();
     let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key];
-    let icon = |action: Action| KeyFace::Icon(ActionRingIcon::for_action(&action));
+    let icon = |action: Action| KeyFace::icon(ActionRingIcon::for_action(&action));
 
     assert_eq!(face(&orch, GridKey::Middle), icon(Action::Copy));
-    assert_eq!(face(&orch, GridKey::TopLeft), KeyFace::Blank);
+    assert_eq!(face(&orch, GridKey::TopLeft), KeyFace::BLANK);
 
     orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Previous);
     assert_eq!(

@@ -1,10 +1,26 @@
 use std::collections::BTreeMap;
 
-use super::{Config, ConfigKey, DeviceConfig};
+use super::{Config, ConfigKey, DeviceConfig, KeyColor};
 use crate::app::{AppContext, AppId, AppProfileKey, overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
+    /// The colours `button` shows on `device_key`: the foreground application's
+    /// override when it has one, else the device's own.
+    #[must_use]
+    pub fn key_color(
+        &self,
+        device_key: &ConfigKey,
+        button: ButtonId,
+        app: Option<AppContext<'_>>,
+    ) -> Option<KeyColor> {
+        let device = self.device(device_key);
+        app.and_then(|context| overlay_for(&device.per_app_key_colors, &self.apps, context))
+            .and_then(|overlay| overlay.get(&button))
+            .or_else(|| device.key_colors.get(&button))
+            .copied()
+    }
+
     /// A per-app override replaces the whole button with a [`Binding::Single`].
     /// Callers (the GUI / hook) layer their own defaults on top.
     #[must_use]
