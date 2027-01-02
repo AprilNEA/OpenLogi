@@ -37,7 +37,7 @@ use super::cursor::{MonitorDpi, PhysicalCursorPosition};
 use super::scroll_direction::ScrollDirection;
 pub(crate) use super::worker::MessageThread as HookInner;
 use super::worker::{WorkerEvent, WorkerStatus, create_message_queue};
-use crate::pointer::{MotionTracking, note_activity};
+use crate::pointer::{MotionTracking, note_activity, note_wheel};
 use crate::{
     ButtonId, CursorPosition, EventDisposition, ForegroundApp, HookBackend, HookError, HookEvent,
     KeyEvent, KeyModifiers, MouseEvent, ScrollDelta,
@@ -362,7 +362,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     // Wake the pointer-context watcher before any early return: injected input
     // still moves the cursor, and a click can put a new window under a resting
     // pointer. Only the wheel never changes which window is there.
-    if wparam != WM_MOUSEWHEEL as WPARAM && wparam != WM_MOUSEHWHEEL as WPARAM {
+    if wparam == WM_MOUSEWHEEL as WPARAM || wparam == WM_MOUSEHWHEEL as WPARAM {
+        note_wheel();
+    } else {
         note_activity();
     }
 

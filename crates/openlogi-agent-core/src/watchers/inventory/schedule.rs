@@ -34,6 +34,18 @@ const RECOVERY_WAKE_MARGIN: Duration = Duration::from_secs(1);
 pub(super) const RECOVERY_SCAN_PERIOD: Duration =
     PROBE_CACHE_FRESHNESS.saturating_sub(RECOVERY_WAKE_MARGIN);
 
+/// How long the mouse must rest before a due recovery scan runs.
+///
+/// A recovery scan sends requests to every device, and a wireless mouse answers
+/// them over the link that carries its motion.
+const MOUSE_REST: Duration = Duration::from_secs(1);
+
+/// The longest a recovery scan waits for [`MOUSE_REST`].
+///
+/// The scan is the only authority for missed events and for batteries that send
+/// none, so constant mouse use may delay it but not stop it.
+const RECOVERY_HOLD_LIMIT: Duration = Duration::from_mins(2);
+
 /// Wall-clock lead over monotonic time that means the monotonic clock paused
 /// during system sleep. NTP false positives only cause harmless re-apply.
 const WAKE_GAP: Duration = Duration::from_mins(1);
@@ -86,11 +98,48 @@ enum Confirmation {
     AwaitingRecovery,
 }
 
+/// The recovery scan's wait. Mouse use can hold only a scan that is due, and
+/// [`Recovery::hold`] is the one way into [`Recovery::Held`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Waiting {
+        due: Instant,
+    },
+    /// Due since `due`, and looked at again at `until`.
+    Held {
+        due: Instant,
+        until: Instant,
+    },
+}
+
+impl Recovery {
+    fn after_scan(started: Instant) -> Self {
+        Self::Waiting {
+            due: started + RECOVERY_SCAN_PERIOD,
+        }
+    }
+
+    fn deadline(self) -> Instant {
+        match self {
+            Self::Waiting { due } => due,
+            Self::Held { until, .. } => until,
+        }
+    }
+
+    /// Hold a due scan until the mouse has rested, or the limit has passed.
+    /// `None` when the scan is not due or nothing holds it.
+    fn hold(self, now: Instant, last_input: Instant) -> Option<Self> {
+        let (Self::Waiting { due } | Self::Held { due, .. }) = self;
+        let until = (last_input + MOUSE_REST).min(due + RECOVERY_HOLD_LIMIT);
+        (due <= now && now < until).then_some(Self::Held { due, until })
+    }
+}
+
 /// Scheduling state only; all I/O stays in the watcher loop.
 pub(super) struct Schedule {
     retry_due: Option<Instant>,
     confirmation: Option<Confirmation>,
-    recovery_due: Instant,
+    recovery: Recovery,
     retry_count: u8,
 }
 
@@ -99,7 +148,7 @@ impl Schedule {
         Self {
             retry_due: None,
             confirmation: None,
-            recovery_due: now + RECOVERY_SCAN_PERIOD,
+            recovery: Recovery::after_scan(now),
             retry_count: 0,
         }
     }
@@ -108,7 +157,7 @@ impl Schedule {
     /// completion, so a pass that outlasts the recovery period must not look
     /// due first and skip the pause.
     pub(super) fn next_deadline(&self) -> (Instant, DeadlinePurpose) {
-        let mut next = (self.recovery_due, DeadlinePurpose::RecoveryScan);
+        let mut next = (self.recovery.deadline(), DeadlinePurpose::RecoveryScan);
         if let Some(at) = self.retry_due {
             next = (at, DeadlinePurpose::RepairRetry);
         }
@@ -118,6 +167,23 @@ impl Schedule {
             next = (due, DeadlinePurpose::SettingsConfirmation);
         }
         next
+    }
+
+    /// Put off a due recovery scan while the mouse is in use. Returns whether
+    /// it was put off; [`Self::next_deadline`] then says when to ask again.
+    ///
+    /// `last_input` is the newest mouse input, or `None` when it is unknown,
+    /// which never holds a scan. Neither does a settings confirmation that
+    /// waits for this scan, because a lost write is worth more than the delay.
+    pub(super) fn hold_recovery(&mut self, now: Instant, last_input: Option<Instant>) -> bool {
+        if matches!(self.confirmation, Some(Confirmation::AwaitingRecovery)) {
+            return false;
+        }
+        let Some(held) = last_input.and_then(|at| self.recovery.hold(now, at)) else {
+            return false;
+        };
+        self.recovery = held;
+        true
     }
 
     /// A successful low-frequency recovery also delivers a confirmation whose
@@ -168,7 +234,7 @@ impl Schedule {
             }
             (InventoryRefreshKind::Observed, ScanOutcome::Failed) => {}
         }
-        self.recovery_due = clock.started + RECOVERY_SCAN_PERIOD;
+        self.recovery = Recovery::after_scan(clock.started);
 
         if !matches!(
             trigger,
@@ -461,6 +527,79 @@ mod tests {
     }
 
     #[test]
+    fn a_due_recovery_scan_waits_for_the_mouse_to_rest() {
+        let mut schedule = Schedule::new(Instant::now());
+        let due = schedule.next_deadline().0;
+        let last_input = due;
+        let now = due + Duration::from_millis(200);
+
+        assert!(schedule.hold_recovery(now, Some(last_input)));
+        let (again, purpose) = schedule.next_deadline();
+        assert_eq!(purpose, DeadlinePurpose::RecoveryScan);
+        assert_eq!(again, last_input + MOUSE_REST);
+        assert!(
+            !schedule.hold_recovery(again, Some(last_input)),
+            "a mouse that rested releases the scan"
+        );
+    }
+
+    #[test]
+    fn a_recovery_scan_that_is_not_due_cannot_be_held() {
+        let start = Instant::now();
+        let mut schedule = Schedule::new(start);
+        let before = schedule.next_deadline();
+        assert!(!schedule.hold_recovery(start, Some(start)));
+        assert_eq!(schedule.next_deadline(), before);
+    }
+
+    #[test]
+    fn constant_mouse_use_cannot_hold_a_recovery_scan_past_the_limit() {
+        let mut schedule = Schedule::new(Instant::now());
+        let due = schedule.next_deadline().0;
+        let mut now = due;
+        while schedule.hold_recovery(now, Some(now)) {
+            let next = schedule.next_deadline().0;
+            assert!(next > now, "every hold must make progress");
+            now = next;
+        }
+        assert_eq!(now, due + RECOVERY_HOLD_LIMIT);
+    }
+
+    #[test]
+    fn a_recovery_scan_is_not_held_without_recent_input() {
+        let mut schedule = Schedule::new(Instant::now());
+        let due = schedule.next_deadline().0;
+        assert!(!schedule.hold_recovery(due, None), "input is unknown");
+        assert!(!schedule.hold_recovery(due + MOUSE_REST, Some(due)));
+    }
+
+    #[test]
+    fn a_confirmation_that_waits_for_recovery_is_not_held() {
+        let mut schedule = Schedule::new(Instant::now());
+        schedule.confirmation = Some(Confirmation::AwaitingRecovery);
+        let due = schedule.next_deadline().0;
+        assert!(!schedule.hold_recovery(due, Some(due)));
+    }
+
+    #[test]
+    fn a_finished_scan_ends_the_hold() {
+        let mut schedule = Schedule::new(Instant::now());
+        let due = schedule.next_deadline().0;
+        assert!(schedule.hold_recovery(due, Some(due)));
+        schedule.scan_finished(
+            ReconcileTrigger::Hotplug,
+            ScanOutcome::Snapshot {
+                needs_repair: false,
+            },
+            closed(due),
+        );
+        assert_eq!(
+            schedule.next_deadline(),
+            (due + RECOVERY_SCAN_PERIOD, DeadlinePurpose::RecoveryScan)
+        );
+    }
+
+    #[test]
     fn event_scan_reanchors_the_inactivity_recovery_deadline() {
         let start = Instant::now();
         let mut schedule = Schedule::new(start);
@@ -473,7 +612,10 @@ mod tests {
             closed(event_time),
         );
 
-        assert_eq!(schedule.recovery_due, event_time + RECOVERY_SCAN_PERIOD);
+        assert_eq!(
+            schedule.recovery.deadline(),
+            event_time + RECOVERY_SCAN_PERIOD
+        );
     }
 
     #[test]
@@ -531,7 +673,7 @@ mod tests {
             schedule.next_deadline(),
             (finished + FAST_RETRY_DELAY, DeadlinePurpose::RepairRetry)
         );
-        assert_eq!(schedule.recovery_due, started + RECOVERY_SCAN_PERIOD);
+        assert_eq!(schedule.recovery.deadline(), started + RECOVERY_SCAN_PERIOD);
     }
 
     #[test]
@@ -546,7 +688,7 @@ mod tests {
         );
 
         assert!(
-            schedule.recovery_due <= finished,
+            schedule.recovery.deadline() <= finished,
             "a scan longer than the recovery period leaves that deadline overdue"
         );
         assert_eq!(

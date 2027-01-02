@@ -18,7 +18,7 @@ use super::hook::{MessageLoopExit, message_loop};
 use super::worker::{
     MessageThread, NotificationLatch, WorkerEvent, WorkerStatus, create_message_queue,
 };
-use crate::pointer::note_activity;
+use crate::pointer::note_foreground_change;
 
 /// No `HWND` is carried: events queued before the initial snapshot must not
 /// replay stale window identities after it.
@@ -344,6 +344,6 @@ unsafe extern "system" fn foreground_event_proc(
         if let Some(target) = target {
             target.queue_snapshot();
         }
-        note_activity();
+        note_foreground_change();
     }));
 }
