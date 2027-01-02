@@ -12,8 +12,8 @@ use tracing::debug;
 
 use super::translate::modifiers_from_flags;
 use crate::{
-    CursorPosition, DesktopPoint, DisplayBounds, HookBackend, PointerProbe, PointerState, Sighting,
-    WarpError,
+    CursorPosition, DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerProbe,
+    PointerState, Sighting, WarpError,
 };
 
 /// macOS supports far fewer.
@@ -28,11 +28,15 @@ impl PointerProbe for Probe {
         else {
             return None;
         };
-        let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         Some(Sighting::At(PointerState {
             position: DesktopPoint { x, y },
-            modifiers: Some(modifiers_from_flags(flags.bits())),
+            modifiers: self.modifiers(),
         }))
+    }
+
+    fn modifiers(&mut self) -> Option<KeyModifiers> {
+        let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
+        Some(modifiers_from_flags(flags.bits()))
     }
 
     fn displays(&mut self) -> Vec<DisplayBounds> {

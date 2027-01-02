@@ -5,7 +5,7 @@ use std::io;
 use tracing::debug;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::randr::ConnectionExt as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, QueryPointerReply, Window};
 use x11rb::rust_connection::RustConnection;
 
 use crate::{
@@ -24,6 +24,15 @@ impl Probe {
             .ok()?;
         let root = conn.setup().roots.get(screen)?.root;
         Some(Self { conn, root })
+    }
+
+    fn query_pointer(&self) -> Option<QueryPointerReply> {
+        self.conn
+            .query_pointer(self.root)
+            .ok()?
+            .reply()
+            .map_err(|error| debug!(%error, "QueryPointer failed"))
+            .ok()
     }
 
     /// For a server whose RandR lists no monitors. The connection setup's size is a
@@ -77,13 +86,7 @@ impl PointerProbe for Probe {
     }
 
     fn observe(&mut self) -> Option<Sighting> {
-        let reply = self
-            .conn
-            .query_pointer(self.root)
-            .ok()?
-            .reply()
-            .map_err(|error| debug!(%error, "QueryPointer failed"))
-            .ok()?;
+        let reply = self.query_pointer()?;
         Some(Sighting::At(PointerState {
             position: DesktopPoint {
                 x: f64::from(reply.root_x),
@@ -91,6 +94,10 @@ impl PointerProbe for Probe {
             },
             modifiers: Some(modifiers(reply.mask)),
         }))
+    }
+
+    fn modifiers(&mut self) -> Option<KeyModifiers> {
+        self.query_pointer().map(|reply| modifiers(reply.mask))
     }
 
     fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {

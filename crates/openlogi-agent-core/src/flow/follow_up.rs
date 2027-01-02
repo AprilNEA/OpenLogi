@@ -11,7 +11,8 @@
 //! - A pointing device does not follow. It can cross the edge by itself, and
 //!   its arrival would move the cursor of a user who is at the peer already.
 //! - Each device is tried once per connection, so one that cannot switch is
-//!   not asked again and again.
+//!   not asked again and again. A device that a transfer did not get to was not
+//!   tried.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -207,6 +208,16 @@ impl FollowUp {
                 };
             }
         }
+    }
+
+    /// `device` never had its turn in a transfer that moved others, so it is due
+    /// again. Each such transfer moves at least one device, so this ends.
+    pub(crate) fn missed(&mut self, device: &PhysicalDeviceKey) {
+        self.followers.retain(|follower| follower.key != *device);
+        self.followers.push(Follower {
+            key: device.clone(),
+            attempt: Attempt::Ready,
+        });
     }
 
     pub(crate) fn take_due(

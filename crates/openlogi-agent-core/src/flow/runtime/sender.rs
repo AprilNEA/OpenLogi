@@ -7,6 +7,9 @@
 //! switches while the accept's write window is open and device I/O is
 //! allowed, releases the lease, and then either cancels the transfer (no
 //! write started) or waits for the peer's result. Every step has a deadline.
+//!
+//! A keyboard leaves once its modifiers are up. One that leaves with a modifier
+//! down cannot tell this computer when it comes up, and the key stays down here.
 
 use std::future::Future;
 use std::hash::{BuildHasher as _, RandomState};
@@ -30,11 +33,12 @@ use tracing::{debug, warn};
 use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
-use crate::flow::devices::OutgoingDevice;
+use crate::flow::devices::{OutgoingDevice, names_pointing_device};
 use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
     AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, TransferId, after_switch,
 };
+use crate::flow::pointer::ModifierKeys;
 use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, ReceiverAccess};
 
 #[cfg(test)]
@@ -69,6 +73,23 @@ pub(super) enum SendReport {
     NoResult,
 }
 
+/// How a transfer ended on this computer.
+#[derive(Debug)]
+pub(super) struct Sent {
+    pub(super) report: SendReport,
+    /// The devices whose own write never started, of a transfer that moved others.
+    pub(super) missed: Vec<proto::DeviceIdentity>,
+}
+
+impl From<SendReport> for Sent {
+    fn from(report: SendReport) -> Self {
+        Self {
+            report,
+            missed: Vec::new(),
+        }
+    }
+}
+
 pub(super) trait Switch: Send {
     fn apply(self) -> impl Future<Output = Result<bool, HostSwitchError>> + Send;
 }
@@ -92,8 +113,35 @@ pub(super) struct Negotiation<S> {
     /// Goes along when the pointer crosses with the devices.
     pub(super) clipboard: ClipboardSync,
     pub(super) state: watch::Receiver<TrustedInitialState>,
+    pub(super) keyboard: KeyboardHold,
     pub(super) stop: watch::Receiver<bool>,
     pub(super) device_io: DeviceIoGate,
+}
+
+/// Keeps a keyboard here while one of its modifiers is down.
+pub(super) struct KeyboardHold {
+    pub(super) modifiers: ModifierKeys,
+    /// True once a peer sends devices here.
+    pub(super) recalled: watch::Receiver<bool>,
+}
+
+impl KeyboardHold {
+    /// Returns whether the keyboard may leave. It stays when the devices come
+    /// back or Flow stops meanwhile, and leaves with a modifier that is still down
+    /// at `until`.
+    async fn lets_go(&mut self, until: Instant, stop: &mut watch::Receiver<bool>) -> bool {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopping| *stopping) => false,
+            _ = self.recalled.wait_for(|recalled| *recalled) => false,
+            released = tokio::time::timeout_at(until, self.modifiers.released()) => {
+                if released.is_err() {
+                    debug!("a modifier is still held at the end of the wait");
+                }
+                true
+            }
+        }
+    }
 }
 
 /// The lease is held until the writes are done.
@@ -193,9 +241,20 @@ async fn acquire(
 }
 
 /// `lease` is released as soon as the writes end.
-pub(super) async fn negotiate<S: Switch>(
+pub(super) async fn negotiate<S: Switch>(negotiation: Negotiation<S>, lease: impl Send) -> Sent {
+    let mut missed = Vec::new();
+    let report = switch_devices(negotiation, lease, &mut missed).await;
+    if matches!(report, SendReport::Cancelled(_)) {
+        // Nothing moved, and the same request would most likely end the same way.
+        missed.clear();
+    }
+    Sent { report, missed }
+}
+
+async fn switch_devices<S: Switch>(
     negotiation: Negotiation<S>,
     lease: impl Send,
+    missed: &mut Vec<proto::DeviceIdentity>,
 ) -> SendReport {
     let Negotiation {
         connection,
@@ -206,6 +265,7 @@ pub(super) async fn negotiate<S: Switch>(
         follows,
         clipboard,
         state,
+        mut keyboard,
         mut stop,
         device_io,
     } = negotiation;
@@ -253,10 +313,13 @@ pub(super) async fn negotiate<S: Switch>(
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
     let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
-    for (_, switch) in switches {
+    let unwritten_devices = (1..=switches.len()).rev();
+    for ((identity, switch), left) in switches.into_iter().zip(unwritten_devices) {
+        let leaves = names_pointing_device(&identity)
+            || keyboard.lets_go(schedule.wait_until(left), &mut stop).await;
         if *stop.borrow_and_update() {
             unwritten = proto::HandoffCancelReason::Shutdown;
-        } else if withdrawn() {
+        } else if !leaves || withdrawn() {
             unwritten = proto::HandoffCancelReason::Superseded;
         }
         // The request's round trip can outlast an open gate. The transport
@@ -267,21 +330,10 @@ pub(super) async fn negotiate<S: Switch>(
             || !schedule.may_write(Instant::now())
         {
             outcomes.push(SwitchOutcome::NotWritten);
+            missed.push(identity);
             continue;
         }
-        outcomes.push(
-            match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
-                Ok(Ok(_)) => SwitchOutcome::Written,
-                Ok(Err(error)) => {
-                    warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
-                    SwitchOutcome::Failed
-                }
-                Err(_) => {
-                    warn!(transfer = transfer_id.get(), "Flow switch write timed out");
-                    SwitchOutcome::Failed
-                }
-            },
-        );
+        outcomes.push(write(switch, transfer_id).await);
     }
     debug!(
         elapsed_ms = accepted_at.elapsed().as_millis(),
@@ -299,6 +351,20 @@ pub(super) async fn negotiate<S: Switch>(
             SendReport::NoResult
         }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
+    }
+}
+
+async fn write(switch: impl Switch, transfer_id: TransferId) -> SwitchOutcome {
+    match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
+        Ok(Ok(_)) => SwitchOutcome::Written,
+        Ok(Err(error)) => {
+            warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
+            SwitchOutcome::Failed
+        }
+        Err(_) => {
+            warn!(transfer = transfer_id.get(), "Flow switch write timed out");
+            SwitchOutcome::Failed
+        }
     }
 }
 

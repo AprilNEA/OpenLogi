@@ -101,6 +101,10 @@ pub trait PointerProbe {
     /// `None` when the session cannot tell anything about the cursor now.
     fn observe(&mut self) -> Option<Sighting>;
 
+    /// The held modifier keys. `None` in a session that does not let this process
+    /// read the keyboard.
+    fn modifiers(&mut self) -> Option<KeyModifiers>;
+
     /// `to` must lie on one of the displays last read. Elsewhere the window
     /// system decides where the cursor ends up.
     ///

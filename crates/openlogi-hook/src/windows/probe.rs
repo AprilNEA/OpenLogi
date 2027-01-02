@@ -15,7 +15,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 use windows_sys::core::BOOL;
 
 use super::hook::current_modifiers;
-use crate::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, Sighting, WarpError};
+use crate::{
+    DesktopPoint, DisplayBounds, KeyModifiers, PointerProbe, PointerState, Sighting, WarpError,
+};
 
 /// Win32 needs no connection, so it holds nothing.
 pub(crate) struct Probe;
@@ -32,8 +34,12 @@ impl PointerProbe for Probe {
                 x: f64::from(point.x),
                 y: f64::from(point.y),
             },
-            modifiers: Some(current_modifiers()),
+            modifiers: self.modifiers(),
         }))
+    }
+
+    fn modifiers(&mut self) -> Option<KeyModifiers> {
+        Some(current_modifiers())
     }
 
     fn displays(&mut self) -> Vec<DisplayBounds> {

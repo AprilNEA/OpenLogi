@@ -215,3 +215,23 @@ fn nothing_follows_a_mouse_that_is_not_at_the_peer() {
         "it came too late"
     );
 }
+
+/// A keyboard and another one wake together, and the first write takes the whole
+/// write window.
+#[test]
+fn a_device_that_a_transfer_did_not_get_to_follows_in_the_next_one() {
+    let now = Instant::now();
+    let mut presence = presence(&[&[mouse(true), keyboard(true)], &[mouse(true)]]);
+    let mut follow_up = cross(&presence, now);
+    presence.inventory_changed(&[]);
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
+    presence.inventory_changed(&[keyboard(true)]);
+    let follows = Some(vec![KEYBOARD.to_owned()]);
+    assert_eq!(due(&mut follow_up, &presence, now), follows);
+    assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
+
+    let keyboard = presence.devices().key_of(&unit_identity(KEYBOARD_UNIT));
+    follow_up.missed(keyboard.unwrap());
+    assert_eq!(due(&mut follow_up, &presence, now), follows);
+    assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
+}

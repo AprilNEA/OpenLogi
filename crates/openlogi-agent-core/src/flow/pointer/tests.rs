@@ -103,6 +103,14 @@ impl PointerProbe for Fake {
         }))
     }
 
+    fn modifiers(&mut self) -> Option<KeyModifiers> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(KeyModifiers {
+            control: state.control,
+            ..KeyModifiers::default()
+        })
+    }
+
     fn displays(&mut self) -> Vec<DisplayBounds> {
         self.0
             .lock()

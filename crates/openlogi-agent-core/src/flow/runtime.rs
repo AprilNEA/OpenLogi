@@ -50,7 +50,7 @@ mod tests;
 use actor::{Actor, ActorInputs, ActorPeer};
 use clipboard::{Clipboard, ClipboardSync};
 pub(crate) use sender::FlowHardware;
-use sender::SendReport;
+use sender::Sent;
 
 const EVENT_QUEUE: usize = 64;
 const FRAME_QUEUE: usize = 16;
@@ -80,7 +80,7 @@ enum Event {
     },
     Sent {
         transfer_id: TransferId,
-        report: SendReport,
+        sent: Sent,
     },
 }
 

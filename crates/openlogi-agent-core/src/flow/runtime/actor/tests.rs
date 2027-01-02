@@ -12,13 +12,14 @@ use tokio::time::Instant;
 
 use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
+use crate::flow::follow_up::FollowUp;
 use crate::flow::handoff::TransferId;
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
 use crate::flow::runtime::clipboard::ClipboardSync;
-use crate::flow::runtime::sender::SendReport;
+use crate::flow::runtime::sender::{SendReport, Sent};
 use crate::flow::test_support::{
-    KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
+    KEYBOARD, MOUSE, config_with_key, configured, no_hardware, peer, record, unit_identity,
 };
 use crate::observable::ObservableState;
 
@@ -37,16 +38,40 @@ fn peer_state(revision: u64, units: &[u8]) -> Event {
     }
 }
 
+/// The peer sends the keyboard here.
+fn request() -> proto::HandoffRequest {
+    let mut request = proto::HandoffRequest {
+        transfer_id: 9,
+        devices: vec![unit_identity(0x0b)],
+        ..Default::default()
+    };
+    request.entry.get_or_insert_default().side = proto::Side::Left.into();
+    request
+}
+
+fn outgoing(result: oneshot::Sender<proto::HandoffResult>) -> Outgoing {
+    Outgoing {
+        peer: PEER,
+        transfer_id: TransferId::new(9).unwrap(),
+        result: Some(result),
+        recalled: watch::channel(false).0,
+        task: tokio::spawn(std::future::pending()),
+        _departures: tokio::task::JoinSet::new(),
+    }
+}
+
 fn actor(online: bool) -> Actor {
+    actor_listing(&[record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)])
+}
+
+fn actor_listing(inventory: &[InventoryDevice]) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
-        vec![configured(KEYBOARD, Some(1))],
+        vec![configured(KEYBOARD, Some(1)), configured(MOUSE, Some(1))],
     ));
     let (frames, _frames) = mpsc::channel(8);
     let peers = vec![ActorPeer::new(PEER, &config.peers()[0], frames)];
-    let listed: Arc<[InventoryDevice]> =
-        Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
-    let (_inventory, inventory) = watch::channel(listed);
+    let (_inventory, inventory) = watch::channel(Arc::from(inventory));
     let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
@@ -87,13 +112,7 @@ async fn a_cancelled_request_leaves_the_keyboard_with_the_peer() {
 
 fn cancelled_request(crossed_here: bool) {
     let mut actor = actor(false);
-    let mut request = proto::HandoffRequest {
-        transfer_id: 9,
-        devices: vec![unit_identity(0x0b)],
-        ..Default::default()
-    };
-    request.entry.get_or_insert_default().side = proto::Side::Left.into();
-    let answer = actor.handoff_request(PEER, &request).expect("encode");
+    let answer = actor.handoff_request(PEER, &request()).expect("encode");
     assert_eq!(answer.kind, FrameKind::HandoffAccept);
     let resting = |actor: &Actor| actor.presence.resting_here(&peer(), Instant::now()).count();
     assert_eq!(resting(&actor), 1);
@@ -112,6 +131,59 @@ fn cancelled_request(crossed_here: bool) {
     assert_eq!(resting(&actor), 0);
 }
 
+/// A keyboard can still wait for its modifiers when the mouse comes back.
+#[tokio::test]
+async fn devices_on_their_way_here_recall_the_outgoing_transfer() {
+    let mut actor = actor(false);
+    let outgoing = outgoing(oneshot::channel().0);
+    let recalled = outgoing.recalled.subscribe();
+    actor.outgoing = Some(outgoing);
+
+    let answer = actor.handoff_request(PEER, &request()).expect("encode");
+    assert_eq!(answer.kind, FrameKind::HandoffAccept);
+    assert!(*recalled.borrow());
+}
+
+/// The mouse is at the peer, and the write window closed before the keyboard's
+/// turn. The transfer can have gone to a peer that was lost since.
+#[tokio::test]
+async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on_to_its_peer_only() {
+    const LOST: PublicKey = PublicKey::new([8; 32]);
+    assert_eq!(due_after_a_missed_turn(PEER), 1);
+    assert_eq!(due_after_a_missed_turn(LOST), 0);
+}
+
+/// How many devices the plan for `PEER` sends on after a transfer to `sent_to` did
+/// not get to the keyboard.
+fn due_after_a_missed_turn(sent_to: PublicKey) -> usize {
+    let mut actor = actor_listing(&[
+        record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true),
+        record(MOUSE, DeviceKind::Mouse, 0x0a, false),
+    ]);
+    let mut crossing = request();
+    crossing.devices = vec![proto::DeviceIdentity {
+        category: proto::DeviceCategory::Mouse.into(),
+        ..unit_identity(0x0a)
+    }];
+    actor.follow_up = FollowUp::receiving(PEER, &crossing, actor.presence.devices());
+    actor.handle(peer_state(1, &[]));
+    actor.handle(peer_state(2, &[0x0a]));
+    let mut transfer = outgoing(oneshot::channel().0);
+    transfer.peer = sent_to;
+    actor.outgoing = Some(transfer);
+    actor.handle(Event::Sent {
+        transfer_id: TransferId::new(9).unwrap(),
+        sent: Sent {
+            report: SendReport::NoResult,
+            missed: vec![unit_identity(0x0b)],
+        },
+    });
+
+    let follow_up = actor.follow_up.as_mut().expect("the plan goes on");
+    assert!(follow_up.observe(&actor.presence, Instant::now()));
+    follow_up.take_due(&actor.presence, &peer()).len()
+}
+
 /// The result of a transfer can arrive while its sender still writes, and the
 /// peer can let go of the device before the sender reports back. That report
 /// must not hand the device to the peer again.
@@ -120,13 +192,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     for (state_revision, overtaken) in [(None, false), (Some(2), false), (Some(2), true)] {
         let mut actor = actor(true);
         let (result_tx, _result) = oneshot::channel();
-        actor.outgoing = Some(Outgoing {
-            peer: PEER,
-            transfer_id: TransferId::new(9).unwrap(),
-            result: Some(result_tx),
-            task: tokio::spawn(std::future::pending()),
-            _departures: tokio::task::JoinSet::new(),
-        });
+        actor.outgoing = Some(outgoing(result_tx));
         let mut arrival = proto::DeviceArrival {
             arrived: true,
             state_revision,
@@ -159,7 +225,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
         }
         actor.handle(Event::Sent {
             transfer_id: TransferId::new(9).unwrap(),
-            report: SendReport::Finished(result),
+            sent: SendReport::Finished(result).into(),
         });
 
         let devices = actor.presence.devices();
@@ -183,13 +249,7 @@ async fn a_request_sampled_after_a_departure_is_released_when_the_sender_finishe
     };
     request.entry.get_or_insert_default().side = proto::Side::Left.into();
     let (result, _result) = oneshot::channel();
-    sender.outgoing = Some(Outgoing {
-        peer: PEER,
-        transfer_id: TransferId::new(request.transfer_id).unwrap(),
-        result: Some(result),
-        task: tokio::spawn(std::future::pending()),
-        _departures: tokio::task::JoinSet::new(),
-    });
+    sender.outgoing = Some(outgoing(result));
 
     receiver.handle(peer_state(revision, &[]));
     receiver
@@ -209,7 +269,7 @@ async fn a_request_sampled_after_a_departure_is_released_when_the_sender_finishe
     // No inventory change or reconnect follows on either computer.
     sender.handle(Event::Sent {
         transfer_id: TransferId::new(request.transfer_id).unwrap(),
-        report: SendReport::NoResult,
+        sent: SendReport::NoResult.into(),
     });
     let final_state = sender.state.borrow().peer_state.clone();
     assert!(final_state.held.is_empty());
