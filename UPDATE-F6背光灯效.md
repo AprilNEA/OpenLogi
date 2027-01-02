@@ -1,6 +1,6 @@
 # OpenLogi 更新说明：K868 背光灯效功能
 
-> 更新日期：2027-01-01
+> 更新日期：2027-01-02（最终审查修复版，提交 `654d830e`；首次构建 2027-01-01，2027-01-02 按 PR #3038 最终代码重新编译并部署）
 > 适用设备：罗技 Signature Mechanical K868（型号 ab39a）
 > 本版本为本地定制版，基于上游 AprilNEA/OpenLogi 修改。
 
@@ -83,26 +83,37 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 
 ## 三、部署情况
 
+安装目录：`%LocalAppData%\Programs\OpenLogi\`。2027-01-02 15:47 已用提交 `654d830e` 重新编译并替换以下四个程序（含 PR #3038 全部审查修复），部署文件与新编译产物逐字节校验一致：
+
 | 文件 | 状态 |
 |---|---|
-| `openlogi-agent.exe` | 已替换为新编译版本（含任务栏启动修复） |
-| `openlogi-overlay.exe` | 已替换为新编译版本 |
-| `OpenLogi.exe` | 已替换为新编译版本（协议 v50 + 文件日志） |
-| `bin\openlogi.exe` | 已替换（支持 `diag hidpp` 调试命令） |
+| `openlogi-agent.exe` | 已替换为 2027-01-02 新编译版本（25.1 MB，含任务栏启动修复） |
+| `openlogi-overlay.exe` | 已替换为 2027-01-02 新编译版本（15.4 MB） |
+| `OpenLogi.exe` | 已替换为 2027-01-02 新编译版本（46.4 MB，协议 v50 + 文件日志） |
+| `bin\openlogi.exe` | 已替换为 2027-01-02 新编译版本（12.4 MB，支持 `diag hidpp` 调试命令） |
 
-原版备份位于安装目录下：`backup-original-20270101\`
-（含 `openlogi-agent.exe.bak`、`openlogi.exe.bak`、`openlogi-overlay.exe.bak`、`OpenLogi.exe.bak`）
+备份：
+- `backup-original-20270101\`：最初的原版程序（4 个 `.bak`）
+- `backup-20270101-build\`：2027-01-01 的定制构建（`OpenLogi-gui.exe.bak`、`openlogi-agent.exe.bak`、`openlogi-overlay.exe.bak`、`openlogi-cli.exe.bak`）
 
-**回滚方法**：退出 OpenLogi 后，把备份文件夹里的 `.bak` 文件改回原名，覆盖回安装目录即可。
+**回滚方法**：退出 OpenLogi 后，把对应备份文件夹里的 `.bak` 文件覆盖回安装目录即可（`OpenLogi-gui.exe.bak` 对应 `OpenLogi.exe`，`openlogi-cli.exe.bak` 对应 `bin\openlogi.exe`）。开机自启动项（`HKCU\...\Run` 的 `OpenLogiAgent`）未改动。
 
 ---
 
 ## 四、验证结果
 
-- 自动化测试全部通过：agent-core 1026 个、IPC 54 个、overlay 78 个、agent 150 个（当时版本）
-- 后续代码审查修复后复核：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（48/48 个测试组）全部通过
-- PR #3038 审查修复：全局功能键绑定不再吞键；排队中的循环绑定来源会话；「原生功能」退出记录持久化并在界面与后台生效；测试等待加超时；`BacklightDisplay` 显式状态枚举；修正文档里固件循环灯效的描述；Actions Ring 槽位经激活后仍保留开环键盘的捕获会话
-- 真机验证：
+- 最终构建（提交 `654d830e`）自动化验证：
+  - `cargo fmt --all -- --check` 通过
+  - `cargo clippy --workspace --all-targets -- -D warnings` 0 报错
+  - `cargo test --workspace` 48/48 个测试组全部通过（5057 个用例，0 失败）
+  - Greptile 对 PR #3038 最终复审 5/5（"no outstanding findings"），全部审查讨论已解决
+- PR #3038 审查修复内容：全局功能键绑定不再吞键；排队中的循环绑定来源会话；「原生功能」退出记录持久化并在界面与后台生效；测试等待加超时；`BacklightDisplay` 显式状态枚举；修正文档里固件循环灯效的描述；Actions Ring 槽位经激活后仍保留开环键盘的捕获会话
+- 2027-01-02 新版本部署后检查：
+  - `openlogi-agent.exe` 正常启动并自动拉起 `openlogi-overlay.exe`，overlay 持续驻留（不再因协议不配对退出）
+  - `bin\openlogi.exe backlight status` 正常读取 K868（level=5/7）
+  - agent 日志显示键盘按键捕获会话已建立
+  - 主界面（`OpenLogi.exe`）本次未自动拉起，需双击任务栏图标复测
+- 真机验证（2027-01-01 首次定制构建时由用户确认）：
   - `backlight status` 读取正常（level=4/7），不再报错
   - Fn+F6 灯效循环切换正常
   - 灯效切换时屏幕悬浮提示正常弹出

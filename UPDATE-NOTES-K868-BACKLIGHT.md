@@ -1,6 +1,6 @@
 # OpenLogi Update Notes: K868 Backlight Effects
 
-> Date: 2027-01-01
+> Date: 2027-01-02 (final review-fix build, commit `654d830e`; first build 2027-01-01, rebuilt and redeployed from the final PR #3038 tree on 2027-01-02)
 > Device: Logitech Signature Mechanical K868 (model ab39a)
 > This is a local customization based on upstream AprilNEA/OpenLogi.
 
@@ -82,26 +82,37 @@ Custom-built binaries carry no official signature, so security software (e.g. 36
 
 ## 3. Deployment
 
+Install directory: `%LocalAppData%\Programs\OpenLogi\`. On 2027-01-02 15:47 all four executables were rebuilt from commit `654d830e` (with every PR #3038 review fix) and replaced; the deployed files are byte-identical to the fresh build:
+
 | File | Status |
 |---|---|
-| `openlogi-agent.exe` | Replaced (includes the tray-launch fix) |
-| `openlogi-overlay.exe` | Replaced |
-| `OpenLogi.exe` | Replaced (protocol v50 + file logging) |
-| `bin\openlogi.exe` | Replaced (adds the `diag hidpp` debug command) |
+| `openlogi-agent.exe` | Replaced with the 2027-01-02 build (25.1 MB; includes the tray-launch fix) |
+| `openlogi-overlay.exe` | Replaced with the 2027-01-02 build (15.4 MB) |
+| `OpenLogi.exe` | Replaced with the 2027-01-02 build (46.4 MB; protocol v50 + file logging) |
+| `bin\openlogi.exe` | Replaced with the 2027-01-02 build (12.4 MB; adds the `diag hidpp` debug command) |
 
-Originals are backed up in the install directory: `backup-original-20270101\`
-(`openlogi-agent.exe.bak`, `openlogi.exe.bak`, `openlogi-overlay.exe.bak`, `OpenLogi.exe.bak`)
+Backups:
+- `backup-original-20270101\` — the pristine originals (4 `.bak` files)
+- `backup-20270101-build\` — the 2027-01-01 custom build (`OpenLogi-gui.exe.bak`, `openlogi-agent.exe.bak`, `openlogi-overlay.exe.bak`, `openlogi-cli.exe.bak`)
 
-**Rollback**: quit OpenLogi, rename the `.bak` files back, and copy them over the install directory.
+**Rollback**: quit OpenLogi, then copy the `.bak` files from the matching backup folder back over the install directory (`OpenLogi-gui.exe.bak` → `OpenLogi.exe`, `openlogi-cli.exe.bak` → `bin\openlogi.exe`). The autostart entry (`OpenLogiAgent` under `HKCU\...\Run`) was left untouched.
 
 ---
 
 ## 4. Verification
 
-- All automated tests pass: agent-core 1026, IPC 54, overlay 78, agent 150 (at the time of that build)
-- Re-verified after the follow-up review fixes: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (48/48 test binaries) all pass
+- Automated verification of the final build (commit `654d830e`):
+  - `cargo fmt --all -- --check` passes
+  - `cargo clippy --workspace --all-targets -- -D warnings` reports 0 errors
+  - `cargo test --workspace` passes all 48 test binaries (5057 tests, 0 failures)
+  - Final Greptile review on PR #3038: 5/5 ("no outstanding findings"), all review threads resolved
 - PR #3038 review fixes: global F-key binding no longer swallows the key; queued cycles tied to the originating capture session; native-function opt-out persisted and honored by editor + agent; test waits time-bounded; `BacklightDisplay` explicit state enum; firmware-cycle wording corrected in docs; an Actions Ring slot preserves the opening keyboard's capture session through activation
-- On-device:
+- Post-deployment check on the 2027-01-02 build:
+  - `openlogi-agent.exe` starts and launches `openlogi-overlay.exe`, which stays resident (no more protocol-skew exit)
+  - `bin\openlogi.exe backlight status` reads the K868 cleanly (level=5/7)
+  - the agent log shows the keyboard key-capture session is active
+  - the GUI (`OpenLogi.exe`) was not auto-launched by this deployment; double-click the tray icon to re-check it
+- On-device (verified by the user on the 2027-01-01 custom build):
   - `backlight status` reads cleanly (level=4/7), no more errors
   - Fn+F6 cycles effects correctly
   - The OSD card pops on each switch
