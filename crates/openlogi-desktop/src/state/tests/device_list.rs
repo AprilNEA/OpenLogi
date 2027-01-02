@@ -9,7 +9,7 @@ use crate::state::{RecordKey, SettingsKey};
 /// `identity::tests::settings_still_under_the_pre_upgrade_key_are_read_from_it`,
 /// so a config entry pre-seeded at `"receiver:82839805:slot:1"` is exactly the
 /// legacy, route-keyed entry `adopt_routes` folds into `"unit:6be9d300"`.
-fn receiver_inventory() -> DeviceInventory {
+pub(super) fn receiver_inventory() -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),
@@ -72,6 +72,7 @@ pub(crate) fn snapshot_candidate(profile: &DeviceProfile) -> AgentSnapshot {
         lights: Vec::new(),
         flow: openlogi_ipc::FlowStatus::default(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        microphones: Vec::new(),
     }
 }
 

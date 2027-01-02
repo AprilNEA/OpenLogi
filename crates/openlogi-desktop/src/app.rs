@@ -24,6 +24,7 @@ use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
+use crate::features::microphone::MicrophonePanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -156,7 +157,18 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone {
+        // A headset's sidetone and a Yeti X's settings are measured over
+        // HID++. A Blue Yeti is a USB audio device with no HID++ capabilities;
+        // its controls come from the agent's audio-stack reading. All are set
+        // on the one Audio tab.
+        if caps.sidetone
+            || caps.mic_gain
+            || caps.mic_mute
+            || caps.headphone_volume
+            || caps.mic_blend
+            || caps.mic_pattern
+            || matches!(record.kind, DeviceKind::Microphone)
+        {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
@@ -217,6 +229,7 @@ pub struct AppView {
     camera_lens: Entity<CameraPanelPart>,
     light_panel: Entity<LightPanel>,
     audio_panel: Entity<AudioPanel>,
+    microphone_panel: Entity<MicrophonePanel>,
     profile_icons: ProfileIconCache,
     app_catalog: Entity<AppCatalogPicker>,
     _app_catalog_obs: Subscription,
@@ -226,6 +239,9 @@ pub struct AppView {
     /// Explains a forget the receiver refused, which needs the window.
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     removal_obs: Subscription,
+    /// Re-reads settings the device's own controls can change behind the
+    /// app's back each time the window comes to the front.
+    _activation_obs: Subscription,
     /// A successful save must redraw the fail-closed configuration-error screen
     /// even though the error is gone.
     config_issue_visible: bool,
@@ -304,6 +320,7 @@ impl AppView {
         let camera_lens = cx.new(|cx| CameraPanelPart::lens(camera_controls.clone(), cx));
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
+        let microphone_panel = cx.new(MicrophonePanel::new);
         let profile_icons = ProfileIconCache::default();
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
@@ -313,6 +330,11 @@ impl AppView {
             }
         });
         let removal_obs = explain_refused_removals(&state, window, cx);
+        let activation_obs = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                AppState::apply(cx, AppState::refresh_current_microphone);
+            }
+        });
         Self {
             focus_handle,
             route: Route::Home,
@@ -330,12 +352,14 @@ impl AppView {
             camera_lens,
             light_panel,
             audio_panel,
+            microphone_panel,
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
             appearance_obs: None,
             state_obs,
             removal_obs,
+            _activation_obs: activation_obs,
             config_issue_visible: false,
             accessibility_dismissed: false,
             active_tab: DetailTab::Buttons,
@@ -391,10 +415,12 @@ impl AppView {
             // opened through `removal_obs`.
             StateEvent::DpiChanged(_)
             | StateEvent::SmartShiftChanged(_)
+            | StateEvent::HostMicrophonesChanged
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
@@ -731,6 +757,7 @@ impl AppView {
                         camera_lens: &self.camera_lens,
                         light_panel: &self.light_panel,
                         audio_panel: &self.audio_panel,
+                        microphone_panel: &self.microphone_panel,
                     },
                     &self.profile_icons,
                     &self.app_catalog,

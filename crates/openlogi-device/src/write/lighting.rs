@@ -378,7 +378,8 @@ async fn resolve_feature_index(
 /// would surface as an error. Every reported zone is enumerated, as Logi Options+
 /// and Solaar do; the caller's write deadline, not a zone cap, bounds a malformed
 /// count. Every target is located before the first write, so a keyboard without a
-/// fixed colour is left untouched for the next path.
+/// fixed colour is left untouched for the next path. A zone that holds one of
+/// the device's own status colours ([`status_colour_zones`]) is never a target.
 async fn set_color_effects(
     shared: &SharedChannel,
     color: openlogi_core::color::Rgb,
@@ -394,7 +395,13 @@ async fn set_color_effects(
     let mut params = [0u8; ZONE_EFFECT_PARAM_COUNT];
     let (r, g, b) = color.components();
     params[..3].copy_from_slice(&[r, g, b]);
-    let targets = fixed_color_targets(&feature, index, zone_count).await?;
+    let targets = fixed_color_targets(
+        &feature,
+        index,
+        zone_count,
+        status_colour_zones(shared.route()),
+    )
+    .await?;
     if targets.is_empty() {
         debug!(
             index = index.get(),
@@ -423,9 +430,33 @@ async fn set_color_effects(
     Ok(())
 }
 
+/// The `0x8070` zones of the device on `route` that hold a status colour the
+/// device shows on its own, not a light a solid colour is meant for.
+///
+/// The Yeti X (`046d:0aaf` or `046d:0ad1`) reports twelve zones, and zone 1 is
+/// the colour its knob ring turns while the microphone is muted (zone 0 is the
+/// ring while live). Painting zone 1 with the chosen colour, or black for
+/// "off", hides the mute signal. Found on one `0aaf` by giving each zone its
+/// own colour, pressing mute, and checking the mute reading and the input level
+/// in each state. An `0ad1` reports the same zones, and G HUB drives both ids
+/// as one model with one zone table.
+fn status_colour_zones(route: &DeviceRoute) -> &'static [u8] {
+    const YETI_X_MUTE_ZONE: u8 = 1;
+    match route {
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf | 0x0ad1,
+        } => &[YETI_X_MUTE_ZONE],
+        _ => &[],
+    }
+}
+
 /// Targets read from the device's own effect lists as Logi
 /// Options+ does. A zone without a fixed colour is skipped: a guessed index would
 /// drive whatever effect sits there with RGB bytes as its parameters.
+///
+/// A zone in `status_zones` is not even read, because a failed read there would
+/// stop the colour from reaching every other zone.
 ///
 /// An effect id this crate does not model is not the fixed colour, so it is passed
 /// over. A zone whose info is rejected (an unmodelled location) is skipped too:
@@ -434,9 +465,10 @@ async fn fixed_color_targets(
     feature: &ColorLedEffectsFeature,
     index: DeviceIndex,
     zone_count: u8,
+    status_zones: &[u8],
 ) -> Result<Vec<EffectTarget>, WriteError> {
     let mut targets = Vec::new();
-    for zone in 0..zone_count {
+    for zone in (0..zone_count).filter(|zone| !status_zones.contains(zone)) {
         let effects_number = match feature.get_zone_info(zone).await {
             Ok(info) => info.effects_number,
             Err(Hidpp20Error::UnsupportedResponse) => {

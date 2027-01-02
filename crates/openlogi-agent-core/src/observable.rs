@@ -23,6 +23,7 @@ use openlogi_core::brand::is_openlogi_foreground_id;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::DeviceRoute;
+use openlogi_core::microphone::Microphone;
 use openlogi_hook::Hook;
 use openlogi_ipc::client::Stamped;
 use openlogi_ipc::{
@@ -145,6 +146,7 @@ impl ObservableState {
                     ..FlowStatus::default()
                 },
                 config_revision: ConfigRevision::default(),
+                microphones: Vec::new(),
             },
         });
         Self {
@@ -325,6 +327,38 @@ impl ObservableState {
     pub fn set_config_revision(&self, revision: ConfigRevision) {
         self.update(|snapshot| {
             snapshot.config_revision = revision;
+            true
+        });
+    }
+
+    /// Publish the microphones and what their controls read, as the
+    /// microphone watcher last found them.
+    pub fn set_microphones(&self, microphones: Vec<Microphone>) {
+        self.update(|snapshot| {
+            if snapshot.microphones == microphones {
+                return false;
+            }
+            snapshot.microphones = microphones;
+            true
+        });
+    }
+
+    /// Publish what one microphone read back after a write, so a client sees
+    /// the result before the watcher's next read. A microphone the snapshot
+    /// does not list (it was unplugged meanwhile) is left out.
+    pub fn set_microphone(&self, microphone: Microphone) {
+        self.update(|snapshot| {
+            let Some(listed) = snapshot
+                .microphones
+                .iter_mut()
+                .find(|listed| listed.id == microphone.id)
+            else {
+                return false;
+            };
+            if *listed == microphone {
+                return false;
+            }
+            *listed = microphone;
             true
         });
     }
@@ -516,6 +550,33 @@ mod tests {
             .into_iter()
             .map(|app| app.id.into_inner())
             .collect()
+    }
+
+    /// A control put back by hand after a write reads as it did in the poll
+    /// before the write. That poll is not news, but it still replaces the
+    /// read-back.
+    #[test]
+    fn a_poll_equal_to_the_last_one_replaces_the_read_back_between_them() {
+        use openlogi_core::microphone::{Microphone, MicrophoneControls};
+
+        let yeti = |muted| Microphone {
+            id: "yeti".into(),
+            vendor_id: 0x046d,
+            product_id: 0x0ab7,
+            name: "Yeti".into(),
+            registry_model_id: Some("0ab7".into()),
+            controls: MicrophoneControls {
+                muted: Some(muted),
+                ..MicrophoneControls::default()
+            },
+        };
+        let state = state();
+        state.set_microphones(vec![yeti(true)]);
+        state.set_microphone(yeti(false));
+        assert_eq!(state.snapshot().microphones, vec![yeti(false)]);
+
+        state.set_microphones(vec![yeti(true)]);
+        assert_eq!(state.snapshot().microphones, vec![yeti(true)]);
     }
 
     #[test]

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "openlogi-yeti-x-synthetic-001",
+  "profile_id": "openlogi-yeti-x-synthetic-profile",
+  "cases": [],
+  "identity_ledger": [
+    {
+      "principal": {
+        "kind": "device",
+        "id": "yeti-x",
+        "route": {
+          "kind": "direct",
+          "vendor_id": 1133,
+          "product_id": 2735
+        }
+      },
+      "representations": [
+        {
+          "kind": "device_unit_id",
+          "value": [79, 76, 68, 1],
+          "occurrences": [
+            {
+              "location": {
+                "asset": "profile",
+                "field": "device_unit_id"
+              },
+              "count": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

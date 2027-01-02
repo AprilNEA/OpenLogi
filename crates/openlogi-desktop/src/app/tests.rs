@@ -188,31 +188,43 @@ fn open_device_detail(
     inventory: openlogi_core::device::DeviceInventory,
     config: openlogi_core::config::Config,
 ) -> (gpui::Entity<super::AppView>, &mut gpui::VisualTestContext) {
+    use gpui::AppContext as _;
+
+    use crate::services::assets::AssetResolver;
+    use crate::state::{AppState, Sources};
+
+    cx.update(|cx| {
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(config, &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    open_first_device(cx)
+}
+
+/// Open the main window as [`open_device_detail`] does, on the first device of
+/// the state already installed. Callers hold `LOCALE_LOCK`.
+pub(super) fn open_first_device(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppView>, &mut gpui::VisualTestContext) {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::AppContext as _;
     use gpui_kit::component::Root;
 
     use super::AppView;
-    use crate::services::assets::AssetResolver;
-    use crate::state::{AgentLink, AppState, Sources};
+    use crate::state::{AgentLink, AppState};
 
     rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
     cx.update(|cx| {
-        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let resolver = AssetResolver::new();
-        let state = cx.new(|_| {
-            let mut state = AppState::new(Sources {
-                inventories: &[inventory],
-                ..Sources::in_memory(config, &resolver, commands)
-            });
-            let _ = state.set_agent_link(AgentLink::Ready(status_with(
-                openlogi_ipc::SecureInput::Off,
-            )));
-            state
-        });
-        AppState::set_global(state, cx);
+        let healthy = status_with(openlogi_ipc::SecureInput::Off);
+        AppState::apply(cx, |state| state.set_agent_link(AgentLink::Ready(healthy)));
     });
     let hosted = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&hosted);
@@ -1664,6 +1676,63 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
+/// A Yeti X measures microphone gain, mute, headphone volume, polar pattern
+/// and blend and no sidetone; any one of them alone also earns the Audio tab.
+#[test]
+fn a_microphone_opens_on_the_audio_tab() {
+    let all = Capabilities {
+        mic_gain: true,
+        mic_mute: true,
+        headphone_volume: true,
+        mic_pattern: true,
+        mic_blend: true,
+        ..Capabilities::default()
+    };
+    let one_each = [
+        Capabilities {
+            mic_gain: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            mic_mute: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            headphone_volume: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            mic_pattern: true,
+            ..Capabilities::default()
+        },
+        Capabilities {
+            mic_blend: true,
+            ..Capabilities::default()
+        },
+    ];
+    for caps in std::iter::once(all).chain(one_each) {
+        let mic = record(DeviceKind::Unknown, Some(caps));
+        assert_eq!(
+            DetailTab::tabs_for(&mic),
+            vec![DetailTab::Audio, DetailTab::Device],
+            "{caps:?}"
+        );
+        assert_eq!(DetailTab::default_for(&mic), DetailTab::Audio);
+    }
+}
+
+/// A microphone has no HID++ capabilities; its controls share the Audio tab
+/// with a headset's sidetone, and it opens there.
+#[test]
+fn a_host_microphone_opens_on_the_audio_tab() {
+    let microphone = record(DeviceKind::Microphone, None);
+    assert_eq!(
+        DetailTab::tabs_for(&microphone),
+        vec![DetailTab::Audio, DetailTab::Device]
+    );
+    assert_eq!(DetailTab::default_for(&microphone), DetailTab::Audio);
+}
+
 #[test]
 fn unprobed_mouse_falls_back_to_presumed_capabilities() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, None));
@@ -1742,6 +1811,43 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     direct.slot = 0xff;
     assert_eq!(receiver_slot_label(&direct), None);
     assert_eq!(connection_summary(&direct), "Direct connection");
+}
+
+/// The asset registry gives a Yeti X the same kind as a Blue Yeti, but its
+/// settings are on HID++, so its page needs the panel that reads them there.
+#[gpui::test]
+fn a_hidpp_microphone_opens_on_its_hidpp_controls(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
+    inventory.paired[0].kind = DeviceKind::Microphone;
+    inventory.paired[0].capabilities = Some(Capabilities {
+        mic_gain: true,
+        ..Capabilities::default()
+    });
+
+    let (_view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::default());
+
+    assert!(cx.debug_bounds("mic-gain").is_some());
+}
+
+/// A webcam and a USB microphone have no HID++ route, yet both are connected
+/// by a cable. A mouse without a route is really out of reach.
+#[test]
+fn a_usb_device_without_a_hidpp_route_names_its_cable() {
+    use super::widgets::connection_summary;
+    use crate::services::i18n::LOCALE_LOCK;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+
+    let summary = |kind| connection_summary(&record(kind, None));
+
+    assert_eq!(summary(DeviceKind::Microphone), "USB");
+    assert_eq!(summary(DeviceKind::Camera), "USB");
+    assert_eq!(summary(DeviceKind::Mouse), "Unavailable");
 }
 
 fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentStatus {

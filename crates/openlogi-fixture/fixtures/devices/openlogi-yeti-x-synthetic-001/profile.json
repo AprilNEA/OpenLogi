@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "id": "openlogi-yeti-x-synthetic-profile",
+  "name": "OpenLogi synthetic Yeti X",
+  "inventories": [
+    {
+      "receiver": {
+        "name": "Yeti X",
+        "vendor_id": 1133,
+        "product_id": 2735,
+        "unique_id": null
+      },
+      "paired": [
+        {
+          "slot": 255,
+          "codename": "Yeti X",
+          "wpid": null,
+          "kind": "unknown",
+          "online": true,
+          "battery": null,
+          "model_info": {
+            "entity_count": 1,
+            "serial_number": null,
+            "unit_id": [79, 76, 68, 1],
+            "transports": {
+              "usb": true,
+              "equad": false,
+              "btle": false,
+              "bluetooth": false
+            },
+            "model_ids": [2735, 0, 0],
+            "extended_model_id": 0
+          },
+          "capabilities": {
+            "buttons": false,
+            "pointer": false,
+            "lighting": true,
+            "scroll_inversion": false,
+            "hires_wheel": false,
+            "thumbwheel": false,
+            "haptic_feedback": false,
+            "haptic_panel": false,
+            "mic_gain": true,
+            "mic_mute": true,
+            "headphone_volume": true,
+            "mic_pattern": true,
+            "mic_blend": true
+          }
+        }
+      ]
+    }
+  ],
+  "standalone": [],
+  "settings": [
+    {
+      "route": {
+        "Direct": {
+          "vendor_id": 1133,
+          "product_id": 2735
+        }
+      },
+      "dpi": {
+        "support": "unsupported"
+      },
+      "smartshift": {
+        "support": "unsupported"
+      },
+      "wheel": {
+        "support": "unsupported"
+      },
+      "backlight": {
+        "support": "unsupported"
+      },
+      "disable_keys": {
+        "support": "unsupported"
+      },
+      "mic_gain": {
+        "support": "supported",
+        "value": 60
+      },
+      "mic_mute": {
+        "support": "supported",
+        "value": false
+      },
+      "headphone_volume": {
+        "support": "supported",
+        "value": 45
+      },
+      "mic_pattern": {
+        "support": "supported",
+        "value": "Cardioid"
+      },
+      "mic_blend": {
+        "support": "supported",
+        "value": 50
+      },
+      "lighting": "supported",
+      "light": "unsupported"
+    }
+  ]
+}

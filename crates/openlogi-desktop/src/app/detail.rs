@@ -30,6 +30,7 @@ use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
 use crate::features::lighting::visual as light_visual;
+use crate::features::microphone::MicrophonePanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
@@ -112,6 +113,7 @@ pub(super) struct DetailPanels<'a> {
     pub camera_lens: &'a gpui::Entity<CameraPanelPart>,
     pub light_panel: &'a gpui::Entity<LightPanel>,
     pub audio_panel: &'a gpui::Entity<AudioPanel>,
+    pub microphone_panel: &'a gpui::Entity<MicrophonePanel>,
 }
 
 /// `active` arrives pre-resolved against this device's tab set.
@@ -128,6 +130,9 @@ pub(super) fn detail_content(
     let online = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(DeviceRecord::is_online);
+    let host_microphone = AppState::try_read(cx)
+        .and_then(AppState::current_record)
+        .is_some_and(DeviceRecord::is_host_microphone);
     let content = match active {
         DetailTab::Buttons => {
             buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
@@ -155,7 +160,10 @@ pub(super) fn detail_content(
         )
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
-        DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
+        DetailTab::Audio if host_microphone => {
+            audio_tab(MICROPHONE_ICON, panels.microphone_panel.clone()).into_any_element()
+        }
+        DetailTab::Audio => audio_tab(AUDIO_ICON, panels.audio_panel.clone()).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, window, cx).into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
@@ -748,16 +756,14 @@ fn wheel_resolution_control(
         })
 }
 
-/// Untitled, as with Lighting: the rail already names the page.
-fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
+/// Untitled, as with Lighting: the rail already names the page. `panel` is the
+/// [`AudioPanel`] of a headset or a microphone driven over HID++, or the
+/// [`MicrophonePanel`] of one driven through the host's audio stack.
+fn audio_tab(icon: &'static str, panel: impl IntoElement) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
         ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::empty().path(AUDIO_ICON),
-            audio_panel.clone().into_any_element(),
-        ),
+        PanelCard::new(SharedString::default(), Icon::empty().path(icon), panel),
     )
 }
 
@@ -873,6 +879,9 @@ fn light_tab(
             ),
     )
 }
+
+/// The microphone glyph: Lucide's `mic`, which the bundled icon subset lacks.
+pub(super) const MICROPHONE_ICON: &str = "action-icons/mic.svg";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabColumns {
@@ -1054,15 +1063,23 @@ mod tests {
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
-    use openlogi_core::config::{Config, ConfigKey, MomentumScrolling};
+    use openlogi_core::config::{Config, ConfigKey, MomentumScrolling, UiScale};
     use openlogi_core::hid::FnLockState;
+    use openlogi_core::microphone::MicrophoneChange;
 
     use super::overview::device_enabled_row;
     use super::{HiresWheel, smooth_wheel_caption, smooth_wheel_row};
+    use crate::app::tests::open_first_device;
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
+    use crate::services::ipc::Command;
+    use crate::state::tests::fn_lock::drain;
+    use crate::state::tests::host_microphone::blue_yeti_state;
+    use crate::state::tests::install;
+    use crate::state::tests::microphone::{KNOBS, answer_every_read, yeti_x_state};
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory, fn_lock};
     use crate::state::{AppState, Sources};
+    use crate::ui::test_pointer::{self, click, slide};
     use crate::ui::theme;
 
     struct CameraPage {
@@ -1094,7 +1111,7 @@ mod tests {
     #[gpui::test]
     fn the_camera_page_scrolls_to_its_last_control_in_the_minimum_window(cx: &mut TestAppContext) {
         use openlogi_camera::Camera;
-        use openlogi_core::config::{CameraControls, UiScale};
+        use openlogi_core::config::CameraControls;
 
         use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
         use crate::features::camera::preview::CameraPreview;
@@ -1159,7 +1176,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1168,6 +1185,127 @@ mod tests {
             after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
             "scrolling the camera page did not reach the last control: {after:?} from {before:?} body {body_before:?} -> {body_after:?}"
         );
+    }
+
+    /// A main window shorter than [`MIN_WINDOW`], as on a work area too small
+    /// to hold that.
+    const SHORT_WINDOW: gpui::Size<gpui::Pixels> = size(px(720.), px(400.));
+
+    #[gpui::test]
+    fn the_yeti_x_page_scrolls_to_its_blend_slider_in_the_minimum_window(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (state, mut commands) = yeti_x_state(largest_scale());
+        let cx = open_audio_tab(state, MIN_WINDOW, cx);
+        // Until its reads are answered the page holds status lines, not controls.
+        assert_eq!(answer_every_read(drain(&mut commands), KNOBS), 5);
+        test_pointer::draw(cx);
+
+        assert_starts_below_the_fold("mic-blend", MIN_WINDOW, cx);
+        assert_scrolls_into_view("mic-blend", MIN_WINDOW, cx);
+        slide(cx, "mic-blend-control", 0.75);
+
+        // Other settings of the device are still being read meanwhile.
+        let blends: Vec<u8> = drain(&mut commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::SetMicBlend(write) => Some(write.blend.percent()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(blends.as_slice(), [blend] if blend.abs_diff(75) <= 1),
+            "one release writes one blend: {blends:?}"
+        );
+    }
+
+    /// In English the whole page fits here, so the shorter window below is
+    /// what proves that it scrolls.
+    #[gpui::test]
+    fn the_blue_yeti_page_reaches_its_monitoring_slider_in_the_minimum_window(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (state, mut commands) = blue_yeti_state(largest_scale());
+        let cx = open_audio_tab(state, MIN_WINDOW, cx);
+
+        assert_scrolls_into_view("monitoring-level", MIN_WINDOW, cx);
+        assert_monitoring_slider_works(&mut commands, cx);
+    }
+
+    #[gpui::test]
+    fn the_blue_yeti_page_scrolls_to_its_monitoring_slider_in_a_short_window(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (state, mut commands) = blue_yeti_state(largest_scale());
+        let cx = open_audio_tab(state, SHORT_WINDOW, cx);
+
+        assert_starts_below_the_fold("monitoring-level", SHORT_WINDOW, cx);
+        assert_scrolls_into_view("monitoring-level", SHORT_WINDOW, cx);
+        assert_monitoring_slider_works(&mut commands, cx);
+    }
+
+    fn largest_scale() -> Config {
+        let mut config = Config::default();
+        config.app_settings.ui_scale = UiScale::ExtraLarge;
+        config
+    }
+
+    /// Open the Audio tab of `state`'s microphone in a main window of
+    /// `window_size`. Callers hold `LOCALE_LOCK`.
+    fn open_audio_tab(
+        state: AppState,
+        window_size: gpui::Size<gpui::Pixels>,
+        cx: &mut TestAppContext,
+    ) -> &mut VisualTestContext {
+        install(state, cx);
+        let (_view, cx) = open_first_device(cx);
+        cx.simulate_resize(window_size);
+        test_pointer::draw(cx);
+        click(cx, "detail-navigation-Audio");
+        cx
+    }
+
+    fn assert_starts_below_the_fold(
+        row: &'static str,
+        window_size: gpui::Size<gpui::Pixels>,
+        cx: &mut VisualTestContext,
+    ) {
+        let bounds = cx.debug_bounds(row).expect("the row renders");
+        assert!(
+            bounds.bottom() > window_size.height,
+            "{row} starts on screen, so scrolling proves nothing: {bounds:?}"
+        );
+    }
+
+    fn assert_scrolls_into_view(
+        row: &'static str,
+        window_size: gpui::Size<gpui::Pixels>,
+        cx: &mut VisualTestContext,
+    ) {
+        scroll_tab_body(cx);
+        let bounds = cx.debug_bounds(row).expect("the row stays rendered");
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= window_size.height,
+            "scrolling did not reach {row}: {bounds:?}"
+        );
+    }
+
+    /// Dragging the monitoring slider to its middle writes that level.
+    fn assert_monitoring_slider_works(
+        commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+        cx: &mut VisualTestContext,
+    ) {
+        drain(commands);
+        slide(cx, "monitoring-level-control", 0.5);
+        let sent = drain(commands);
+        let [Command::SetMicrophone(write)] = sent.as_slice() else {
+            panic!("the release on the slider sends one write");
+        };
+        let MicrophoneChange::MonitoringLevel(level) = write.change else {
+            panic!("another level was written: {:?}", write.change);
+        };
+        assert!(level.get().abs_diff(-40_000) <= 500, "{level:?}");
     }
 
     fn reported_camera() -> openlogi_camera::CameraState {
@@ -1186,11 +1324,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the page scrolls");
             // The body's center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
                 position: point(body.left() + px(8.), px(300.)),

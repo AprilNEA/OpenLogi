@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 axwatch = { workspace = true }
+openlogi-audio = { path = "../openlogi-audio" }
 openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-core = { path = "../openlogi-core", features = ["worker"] }
 openlogi-device-registry.workspace = true

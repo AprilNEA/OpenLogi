@@ -23,11 +23,13 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::HostSlot;
+use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HeadphoneVolume,
+    HidppOperation, LightCommand, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -537,6 +539,15 @@ impl Agent for AgentServer {
         self.shared.set_sidetone(&route, level).await
     }
 
+    async fn set_microphone(
+        self,
+        _: Context,
+        id: String,
+        change: MicrophoneChange,
+    ) -> Result<Microphone, MicrophoneError> {
+        self.shared.microphones.apply(id, change).await
+    }
+
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         self.observable.notices().observe(since).await
     }
@@ -671,6 +682,79 @@ impl Agent for AgentServer {
         session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        self.shared.read_mic_gain(&route).await
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        self.shared.set_mic_gain(&route, gain).await
+    }
+
+    async fn read_mic_mute(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared.read_mic_mute(&route).await
+    }
+
+    async fn set_mic_mute(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mute: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_mic_mute(&route, mute).await
+    }
+
+    async fn read_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.read_headphone_volume(&route).await
+    }
+
+    async fn set_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.set_headphone_volume(&route, volume).await
+    }
+
+    async fn read_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.read_mic_pattern(&route).await
+    }
+
+    async fn set_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.set_mic_pattern(&route, pattern).await
+    }
+
+    async fn read_mic_blend(self, _: Context, route: DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.shared.read_mic_blend(&route).await
+    }
+
+    async fn set_mic_blend(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        self.shared.set_mic_blend(&route, blend).await
     }
 }
 
@@ -1185,7 +1269,10 @@ where
             // Handlers reserve setting tickets before their first wait. Admit
             // them in transport order before handing work to Tokio's scheduler.
             let mut response = Box::pin(response);
-            if futures::poll!(response.as_mut()).is_pending() {
+            // Unconstrained: once this task has spent its budget, Tokio would
+            // tell a handler to wait before it took its place in a queue.
+            let admitted = tokio::task::unconstrained(response.as_mut());
+            if futures::poll!(admitted).is_pending() {
                 tokio::spawn(response);
             }
         })
@@ -1205,11 +1292,12 @@ async fn reload_after_flow_pairing(server: AgentServer) {
 mod tests {
     use super::{
         ARM_BUDGET, Budget, HapticBreaker, PLAY_BUDGET, PlayOutcome, RESTORE_BUDGET, WriteError,
-        haptic_restore, is_worth_retrying,
+        execute_requests, haptic_restore, is_worth_retrying,
     };
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
+    use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
-    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_device::test_support::{in_time, publish_scripted_channel};
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
@@ -1299,6 +1387,44 @@ mod tests {
         response[1..4].copy_from_slice(&request[1..4]);
         response[4..].copy_from_slice(&payload[..3]);
         Some(response)
+    }
+
+    /// A write takes its place among the others when its handler starts, so a
+    /// handler left for later can be overtaken. A long batch does more work
+    /// than Tokio lets a task do in one go, and still leaves none for later.
+    /// None of these ever finishes: one that takes long must not hold up the
+    /// next.
+    #[tokio::test]
+    async fn every_request_of_a_long_batch_starts_as_it_arrives() {
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let requests = futures::stream::iter(0..200).map(move |request| {
+            let started = started.clone();
+            async move {
+                tokio::task::consume_budget().await;
+                started.send(request).expect("the test is listening");
+                std::future::pending::<()>().await;
+            }
+        });
+
+        let served = execute_requests(requests);
+        in_time("the end of the client's requests", served).await;
+
+        let order = Vec::from_iter(std::iter::from_fn(|| starts.try_recv().ok()));
+        assert_eq!(order, Vec::from_iter(0..200));
+    }
+
+    /// A client that gives up first shows an unreachable agent instead of what
+    /// is wrong with the microphone.
+    #[test]
+    fn a_microphone_write_answers_before_its_client_gives_up() {
+        let client_waits = tarpc::context::current().deadline - std::time::Instant::now();
+
+        let spare = client_waits.checked_sub(openlogi_agent_core::microphones::LONGEST_ANSWER);
+
+        assert!(
+            spare > Some(std::time::Duration::from_secs(1)),
+            "the client waits {client_waits:?}"
+        );
     }
 
     #[test]

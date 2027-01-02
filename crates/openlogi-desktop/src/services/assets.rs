@@ -27,6 +27,7 @@ pub mod sync;
 
 pub(crate) use self::glow::GlowGeometry;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -306,13 +307,13 @@ impl AssetResolver {
     /// protocol identity with a model-level asset identity.
     pub fn resolve_registry_model(&self, registry_model_id: &str) -> Option<ResolvedAsset> {
         let index = self.index.as_ref()?;
-        let (depot, entry) = index.find_by_model_id(registry_model_id)?;
+        let (depot, entry) = resolve_standalone_in_index(index, registry_model_id)?;
         self.remembered(
             AssetKey::Standalone {
                 depot: depot.to_owned(),
                 registry_model_id: registry_model_id.to_owned(),
             },
-            || self.load_standalone_files(depot, entry, registry_model_id),
+            || self.load_standalone_files(depot, &entry),
         )
     }
 
@@ -462,25 +463,26 @@ impl AssetResolver {
         None
     }
 
-    fn load_standalone_files(
-        &self,
-        depot: &str,
-        entry: &DeviceEntry,
-        registry_model_id: &str,
-    ) -> Option<ResolvedAsset> {
+    fn load_standalone_files(&self, depot: &str, entry: &DeviceEntry) -> Option<ResolvedAsset> {
         for root in &self.read_roots {
             let Ok(dir) = safe_component_path(root, depot, "asset depot") else {
                 continue;
             };
             let manifest = load_manifest(&dir);
+            // The same manifest bases the depot sync fetched the render by:
+            // the requested model id, the depot's other ids, then the depot
+            // name, which is how G HUB's own depots (the Yeti's
+            // `yeti_classic`) key a device.
             let Some(image_name) = manifest
                 .as_ref()
-                .and_then(|manifest| manifest.resource_for(registry_model_id, DepotResource::Front))
-                .or_else(|| entry.preferred_file(&FRONT_RENDER_FILES))
+                .and_then(|manifest| {
+                    find_variant_in_manifest(manifest, entry, depot, 0, DepotResource::Front)
+                })
+                .or_else(|| entry.preferred_file(&FRONT_RENDER_FILES).map(str::to_owned))
             else {
                 continue;
             };
-            let Ok(image_path) = safe_component_path(&dir, image_name, "asset file") else {
+            let Ok(image_path) = safe_component_path(&dir, &image_name, "asset file") else {
                 continue;
             };
             if !image_path.is_file() {
@@ -627,6 +629,28 @@ pub(crate) fn resolve_in_index<'a>(
         "asset matched via codename↔displayName fallback"
     );
     Some(hit)
+}
+
+/// Find the depot that lists `registry_model_id`, for both the download and
+/// the render of a standalone device.
+///
+/// A depot can list several models with a render each, and manifest lookups
+/// try an entry's primary id first. So the returned entry has the requested id
+/// as its primary, and keeps the depot's other ids as fallbacks.
+fn resolve_standalone_in_index<'a>(
+    index: &'a Index,
+    registry_model_id: &str,
+) -> Option<(&'a str, Cow<'a, DeviceEntry>)> {
+    let (depot, entry) = index.find_by_model_id(registry_model_id)?;
+    if entry.model_id.eq_ignore_ascii_case(registry_model_id) {
+        return Some((depot, Cow::Borrowed(entry)));
+    }
+    let requested = DeviceEntry {
+        model_id: registry_model_id.to_owned(),
+        model_ids: entry.model_id_candidates().map(str::to_owned).collect(),
+        ..entry.clone()
+    };
+    Some((depot, Cow::Owned(requested)))
 }
 
 /// A wired G203 LIGHTSYNC calls itself `G203 LIGHTSYNC Gaming Mouse` where the

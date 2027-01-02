@@ -43,7 +43,8 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    HeadphoneVolumeLoad, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad, PointerSpeedLoad,
+    ReportRateLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -71,7 +72,7 @@ use crate::services::device_reads::{DeviceReads, DeviceSetting};
 pub(crate) use crate::services::disable_keys_reads::ConfigReconciliation;
 use crate::services::disable_keys_reads::DisableKeysReads;
 use crate::state::config::ConfigState;
-use crate::state::devices::{build_device_list, pick_initial_device};
+use crate::state::devices::build_device_list;
 
 mod action_ring;
 mod agent;
@@ -91,11 +92,13 @@ mod flow;
 mod fn_lock;
 mod force_sensing;
 mod gaming_keys;
+mod host_microphone;
 mod host_switch;
 mod inventory;
 mod light;
 mod lighting;
 mod load;
+mod microphone;
 mod onboard;
 mod os_layout;
 mod pointer;
@@ -192,6 +195,8 @@ pub struct AppState {
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
     lights: LightSession,
+    /// USB microphones from the latest snapshot and the last refused write.
+    microphones: host_microphone::MicrophoneSession,
     duration_steps: DurationSteps,
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// The app-state entity owns the poll because permission can resolve after the
@@ -237,6 +242,7 @@ impl AppState {
             state.load_current::<openlogi_core::hid::ReportRateInfo>(cx);
             state.load_current::<openlogi_core::hid::PointerSpeed>(cx);
             state.load_current::<openlogi_core::hid::SidetoneLevel>(cx);
+            state.load_current_microphone(cx);
             state.load_current::<openlogi_core::hid::ForceSensingInfo>(cx);
             state.load_current::<openlogi_core::hid::BacklightState>(cx);
             state.load_current::<openlogi_core::hid::EasySwitchHosts>(cx);
@@ -277,7 +283,8 @@ impl AppState {
     /// Build the state from a loaded config + enumerated inventories.
     ///
     /// The initial selection prefers [`Config::selected_device`] if it still
-    /// matches one of the paired devices; otherwise it falls back to index 0.
+    /// matches one of the paired devices; otherwise it falls back to index 0
+    /// until the saved device is listed ([`DeviceStore::refresh`]).
     #[must_use]
     pub fn new(sources: Sources<'_>) -> Self {
         let Sources {
@@ -290,7 +297,8 @@ impl AppState {
             ipc_commands,
         } = sources;
         let mut config = ConfigState::new(config, persistence);
-        let device_list = build_device_list(inventories, standalone, resolver, &config, cameras);
+        let device_list =
+            build_device_list(inventories, standalone, resolver, &config, cameras, &[]);
         // Before anything writes to the config — the first frame after a schema-5
         // upgrade is the earliest moment this can happen — because identities keyed off
         // a legacy `config_key` would leave a bare canonical entry beside the un-folded
@@ -298,30 +306,31 @@ impl AppState {
         let adopted = config.edit(|config| inventory::adopt_routes(config, &device_list));
         // Adoption re-keyed entries, so rebuild before reading the list again.
         let device_list = if adopted {
-            build_device_list(inventories, standalone, resolver, &config, cameras)
+            build_device_list(inventories, standalone, resolver, &config, cameras, &[])
         } else {
             device_list
         };
         // Record any device probed at launch so it survives the next cold start.
         let identities_changed =
             config.edit(|config| inventory::persist_identities(config, &device_list));
-        let current_device = pick_initial_device(&device_list, config.selected_device());
-        let current_record = device_list.get(current_device);
+        let devices = DeviceStore::new(device_list, config.selected_device());
+        let current_record = devices.current();
         let bindings = BindingState::new(
             &config,
             current_record.and_then(DeviceRecord::persistent_config_key),
             current_record.and_then(|record| GamingLayout::for_model_key(&record.model_key)),
         );
-        let receivers = receivers::build_receivers(inventories, &device_list);
+        let receivers = receivers::build_receivers(inventories, &devices.records);
         let mut state = Self {
             config,
             agent: AgentSession::default(),
-            devices: DeviceStore::new(device_list, current_device),
+            devices,
             receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
+            microphones: host_microphone::MicrophoneSession::default(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
             ipc_commands,

@@ -146,7 +146,13 @@ impl Device {
         let mut features = Vec::with_capacity(count as usize);
         for i in 1..=count {
             let i = FeatureIndex::new(i);
-            let info = read_feature_entry(&feature_set_feature, self.device_index, i).await?;
+            let info = read_feature_entry(
+                &feature_set_feature,
+                feature_set_info.version,
+                self.device_index,
+                i,
+            )
+            .await?;
             trace!(
                 index = self.device_index.get(),
                 slot = i.get(),
@@ -208,12 +214,13 @@ const FEATURE_READ_BACKOFF: Duration = Duration::from_millis(120);
 /// change the answer. Only transport failures are retried.
 async fn read_feature_entry(
     feature_set: &FeatureSetFeature,
+    feature_set_version: u8,
     device_index: DeviceIndex,
     index: FeatureIndex,
 ) -> Result<FeatureInformation, Hidpp20Error> {
     let mut last_error = None;
     for attempt in 1..=FEATURE_READ_ATTEMPTS {
-        let mut read = std::pin::pin!(feature_set.get_feature(index).fuse());
+        let mut read = std::pin::pin!(feature_set.get_feature(index, feature_set_version).fuse());
         let outcome = select! {
             result = read => Some(result),
             () = futures_timer::Delay::new(FEATURE_READ_TIMEOUT).fuse() => None,
@@ -267,9 +274,10 @@ mod tests {
                 FeatureIndex::new(0x01),
             );
 
-            let err = read_feature_entry(&feature_set, DeviceIndex::DIRECT, FeatureIndex::new(1))
-                .await
-                .unwrap_err();
+            let err =
+                read_feature_entry(&feature_set, 1, DeviceIndex::DIRECT, FeatureIndex::new(1))
+                    .await
+                    .unwrap_err();
 
             assert!(
                 matches!(err, Hidpp20Error::Channel(_)),

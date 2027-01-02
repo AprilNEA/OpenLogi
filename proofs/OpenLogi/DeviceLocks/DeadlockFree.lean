@@ -29,7 +29,7 @@ variable {Device Transport : Type*}
 /-- The rank of the lock that a step takes. A step that never waits ranks above every lock. -/
 def Op.rank : Op Device Transport → ℕ
   | .awaitSlot _ _ => 0
-  | .lock (.lighting _) | .lock (.disabledKeys _) => 1
+  | .lock (.lighting _) | .lock (.disabledKeys _) | .lock (.microphone _ _) => 1
   | .share _ | .own _ => 2
   | .lock (.setting _ _) => 3
   | .lock (.transport _) => 4

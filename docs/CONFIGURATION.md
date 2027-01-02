@@ -52,6 +52,14 @@ and are not saved. The sidetone submenu offers fixed steps; a level the app set
 between them, such as 40%, shows checked in its place but greyed out, because
 choosing the level the headset already holds would change nothing.
 
+The Audio tab's microphone controls are never saved here, and OpenLogi does not
+set them again when a microphone reconnects. A Yeti X has gain, mute, polar
+pattern, headphone volume and headphone blend. A Blue Yeti has gain, mute,
+headphone volume and mute, and mic monitoring; it is driven through macOS, so a
+change also shows in the system's sound settings. A Yeti X's own knobs and buttons change its settings without telling the
+computer, so the open tab reads them again every two seconds while its window
+is active.
+
 Schema versions newer than the running build are rejected before their fields
 are parsed. v1 binding maps and the v2–v3 gesture-owner layout migrate on load.
 The v3 physical-device-key transition cannot safely assign older model-scoped
@@ -74,6 +82,8 @@ v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 
 `schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
+
+At startup the app selects `selected_device`. Until that device is listed, the app falls back to the first listed device. The saved device takes the selection the first time it is listed, unless you select a device before that. Selecting the fallback counts as a choice and is saved. After that, a device that disconnects and comes back does not take the selection again.
 
 `[app_settings]` contains application-wide preferences:
 

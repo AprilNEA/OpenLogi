@@ -13,7 +13,11 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
-use openlogi_core::hid::{Dpi, PointerSpeed, SidetoneLevel, SmartShiftThreshold, TunableTorque};
+use openlogi_core::hid::{
+    Dpi, HeadphoneVolume, MicBlend, MicGain, PointerSpeed, SidetoneLevel, SmartShiftThreshold,
+    TunableTorque,
+};
+use openlogi_core::microphone::MilliDecibels;
 
 use crate::state::ConfigKey;
 
@@ -90,6 +94,51 @@ impl SliderUnit for SidetoneLevel {
 
     fn from_slider(raw: f32) -> Self {
         Self::clamped(u8::from_slider(raw))
+    }
+}
+
+/// A microphone gain rests on whole percents.
+impl SliderUnit for MicGain {
+    fn to_slider(self) -> f32 {
+        f32::from(self.percent())
+    }
+
+    fn from_slider(raw: f32) -> Self {
+        Self::clamped(u8::from_slider(raw))
+    }
+}
+
+impl SliderUnit for HeadphoneVolume {
+    fn to_slider(self) -> f32 {
+        f32::from(self.percent())
+    }
+
+    fn from_slider(raw: f32) -> Self {
+        Self::clamped(u8::from_slider(raw))
+    }
+}
+
+impl SliderUnit for MicBlend {
+    fn to_slider(self) -> f32 {
+        f32::from(self.percent())
+    }
+
+    fn from_slider(raw: f32) -> Self {
+        Self::clamped(u8::from_slider(raw))
+    }
+}
+
+impl SliderUnit for MilliDecibels {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a gain in dB fits f32 with room to spare"
+    )]
+    fn to_slider(self) -> f32 {
+        self.decibels() as f32
+    }
+
+    fn from_slider(raw: f32) -> Self {
+        Self::from_decibels(f64::from(raw)).unwrap_or_default()
     }
 }
 

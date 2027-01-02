@@ -12,16 +12,18 @@
 //! through the GUI update stream, because the state is synchronous and the
 //! runtime is the one place that turns an IPC reply into a state event.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, OnboardState,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, HostSlot, LightCommand,
+    MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
+use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
     PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict,
@@ -83,6 +85,7 @@ type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
 pub(super) struct PendingDelivery {
     publish: DeliveryPublisher,
     completion: Result<ReplyStatus, LinkLost>,
+    follows_state: bool,
 }
 
 impl PendingDelivery {
@@ -101,6 +104,11 @@ impl PendingDelivery {
         }
     }
 
+    /// [`Request::follows_state`] of the answer held here.
+    pub(super) const fn follows_state(&self) -> bool {
+        self.follows_state
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(
         transport: Result<(), LinkLost>,
@@ -109,6 +117,7 @@ impl PendingDelivery {
         Self {
             publish: Box::new(move |_mode, updates| publish(updates)),
             completion: transport.map(|()| ReplyStatus::Answered),
+            follows_state: false,
         }
     }
 }
@@ -120,6 +129,13 @@ pub(super) trait Request: Send + 'static {
         &self,
         client: &AgentClient,
     ) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send;
+
+    /// Whether the GUI must get the agent's state, read after `answer`, before
+    /// it gets `answer`. A snapshot already sent can be older or newer than the
+    /// write, and only a later read settles which value stands.
+    fn follows_state(_answer: &Self::Answer) -> bool {
+        false
+    }
 
     /// Consumes the request, so a reply channel it carries can be used.
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender);
@@ -166,6 +182,7 @@ pub(super) fn execute<R: Request>(
         };
         match result {
             Ok(answer) => PendingDelivery {
+                follows_state: R::follows_state(&answer),
                 publish: Box::new(move |mode, updates| match mode {
                     DeliveryMode::Normal => request.deliver(Ok(answer), updates),
                     DeliveryMode::Retired => request.deliver(Err(Unavailable), updates),
@@ -185,6 +202,7 @@ pub(super) fn execute<R: Request>(
                         request.deliver(Err(Unavailable), updates);
                     }),
                     completion,
+                    follows_state: false,
                 }
             }
         }
@@ -195,6 +213,20 @@ pub(super) fn execute<R: Request>(
 /// panel keeps retrying instead of latching "unsupported".
 fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Result<T, WriteError> {
     outcome.unwrap_or(Err(WriteError::AgentUnavailable))
+}
+
+/// Hand the GUI `answer`, the answer to the write numbered `write` on the
+/// microphone `device`. When the GUI no longer listens, the log says which
+/// answer was lost.
+fn deliver_microphone_answer(
+    updates: &UpdateSender,
+    device: impl Display,
+    write: WriteId,
+    answer: GuiUpdate,
+) {
+    if updates.send(answer).is_err() {
+        warn!(%device, ?write, "nobody received the answer to a microphone write");
+    }
 }
 
 fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable>) {
@@ -365,6 +397,179 @@ impl Request for SetSidetone {
     }
 }
 
+/// Write a microphone's input gain now, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the microphone confirms.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: MicGain,
+    pub key: ConfigKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: WriteId,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicGainWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
+    }
+}
+
+/// Mute or unmute a microphone now, answered as
+/// [`GuiUpdate::MicMuteWritten`] with the state the microphone confirms.
+pub struct SetMicMute {
+    pub route: DeviceRoute,
+    /// `true` mutes the microphone.
+    pub mute: bool,
+    pub key: ConfigKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: WriteId,
+}
+
+impl Request for SetMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_mute(context::current(), self.route.clone(), self.mute)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicMuteWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
+    }
+}
+
+/// Write a microphone's headphone volume now, answered as
+/// [`GuiUpdate::HeadphoneVolumeWritten`] with the volume the microphone
+/// confirms.
+pub struct SetHeadphoneVolume {
+    pub route: DeviceRoute,
+    pub volume: HeadphoneVolume,
+    pub key: ConfigKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: WriteId,
+}
+
+impl Request for SetHeadphoneVolume {
+    type Answer = Result<HeadphoneVolume, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_headphone_volume(context::current(), self.route.clone(), self.volume)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::HeadphoneVolumeWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
+    }
+}
+
+/// Write a microphone's blend now, answered as
+/// [`GuiUpdate::MicBlendWritten`] with the blend the microphone
+/// confirms.
+pub struct SetMicBlend {
+    pub route: DeviceRoute,
+    pub blend: MicBlend,
+    pub key: ConfigKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: WriteId,
+}
+
+impl Request for SetMicBlend {
+    type Answer = Result<MicBlend, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_blend(context::current(), self.route.clone(), self.blend)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicBlendWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
+    }
+}
+
+/// Select a microphone's polar pattern now, answered as
+/// [`GuiUpdate::MicPatternWritten`] with the pattern the microphone confirms.
+pub struct SetMicPattern {
+    pub route: DeviceRoute,
+    pub pattern: MicPattern,
+    pub key: ConfigKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: WriteId,
+}
+
+impl Request for SetMicPattern {
+    type Answer = Result<MicPattern, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_pattern(context::current(), self.route.clone(), self.pattern)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicPatternWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
+    }
+}
+
 /// Write the press force of a force-sensing button now, answered as
 /// [`GuiUpdate::ForceSensingWritten`] with what the device reads back.
 pub struct SetForceSensing {
@@ -523,6 +728,48 @@ impl Request for SetLight {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         report_light_result(updates, self.key, self.request_id, self.command, outcome);
+    }
+}
+
+/// One microphone control write, answered as a
+/// [`GuiUpdate::MicrophoneWritten`] with what the microphone read back.
+pub struct SetMicrophone {
+    pub id: String,
+    pub change: MicrophoneChange,
+    /// Which write this is, so its answer can be told from an older one's.
+    pub write: WriteId,
+}
+
+impl Request for SetMicrophone {
+    type Answer = Result<Microphone, MicrophoneError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_microphone(context::current(), self.id.clone(), self.change)
+            .await
+    }
+
+    /// The agent publishes a write before it answers it, so that state holds
+    /// the write and any later change made on the microphone. It publishes
+    /// nothing for a refusal.
+    fn follows_state(answer: &Self::Answer) -> bool {
+        answer.is_ok()
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(Err(error)) = &outcome {
+            warn!(%error, change = ?self.change, "agent rejected microphone change");
+        }
+        deliver_microphone_answer(
+            updates,
+            self.id.clone(),
+            self.write,
+            GuiUpdate::MicrophoneWritten {
+                id: self.id,
+                write: self.write,
+                result: outcome.ok(),
+            },
+        );
     }
 }
 
@@ -1007,6 +1254,11 @@ read_requests! {
     ReadReportRate: ReportRateInfo => read_report_rate,
     ReadPointerSpeed: PointerSpeed => read_pointer_speed,
     ReadSidetone: SidetoneLevel => read_sidetone,
+    ReadMicGain: MicGain => read_mic_gain,
+    ReadMicMute: bool => read_mic_mute,
+    ReadHeadphoneVolume: HeadphoneVolume => read_headphone_volume,
+    ReadMicPattern: MicPattern => read_mic_pattern,
+    ReadMicBlend: MicBlend => read_mic_blend,
     ReadForceSensing: ForceSensingInfo => read_force_sensing,
     ReadBacklight: BacklightState => read_backlight,
     ReadEasySwitchHosts: EasySwitchHosts => read_easy_switch_hosts,
@@ -1059,11 +1311,17 @@ commands! {
     SetLighting,
     SetLight,
     SetLightManualPower,
+    SetMicrophone,
     SetSmartShift,
     SetFnLock,
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMicGain,
+    SetMicMute,
+    SetHeadphoneVolume,
+    SetMicBlend,
+    SetMicPattern,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1073,6 +1331,11 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicGain,
+    ReadMicMute,
+    ReadHeadphoneVolume,
+    ReadMicBlend,
+    ReadMicPattern,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,
@@ -1097,8 +1360,95 @@ commands! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::io::{Read as _, Seek as _};
+    use std::sync::Arc;
+
     use super::*;
+
+    /// Everything `run` logs on this thread.
+    pub(in crate::services::ipc) fn logged(run: impl FnOnce()) -> String {
+        let log = Arc::new(tempfile::tempfile().expect("a temporary log"));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Arc::clone(&log))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let mut log = log.as_ref();
+        log.rewind().expect("the log is readable");
+        let mut text = String::new();
+        log.read_to_string(&mut text).expect("the log is text");
+        text
+    }
+
+    /// A microphone write whose answer reaches nobody leaves its control
+    /// waiting, so the log says which one.
+    #[test]
+    fn a_microphone_answer_nobody_receives_is_logged_with_its_device_and_write() {
+        let (updates, received) = mpsc::unbounded_channel();
+        drop(received);
+        let route = || DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf,
+        };
+        let key = || ConfigKey::legacy_model("yeti-x");
+        let sent: [WriteId; 6] = std::array::from_fn(|_| WriteId::next());
+        let log = logged(|| {
+            SetMicGain {
+                route: route(),
+                gain: MicGain::clamped(1),
+                key: key(),
+                write: sent[0],
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicMute {
+                route: route(),
+                mute: true,
+                key: key(),
+                write: sent[1],
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetHeadphoneVolume {
+                route: route(),
+                volume: HeadphoneVolume::clamped(1),
+                key: key(),
+                write: sent[2],
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicBlend {
+                route: route(),
+                blend: MicBlend::clamped(1),
+                key: key(),
+                write: sent[3],
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicPattern {
+                route: route(),
+                pattern: MicPattern::Cardioid,
+                key: key(),
+                write: sent[4],
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicrophone {
+                id: "blue-yeti".into(),
+                change: MicrophoneChange::Muted(true),
+                write: sent[5],
+            }
+            .deliver(Err(Unavailable), &updates);
+        });
+
+        for (write, device) in sent.into_iter().zip([
+            "yeti-x",
+            "yeti-x",
+            "yeti-x",
+            "yeti-x",
+            "yeti-x",
+            "blue-yeti",
+        ]) {
+            let lost = format!("device={device} write={write:?}");
+            assert!(log.contains(&lost), "no {lost:?} in {log:?}");
+        }
+    }
 
     #[test]
     fn a_pairing_command_the_agent_never_received_fails_the_window_out_of_waiting() {

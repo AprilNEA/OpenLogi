@@ -457,6 +457,51 @@ impl DeviceOp {
         .map_err(|_| WriteError::RequestTimedOut { operation: op })?
     }
 
+    /// For a write that a newer one replaces: it then writes nothing and answers
+    /// [`WriteError::WriteSuperseded`].
+    ///
+    /// Unlike in [`Self::run_in_turn`], the wait for the device's earlier writes
+    /// comes before the lease, so pairing never waits for a write that waits. The
+    /// lease must then come after the turn in every write of the setting. A
+    /// [`replay`] takes it first, so a setting that has one uses
+    /// [`Self::run_in_turn`].
+    pub(crate) async fn run_unless_superseded<W, WriteFut, T>(
+        self,
+        op: HidppOperation,
+        ticket: &WriteTicket,
+        write: W,
+    ) -> Result<T, WriteError>
+    where
+        W: FnOnce(SharedChannel) -> WriteFut,
+        WriteFut: Future<Output = Result<T, WriteError>>,
+    {
+        if !self.access.device_io.allows_io() {
+            return Err(WriteError::DeviceNotFound);
+        }
+        let turn = self.access.transport_turns.turn_for(&self.route);
+        let leased_transport = async {
+            let lease = self
+                .access
+                .receiver_access
+                .acquire_for_io(&self.route)
+                .await;
+            // The turn ends first, so the lease covers all of the I/O.
+            (turn.lock().await, lease)
+        };
+        ticket
+            .write_or(
+                leased_transport,
+                || {
+                    tokio::time::timeout(WRITE_TIMEOUT, async {
+                        write(self.reach(op).await?).await
+                    })
+                },
+                || async { Ok(Err(WriteError::WriteSuperseded { operation: op })) },
+            )
+            .await
+            .map_err(|_| WriteError::RequestTimedOut { operation: op })?
+    }
+
     /// For a write that must land after every earlier write of the same setting
     /// and must not be skipped (see [`WriteTicket::in_order`]).
     ///
@@ -2628,6 +2673,14 @@ mod tests {
                 operation: HidppOperation::WriteDpi
             })
         ));
+    }
+
+    #[test]
+    fn a_microphone_operation_ends_before_the_turn_that_runs_it() {
+        assert!(
+            openlogi_hid::MICROPHONE_OPERATION_BUDGET < WRITE_TIMEOUT,
+            "the turn would cut off a microphone operation that is still in its own budget"
+        );
     }
 
     #[tokio::test(start_paused = true)]

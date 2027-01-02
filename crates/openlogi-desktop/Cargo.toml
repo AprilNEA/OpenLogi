@@ -85,6 +85,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+# Only to read back what a failed delivery logs.
+tracing-subscriber = { workspace = true }
 
 [package.metadata.bundle]
 name = "OpenLogi"

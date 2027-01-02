@@ -45,8 +45,10 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend, MicGain, MicPattern, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, WriteError,
 };
+use openlogi_core::microphone::{Microphone, MicrophoneError};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
@@ -72,11 +74,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ReadForceSensing, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
+    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHeadphoneVolume, SetLight,
+    SetLightManualPower, SetLighting, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
+    SetMicrophone, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing,
+    StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +131,16 @@ pub enum GuiUpdate {
         command: LightCommand,
         /// Agent acceptance or typed device failure.
         result: Result<(), WriteError>,
+    },
+    /// What a microphone read back after a control write, or why it refused
+    /// it; `None` when the agent could not be reached. Answers
+    /// [`SetMicrophone`].
+    MicrophoneWritten {
+        /// The microphone that was written.
+        id: String,
+        /// The [`SetMicrophone::write`] this answers.
+        write: crate::state::WriteId,
+        result: Option<Result<Microphone, MicrophoneError>>,
     },
     /// Result of a guarded Disable Keys replacement.
     DisableKeysWriteResult {
@@ -203,6 +217,58 @@ pub enum GuiUpdate {
         write: crate::state::WriteId,
         /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
+    },
+    /// What a microphone confirms after a gain write the GUI asked for: the
+    /// gain it took, or the typed refusal. Answers [`SetMicGain`].
+    MicGainWritten {
+        /// The microphone that was written.
+        key: ConfigKey,
+        /// Which write this answers: [`SetMicGain::write`].
+        write: crate::state::WriteId,
+        /// The confirmed gain, or why the write did not land.
+        result: Result<MicGain, WriteError>,
+    },
+    /// What a microphone confirms after a mute write the GUI asked for:
+    /// whether it is muted now, or the typed refusal. Answers [`SetMicMute`].
+    MicMuteWritten {
+        /// The microphone that was written.
+        key: ConfigKey,
+        /// Which write this answers: [`SetMicMute::write`].
+        write: crate::state::WriteId,
+        /// The confirmed mute state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// What a microphone confirms after a headphone volume write the GUI
+    /// asked for: the volume it took, or the typed refusal. Answers
+    /// [`SetHeadphoneVolume`].
+    HeadphoneVolumeWritten {
+        /// The microphone that was written.
+        key: ConfigKey,
+        /// Which write this answers: [`SetHeadphoneVolume::write`].
+        write: crate::state::WriteId,
+        /// The confirmed volume, or why the write did not land.
+        result: Result<HeadphoneVolume, WriteError>,
+    },
+    /// What a microphone confirms after a blend write the GUI asked for: the
+    /// blend it took, or the typed refusal. Answers [`SetMicBlend`].
+    MicBlendWritten {
+        /// The microphone that was written.
+        key: ConfigKey,
+        /// Which write this answers: [`SetMicBlend::write`].
+        write: crate::state::WriteId,
+        /// The confirmed blend, or why the write did not land.
+        result: Result<MicBlend, WriteError>,
+    },
+    /// What a microphone confirms after a polar pattern write the GUI asked
+    /// for: the pattern it took, or the typed refusal. Answers
+    /// [`SetMicPattern`].
+    MicPatternWritten {
+        /// The microphone that was written.
+        key: ConfigKey,
+        /// Which write this answers: [`SetMicPattern::write`].
+        write: crate::state::WriteId,
+        /// The confirmed pattern, or why the write did not land.
+        result: Result<MicPattern, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers
@@ -361,7 +427,7 @@ async fn observe_loop(
         };
         match woken {
             Woken::Connection(ConnectionEvent::Observed(Ok(Some(snapshot)))) => {
-                let _ = update_tx.send(GuiUpdate::Snapshot(snapshot));
+                connection.publish_state(snapshot, update_tx);
             }
             // The agent's heartbeat or a stale observe reply.
             Woken::Connection(ConnectionEvent::Observed(Ok(None))) => {}
@@ -545,8 +611,9 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use openlogi_core::config::ConfigRevision;
+    use openlogi_core::config::{Config, ConfigRevision};
     use openlogi_core::hid::DeviceRoute;
+    use openlogi_core::microphone::MicrophoneChange;
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{
         AgentRequest, AgentResponse, AgentStatus, ChosenLight, ForegroundApps, InventoryHealth,
@@ -555,6 +622,9 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::services::assets::AssetResolver;
+    use crate::state::tests::host_microphone::{BLUE_YETI_ID, yeti};
+    use crate::state::{AppState, Sources};
 
     #[derive(Clone, Copy)]
     enum OnReload {
@@ -1471,7 +1541,7 @@ mod tests {
     }
 
     /// The tests tell snapshots apart by the camera flag.
-    fn snapshot(camera_active: bool) -> AgentSnapshot {
+    pub(super) fn snapshot(camera_active: bool) -> AgentSnapshot {
         AgentSnapshot {
             status: AgentStatus {
                 accessibility_granted: true,
@@ -1493,6 +1563,7 @@ mod tests {
             lights: Vec::new(),
             flow: openlogi_ipc::FlowStatus::default(),
             config_revision: openlogi_core::config::ConfigRevision::default(),
+            microphones: Vec::new(),
         }
     }
 
@@ -1740,6 +1811,136 @@ mod tests {
                 assert!(matches!(slow_answer, Err(WriteError::AmbiguousRawDevice)));
             }) => {}
         }
+    }
+
+    /// The snapshot between an unmute and its answer can be older than the
+    /// write. The panel must not call an open microphone muted until the next.
+    #[tokio::test(start_paused = true)]
+    async fn an_unmute_stays_shown_when_another_change_is_reported_before_its_answer() {
+        let shown = muted_shown_after_unmuting(DuringUnmute::CameraStarts).await;
+
+        assert!(shown.iter().all(|muted| *muted == Some(false)), "{shown:?}");
+    }
+
+    /// Someone presses the mute button before the app hears that its unmute
+    /// worked. No snapshot has reported the press yet.
+    #[tokio::test(start_paused = true)]
+    async fn a_mute_on_the_microphone_shows_as_soon_as_the_older_unmute_is_answered() {
+        let shown = muted_shown_after_unmuting(DuringUnmute::MuteButtonPressed).await;
+
+        assert_eq!(shown.last(), Some(&Some(true)), "{shown:?}");
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DuringUnmute {
+        /// Before the write, and the app gets a snapshot of it.
+        CameraStarts,
+        /// After the write.
+        MuteButtonPressed,
+    }
+
+    /// Unmute a muted microphone, and return whether the panel shows it muted
+    /// after each update up to the answer.
+    async fn muted_shown_after_unmuting(during: DuringUnmute) -> Vec<Option<bool>> {
+        let mut effects = ScriptedEffects::answering([Ok(muted_microphone_agent(during))]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
+        let shown = async {
+            let Some(GuiUpdate::Snapshot(muted)) = updates.recv().await else {
+                panic!("the agent reports its microphone first");
+            };
+            let _ = state.apply_agent_snapshot(&muted, &resolver, &[]);
+            let _ = state.select_device(0);
+            let _ = state.change_microphone(BLUE_YETI_ID, MicrophoneChange::Muted(false));
+            let mut shown = Vec::new();
+            loop {
+                let answered = match updates.recv().await {
+                    Some(GuiUpdate::Snapshot(snapshot)) => {
+                        let _ = state.apply_agent_snapshot(&snapshot, &resolver, &[]);
+                        false
+                    }
+                    Some(GuiUpdate::MicrophoneWritten { id, write, result }) => {
+                        let _ = state.apply_microphone_written(&id, write, result);
+                        true
+                    }
+                    _ => panic!("only snapshots and the answer were expected"),
+                };
+                let record = state.current_record().expect("the microphone's record");
+                let microphone = state.microphone_for(record).expect("still connected");
+                shown.push(microphone.controls.muted);
+                if answered {
+                    return shown;
+                }
+            }
+        };
+        tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => {
+                panic!("the loop ends only once the GUI hangs up")
+            }
+            shown = bounded("the answer to the unmute", shown) => shown,
+        }
+    }
+
+    /// Publishes each change as the real agent does: a write before its
+    /// answer. The observation that waits when the write lands is still on its
+    /// way when the answer arrives.
+    fn muted_microphone_agent(during: DuringUnmute) -> AgentClient {
+        let observation = |generation, camera_active, muted| Observation {
+            generation,
+            snapshot: AgentSnapshot {
+                microphones: vec![yeti(muted)],
+                ..snapshot(camera_active)
+            },
+        };
+        let (published, _) = tokio::sync::watch::channel(observation(1, false, true));
+        let published = Arc::new(published);
+        let camera_seen = Arc::new(tokio::sync::Notify::new());
+        in_memory_agent(
+            move |request| {
+                let published = Arc::clone(&published);
+                let camera_seen = Arc::clone(&camera_seen);
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::Observe { since: 0 } => {
+                            Ok(AgentResponse::Observe(published.borrow().clone()))
+                        }
+                        AgentRequest::Observe { since: 1 }
+                            if during == DuringUnmute::CameraStarts =>
+                        {
+                            let mut reports = published.subscribe();
+                            let camera = reports
+                                .wait_for(|state| state.snapshot.camera_active)
+                                .await
+                                .expect("the agent keeps publishing")
+                                .clone();
+                            Ok(AgentResponse::Observe(camera))
+                        }
+                        AgentRequest::Observe { .. } => {
+                            camera_seen.notify_one();
+                            std::future::pending().await
+                        }
+                        AgentRequest::SetMicrophone { .. } => {
+                            match during {
+                                DuringUnmute::CameraStarts => {
+                                    published.send_replace(observation(2, true, true));
+                                    camera_seen.notified().await;
+                                    published.send_replace(observation(3, true, false));
+                                }
+                                DuringUnmute::MuteButtonPressed => {
+                                    published.send_replace(observation(2, false, false));
+                                    published.send_replace(observation(3, false, true));
+                                }
+                            }
+                            Ok(AgentResponse::SetMicrophone(Ok(yeti(false))))
+                        }
+                        other => panic!("unexpected request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        )
     }
 
     #[tokio::test(start_paused = true)]

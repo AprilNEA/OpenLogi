@@ -237,7 +237,14 @@ pub(super) fn receiver_slot_label(record: &DeviceRecord) -> Option<SharedString>
     .then(|| tr!("device.receiver_slot_number", number => record.slot.to_string()))
 }
 
+///
+/// Webcams and USB microphones that the operating system drives have no HID++
+/// route. They only ever connect by a cable, so they name that instead.
 pub(super) fn connection_summary(record: &DeviceRecord) -> String {
+    if record.route.is_none() && matches!(record.kind, DeviceKind::Camera | DeviceKind::Microphone)
+    {
+        return tr!("device.usb").to_string();
+    }
     let route = route_label(record.route.as_ref(), record.receiver_brand);
     match receiver_slot_label(record) {
         Some(slot) => format!("{route} · {slot}"),

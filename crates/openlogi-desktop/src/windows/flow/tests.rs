@@ -108,6 +108,7 @@ fn snapshot() -> AgentSnapshot {
             edge_off: None,
         },
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        microphones: Vec::new(),
     }
 }
 

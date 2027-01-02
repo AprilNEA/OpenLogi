@@ -307,6 +307,26 @@ pub enum HidppOperation {
     ReadSidetone,
     /// Write the `0x8300` sidetone level.
     WriteSidetone,
+    /// Read the `0x8370` microphone gain.
+    ReadMicGain,
+    /// Write the `0x8370` microphone gain.
+    WriteMicGain,
+    /// Read the `0x8370` microphone mute.
+    ReadMicMute,
+    /// Write the `0x8370` microphone mute.
+    WriteMicMute,
+    /// Read the `0x8360` microphone headphone volume.
+    ReadHeadphoneVolume,
+    /// Write the `0x8360` microphone headphone volume.
+    WriteHeadphoneVolume,
+    /// Read the `0x8330` microphone polar pattern.
+    ReadMicPattern,
+    /// Write the `0x8330` microphone polar pattern.
+    WriteMicPattern,
+    /// Read the `0x8350` microphone blend.
+    ReadMicBlend,
+    /// Write the `0x8350` microphone blend.
+    WriteMicBlend,
 }
 
 /// Variant order is wire format because this travels inside [`WriteError`].

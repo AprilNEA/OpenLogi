@@ -11,8 +11,8 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    ForceSensingInfo, HeadphoneVolume, HostSlot, MicBlend, MicGain, MicPattern, OnboardState,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
@@ -28,6 +28,9 @@ use super::ipc::{
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
 };
+use microphone::MicMute;
+
+pub(crate) mod microphone;
 
 const ROOT: &str = "device-read";
 
@@ -70,6 +73,15 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     fn shown(_writes: &mut Self::Writes, reading: Arc<Self>) -> Arc<Self> {
         reading
+    }
+
+    /// `load` is every outcome of the query, while [`Self::shown`] sees only its
+    /// readings: a setting whose write stays shown over a failed read needs both.
+    fn projected(writes: &mut Self::Writes, load: Load<Arc<Self>>) -> Load<Arc<Self>> {
+        match load {
+            Load::Ready(reading) => Load::Ready(Self::shown(writes, reading)),
+            load => load,
+        }
     }
 
     /// Called before [`Self::changed`] goes out. `confirms` is the write the
@@ -408,6 +420,11 @@ pub(crate) struct DeviceReads {
     report_rate: Reads<ReportRateInfo>,
     pointer_speed: Reads<PointerSpeed>,
     sidetone: Reads<SidetoneLevel>,
+    mic_gain: Reads<MicGain>,
+    mic_mute: Reads<MicMute>,
+    headphone_volume: Reads<HeadphoneVolume>,
+    mic_blend: Reads<MicBlend>,
+    mic_pattern: Reads<MicPattern>,
     force_sensing: Reads<ForceSensingInfo>,
     backlight: Reads<BacklightState>,
     easy_switch: Reads<EasySwitchHosts>,
@@ -477,8 +494,9 @@ impl BacklightWrites {
 macro_rules! for_each_setting {
     ($setting:ident => $body:expr) => {
         for_each_setting!(@ $setting $body;
-            DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed
-            SidetoneLevel ForceSensingInfo BacklightState EasySwitchHosts OnboardState)
+            DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed SidetoneLevel
+            MicGain MicMute HeadphoneVolume MicBlend MicPattern ForceSensingInfo
+            BacklightState EasySwitchHosts OnboardState)
     };
     (@ $setting:ident $body:expr; $($read:ident)*) => {
         $({
@@ -650,10 +668,7 @@ impl DeviceReads {
         else {
             return false;
         };
-        let load = match load {
-            Load::Ready(reading) => Load::Ready(T::shown(&mut read.writes, reading)),
-            load => load,
-        };
+        let load = T::projected(&mut read.writes, load);
         if read.load == load && !T::REPORTS_UNCHANGED {
             return false;
         }
@@ -702,6 +717,7 @@ impl DeviceReads {
         }
         self.refresh::<FnLockState>(key);
         self.refresh::<SidetoneLevel>(key);
+        self.microphone_announced(key);
         self.refresh::<ReportRateInfo>(key);
         self.refresh::<PointerSpeed>(key);
         self.refresh::<ForceSensingInfo>(key);

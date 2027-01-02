@@ -40,7 +40,7 @@ fn keyboard_state(fn_lock: bool) -> (AppState, tokio::sync::mpsc::UnboundedRecei
     state_with_inventory(Config::default(), &[keyboard_inventory(fn_lock)])
 }
 
-pub(super) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
+pub(crate) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
     std::iter::from_fn(|| receiver.try_recv().ok()).collect()
 }
 

@@ -12,7 +12,7 @@ use super::{
     Camera, Capabilities, DeviceIdentity, DeviceKind, DeviceModelInfo, DeviceRecord,
     DeviceTransports, Link, Presence, adopt_transient_record, append_offline_known,
     build_device_list, direct_key_prefix, effective_kind, fold_by_inventory_key, offline_record,
-    pick_initial_device,
+    saved_device_index,
 };
 use crate::state::inventory::adopt_routes;
 use openlogi_core::hid::{DeviceRoute, Dpi, ReceiverBrand};
@@ -135,7 +135,7 @@ fn cabled_inventory() -> DeviceInventory {
 /// prior-selection carry-over) is deliberately not reproduced.
 fn records_from(config: &Config, inventories: &[DeviceInventory]) -> Vec<DeviceRecord> {
     let resolver = AssetResolver::new();
-    let list = build_device_list(inventories, &[], &resolver, config, &[]);
+    let list = build_device_list(inventories, &[], &resolver, config, &[], &[]);
     fold_by_inventory_key(list).into_values().collect()
 }
 
@@ -312,7 +312,7 @@ fn a_receiver_paired_device_still_reads_its_pre_upgrade_entry() {
 fn adoption_folds_the_pre_upgrade_entry_and_converges() {
     let mut config = receiver_only_config();
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[]);
+    let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[], &[]);
     assert!(adopt_routes(&mut config, &list), "the fold is a change");
 
     assert_eq!(
@@ -324,7 +324,7 @@ fn adoption_folds_the_pre_upgrade_entry_and_converges() {
         !config.devices.contains_key("receiver:82839805:slot:1"),
         "the legacy entry is consumed"
     );
-    let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[]);
+    let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[], &[]);
     assert_eq!(
         list[0].config_key,
         ConfigKey::legacy_model("unit:6be9d300"),
@@ -376,6 +376,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
         &AssetResolver::new(),
         &Config::default(),
         &[],
+        &[],
     );
 
     assert_eq!(list.len(), 1);
@@ -392,7 +393,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
 fn no_model_info_uses_receiver_slot_as_config_key() {
     let inv = inventory_with(vec![paired_device_no_model_info(1, Some(0x4076))]);
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
+    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[], &[]);
     assert_eq!(list.len(), 1);
     assert_eq!(
         list[0].config_key,
@@ -407,7 +408,7 @@ fn no_model_info_uses_receiver_slot_as_config_key() {
 fn no_model_info_falls_back_to_slot_when_no_wpid() {
     let inv = inventory_with(vec![paired_device_no_model_info(3, None)]);
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
+    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[], &[]);
     assert_eq!(list.len(), 1);
     assert_eq!(
         list[0].config_key,
@@ -422,7 +423,7 @@ fn no_model_info_display_name_falls_back_to_slot() {
     rust_i18n::set_locale("en");
     let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
+    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[], &[]);
     assert_eq!(list[0].display_name, "Slot 2");
 }
 
@@ -439,7 +440,7 @@ fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
         },
     );
 
-    let list = build_device_list(&[inv], &[], &AssetResolver::new(), &config, &[]);
+    let list = build_device_list(&[inv], &[], &AssetResolver::new(), &config, &[], &[]);
 
     assert_eq!(list[0].display_name, "Office keyboard");
     assert_eq!(list[0].model_name, "Slot 2");
@@ -539,6 +540,7 @@ fn zero_unit_direct_inventory_is_transient() {
         &resolver,
         &Config::default(),
         &[],
+        &[],
     );
 
     assert_eq!(list.len(), 1);
@@ -608,11 +610,11 @@ fn persisted_selection_does_not_target_transient_identity() {
     let list = vec![stable, transient];
 
     assert_eq!(
-        pick_initial_device(
+        saved_device_index(
             &list,
-            Some(&ConfigKey::legacy_model("direct:046d:b023:unit:00000000"))
+            &ConfigKey::legacy_model("direct:046d:b023:unit:00000000")
         ),
-        0
+        None
     );
 }
 
@@ -803,7 +805,7 @@ fn webcams_are_appended_as_camera_records() {
         max_fps: Some(60),
     };
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[camera]);
+    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[camera], &[]);
 
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].kind, DeviceKind::Camera);
@@ -835,7 +837,7 @@ fn webcam_without_serial_uses_model_scoped_key() {
         max_fps: None,
     };
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[camera]);
+    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[camera], &[]);
     // Port-stable even without a serial: settings follow the model, not the
     // OS capture id (which embeds the USB location on macOS/Windows).
     assert_eq!(
@@ -864,8 +866,8 @@ fn webcam_config_key_survives_a_usb_port_change() {
         ..port_a.clone()
     };
     let resolver = AssetResolver::new();
-    let a = build_device_list(&[], &[], &resolver, &Config::default(), &[port_a]);
-    let b = build_device_list(&[], &[], &resolver, &Config::default(), &[port_b]);
+    let a = build_device_list(&[], &[], &resolver, &Config::default(), &[port_a], &[]);
+    let b = build_device_list(&[], &[], &resolver, &Config::default(), &[port_b], &[]);
     assert_eq!(a[0].config_key, b[0].config_key);
     assert_eq!(a[0].record_key(), b[0].record_key());
     assert_ne!(a[0].camera, b[0].camera);
@@ -887,7 +889,7 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
         ..a.clone()
     };
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[a, b]);
+    let list = build_device_list(&[], &[], &resolver, &Config::default(), &[a, b], &[]);
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].config_key, list[1].config_key);
     assert_eq!(

@@ -445,6 +445,191 @@ fn resolves_standalone_registry_model_without_synthetic_hidpp_info() {
     assert_eq!(asset.image_size, ImageSize::new(396, 396));
 }
 
+/// G HUB's own depots key their manifest by the depot name, not the model ID
+/// the index lists (the Yeti's `yeti_classic` for model `0ab7`), and ship a
+/// capitalised `Front.png`. The render the depot sync fetched must resolve.
+#[test]
+fn resolves_a_standalone_render_the_manifest_keys_by_depot_name() {
+    let root = tempfile::tempdir().expect("create temp dir");
+    let depot = root.path().join("yeti_classic");
+    std::fs::create_dir_all(&depot).expect("create depot dir");
+    std::fs::write(
+        depot.join("manifest.json"),
+        r#"{"devices":[{"modelId":"yeti_classic","resources":[{"key":"device_image","src":"Front.png"}]}],"resources":[]}"#,
+    )
+    .expect("write manifest");
+    std::fs::write(depot.join("Front.png"), png_header(350, 350)).expect("write front");
+
+    let index = index_of(
+        "yeti_classic",
+        DeviceEntry {
+            model_id: "0ab7".into(),
+            model_ids: vec!["0ab7".into()],
+            display_name: "Yeti".into(),
+            kind: "MICROPHONE".into(),
+            asset_path: "v1/devices/yeti_classic/".into(),
+            files: vec![],
+        },
+    );
+    let resolver = resolver_over(&[root.path()], Some(index));
+
+    let asset = resolver
+        .resolve_registry_model("0ab7")
+        .expect("the depot-keyed render should resolve");
+    assert_eq!(asset.display_name, "Yeti");
+    assert_eq!(asset.kind, Some(DeviceKind::Microphone));
+    assert_eq!(asset.image_path, depot.join("Front.png"));
+}
+
+/// One depot that lists two models and maps each to its own render, neither of
+/// them a baseline `front*.png`: the registry index and the files it hashes.
+fn two_model_depot() -> (serde_json::Value, [(&'static str, Vec<u8>); 3]) {
+    let files = [
+        (
+            "manifest.json",
+            br#"{"devices":[
+                {"modelId":"c903","resources":[{"key":"device_image","src":"black.png"}]},
+                {"modelId":"c904","resources":[{"key":"device_image","src":"white.png"}]}
+            ]}"#
+            .to_vec(),
+        ),
+        ("black.png", png_header(120, 240)),
+        ("white.png", png_header(130, 260)),
+    ];
+    let listed: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| {
+            serde_json::json!({
+                "name": name,
+                "sha256": openlogi_assets::sha256_hex(bytes),
+                "bytes": bytes.len(),
+            })
+        })
+        .collect();
+    let index = serde_json::json!({
+        "schema_version": 1,
+        "devices": {
+            "litra_beam_lx": {
+                "modelId": "c903",
+                "modelIds": ["c903", "c904"],
+                "displayName": "Litra Beam LX",
+                "type": "ILLUMINATION_LIGHT",
+                "asset_path": "v1/devices/litra_beam_lx/",
+                "files": listed,
+            },
+        },
+    });
+    (index, files)
+}
+
+#[test]
+fn each_standalone_model_of_a_shared_depot_resolves_its_own_render() {
+    let root = tempfile::tempdir().expect("create temp dir");
+    let depot = root.path().join("litra_beam_lx");
+    std::fs::create_dir_all(&depot).expect("create depot dir");
+    let (index, files) = two_model_depot();
+    for (name, bytes) in files {
+        std::fs::write(depot.join(name), bytes).expect("write depot file");
+    }
+    let index = serde_json::from_value(index).expect("parse index");
+    let resolver = resolver_over(&[root.path()], Some(index));
+
+    let [secondary, primary] = ["c904", "c903"].map(|model_id| {
+        resolver
+            .resolve_registry_model(model_id)
+            .expect("each listed model should resolve")
+            .image_path
+    });
+
+    assert_eq!(secondary, depot.join("white.png"));
+    assert_eq!(primary, depot.join("black.png"));
+}
+
+/// Starts with no cache, so the render on screen is the one the sync chose.
+/// Runs in a child process because the sync writes to the per-user cache root,
+/// which only the environment can move.
+#[test]
+fn an_empty_cache_downloads_only_the_requested_standalone_models_render() {
+    const TEST: &str = "services::assets::tests::an_empty_cache_downloads_only_the_requested_standalone_models_render";
+    const CHILD: &str = "OPENLOGI_EMPTY_ASSET_CACHE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let data = tempfile::tempdir().expect("isolated data home");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("XDG_DATA_HOME", data.path())
+            .env_remove(openlogi_core::env::FORCE_DEPOT)
+            .output()
+            .expect("run the isolated sync");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // `--exact` with a stale name runs nothing and still succeeds.
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let (index, files) = two_model_depot();
+    let mut served = HashMap::from([("/index.json".to_owned(), index.to_string().into_bytes())]);
+    served.extend(files.map(|(name, bytes)| (format!("/v1/devices/litra_beam_lx/{name}"), bytes)));
+    let (base, requests) = serve(served);
+
+    let registry = sync::load_registry(Some(openlogi_assets::AssetSource::Override(base)))
+        .expect("load index");
+    let target = sync::AssetTarget::Standalone {
+        registry_model_id: "c904".into(),
+    };
+    sync::sync_target(&registry, &target).expect("sync the requested model");
+    let asset = AssetResolver::new().resolve_registry_model("c904");
+
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [
+            "/index.json",
+            "/v1/devices/litra_beam_lx/manifest.json",
+            "/v1/devices/litra_beam_lx/white.png",
+        ]
+    );
+    assert_eq!(
+        asset.map(|asset| asset.image_path),
+        Some(user_cache_root().join("litra_beam_lx").join("white.png"))
+    );
+}
+
+/// Serve `files` by URL path on a loopback port until the process exits.
+/// Returns the base URL and every path requested, in order.
+fn serve(files: HashMap<String, Vec<u8>>) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().expect("local address"));
+    let (requested, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("accept");
+            let head: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(|line| line.expect("read request"))
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let path = head[0].split(' ').nth(1).expect("request path").to_owned();
+            let (status, body) = files
+                .get(&path)
+                .map_or(("404 Not Found", &[][..]), |body| ("200 OK", body));
+            requested.send(path).expect("record request");
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .and_then(|()| stream.write_all(body))
+            .expect("write response");
+        }
+    });
+    (base, requests)
+}
+
 #[test]
 fn standalone_registry_lookup_does_not_cross_model_depots() {
     let root = tempfile::tempdir().expect("create temp dir");

@@ -52,6 +52,8 @@ pub(crate) enum StateEvent {
     ReportRateChanged(ConfigKey),
     PointerSpeedChanged(ConfigKey),
     SidetoneChanged(ConfigKey),
+    /// The microphone's gain or mute read landed or changed.
+    MicrophoneChanged(ConfigKey),
     ForceSensingChanged(ConfigKey),
     BacklightChanged(ConfigKey),
     EasySwitchChanged(ConfigKey),
@@ -59,6 +61,9 @@ pub(crate) enum StateEvent {
     OnboardChanged(ConfigKey),
     LightingChanged(ConfigKey),
     CameraChanged,
+    /// A microphone came or went, one of its controls read differently, or a
+    /// write to it was refused.
+    HostMicrophonesChanged,
     #[cfg_attr(
         not(any(target_os = "macos", test)),
         expect(
@@ -88,6 +93,7 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::MicrophoneChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -102,6 +108,7 @@ impl StateEvent {
             | Self::DeviceRemovalFailed { .. }
             | Self::StalePairingRemovalFailed { .. }
             | Self::CameraChanged
+            | Self::HostMicrophonesChanged
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
             | Self::FlowChanged
@@ -236,6 +243,7 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
@@ -243,6 +251,7 @@ impl AppState {
             | StateEvent::OnboardChanged(_)
             | StateEvent::LightingChanged(_)
             | StateEvent::CameraChanged
+            | StateEvent::HostMicrophonesChanged
             | StateEvent::CameraPermissionChanged
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::SettingsChanged

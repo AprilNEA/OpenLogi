@@ -18,6 +18,10 @@ fn matches_usb_ble_and_keyboard_hidpp_collections() {
         page: 0xff43,
         id: 0x1a02
     })); // wired MX Creative Keypad
+    assert!(is_hidpp_long_collection(HidUsage {
+        page: 0xff43,
+        id: 0x0702
+    })); // wired USB microphone (Yeti X)
     assert!(!is_hidpp_long_collection(HidUsage {
         page: 0x0001,
         id: 0x0002
@@ -40,6 +44,19 @@ fn wired_keypad_collection_is_a_hidpp_candidate() {
         },
         false
     ));
+}
+
+#[test]
+fn yeti_x_matches_only_its_long_collection() {
+    // Yeti X (046d:0aaf) interface 3, from its report descriptor (#786): three
+    // HID++ collections on 0xFF43 plus a vendor 0xFFFF collection. Only the
+    // long one may match, so the interface yields one HID++ node.
+    let matches =
+        |page, id| is_hidpp_candidate(UsbId::logitech(0x0aaf), HidUsage { page, id }, false);
+    assert!(matches(0xff43, 0x0702)); // long, id 0x11
+    assert!(!matches(0xff43, 0x0701)); // short, id 0x10
+    assert!(!matches(0xff43, 0x0704)); // very long, id 0x12
+    assert!(!matches(0xffff, 0x0001)); // vendor, id 0x01
 }
 
 #[test]
@@ -82,6 +99,10 @@ fn only_ble_collection_is_long_only() {
         page: 0xff43,
         id: 0x1a02
     })); // wired MX Creative Keypad carries both
+    assert!(!is_long_only_collection(HidUsage {
+        page: 0xff43,
+        id: 0x0702
+    })); // Yeti X interface carries the short report
     assert!(!is_long_only_collection(HidUsage {
         page: 0x0001,
         id: 0x0002

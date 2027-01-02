@@ -1,0 +1,29 @@
+# Owner: openlogi_core::microphone::MicrophoneControls — apply() for what a
+# MicrophoneChange asks for, adopt() for what a read-back says about it.
+id: core-microphone-change-owner
+language: rust
+severity: error
+message: Put a MicrophoneChange into MicrophoneControls with MicrophoneControls::apply() or adopt(); do not map its variants onto the controls' fields here.
+note: |
+  The mock agent kept its own copy of apply(), with the clamping and the
+  missing-control refusal, so a change to either rule would have left the GUI
+  developed against a microphone that no longer behaves like the real one. See
+  "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/microphone.rs
+# Only an arm that writes a control counts. The audio backend matches the same
+# variants to find a control's CoreAudio property, and a view may read a field.
+rule:
+  kind: match_arm
+  all:
+    - has:
+        field: pattern
+        regex: '\bMicrophoneChange::'
+    - has:
+        field: value
+        any:
+          - regex: '&mut\s[\w.\s]*\.(gain|muted|headphone_volume|headphones_muted|monitoring|monitoring_level)\b'
+          - regex: '\.(gain|muted|headphone_volume|headphones_muted|monitoring|monitoring_level)(\.\w+)*\s*=[^=]'
+          - regex: '\.(gain|muted|headphone_volume|headphones_muted|monitoring|monitoring_level)\s*\.(as_mut|insert|replace)\b'

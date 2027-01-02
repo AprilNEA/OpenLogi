@@ -1,7 +1,7 @@
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
-use crate::state::SidetoneLoad;
+use crate::state::load::SidetoneLoad;
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel};
 
 fn level(raw: u8) -> SidetoneLevel {

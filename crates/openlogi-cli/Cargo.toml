@@ -19,6 +19,7 @@ openlogi-hid = { path = "../openlogi-hid", version = "0.9.1" }
 openlogi-camera = { path = "../openlogi-camera", version = "0.9.1" }
 openlogi-assets = { path = "../openlogi-assets", version = "0.9.1" }
 openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.1" }
+openlogi-audio = { path = "../openlogi-audio", version = "0.9.1" }
 tarpc = { workspace = true }
 png = "0.17"
 clap = { workspace = true }
