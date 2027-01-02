@@ -1024,6 +1024,25 @@ fn onboard_memory_and_report_rate_roundtrip() {
 }
 
 #[test]
+fn g305_x_superlight_enters_host_mode_for_a_custom_dpi_button() {
+    let key = ConfigKey::legacy_model("20b046");
+    let layout = crate::binding::GamingLayout::for_model_key("20b046");
+    let mut cfg = Config::default();
+    assert_eq!(cfg.device(&key).effective_onboard_memory(layout), None);
+    cfg.edit_device(&key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::G6, Binding::Single(Action::Copy));
+    });
+    assert_eq!(
+        write_and_read(&cfg)
+            .device(&key)
+            .effective_onboard_memory(layout),
+        Some(OnboardMemory::Off)
+    );
+}
+
+#[test]
 fn host_mode_is_implied_only_by_host_only_buttons_or_report_rate() {
     let layout = Some(&G502_LIGHTSPEED);
     let mut cfg = Config::default();

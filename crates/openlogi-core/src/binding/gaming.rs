@@ -11,7 +11,7 @@ use crate::device::Capabilities;
 pub struct Slot {
     /// The button on the slot.
     pub button: ButtonId,
-    /// Whether the slot sends nothing in host mode unless captured.
+    /// Whether OpenLogi must silence the HID report and handle this slot in host mode.
     pub host_silent: bool,
     /// Set for a button whose stock function differs per model. `None` takes
     /// [`default_binding`](super::default_binding).
@@ -39,8 +39,7 @@ impl Slot {
         }
     }
 
-    /// A slot that host mode silences. OpenLogi performs `stock` while it captures
-    /// the button.
+    /// A slot OpenLogi captures in host mode to perform its model-specific action.
     #[must_use]
     pub const fn stock(button: ButtonId, stock: Action) -> Self {
         Self {
@@ -61,6 +60,23 @@ pub struct GamingLayout {
     /// Stock DPI levels, used until the user sets presets.
     pub stock_dpi_presets: &'static [u16],
 }
+
+/// G305 X SUPERLIGHT, reported as G304 X SUPERLIGHT over Bluetooth. The
+/// measured mapping is `01 02 03 04 05 06`: host capture must mute HID 6
+/// so a press behind the wheel does not also send a mouse click.
+pub const G305_X_SUPERLIGHT: GamingLayout = GamingLayout {
+    model_keys: &["20b046"],
+    slots: &[
+        Slot::native(ButtonId::LeftClick),
+        Slot::native(ButtonId::RightClick),
+        Slot::native(ButtonId::MiddleClick),
+        Slot::native(ButtonId::Back),
+        Slot::native(ButtonId::Forward),
+        Slot::stock(ButtonId::G6, Action::CycleDpiPresets),
+    ],
+    // Use the same host fallback as the other layouts until factory levels are verified.
+    stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
+};
 
 /// G502 LIGHTSPEED (wpid `0x407f`). The extended model id tells the colours
 /// apart: `0` is the black unit dumped in #1729, `2` the purple one from
@@ -127,7 +143,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G305_X_SUPERLIGHT, &G502_LIGHTSPEED, &G903_LIGHTSPEED];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -319,6 +335,35 @@ mod tests {
             Some(Action::NextDpiPreset)
         );
         assert_eq!(layout.stock_action(ButtonId::WheelTiltLeft), None);
+    }
+
+    #[test]
+    fn g305_x_superlight_maps_the_six_bluetooth_slots() {
+        let layout = GamingLayout::for_model_key("20b046").expect("G304 X SUPERLIGHT");
+        assert_eq!(
+            layout.buttons().collect::<Vec<_>>(),
+            [
+                ButtonId::LeftClick,
+                ButtonId::RightClick,
+                ButtonId::MiddleClick,
+                ButtonId::Back,
+                ButtonId::Forward,
+                ButtonId::G6,
+            ]
+        );
+        assert_eq!(layout.button_for_g_number(7), None);
+        assert_eq!(
+            layout
+                .remappable()
+                .filter(|&b| layout.needs_host_mode(b))
+                .collect::<Vec<_>>(),
+            [ButtonId::G6]
+        );
+        assert_eq!(
+            layout.stock_action(ButtonId::G6),
+            Some(Action::CycleDpiPresets)
+        );
+        assert_eq!(GamingLayout::for_model_key("0b046"), None);
     }
 
     #[test]
