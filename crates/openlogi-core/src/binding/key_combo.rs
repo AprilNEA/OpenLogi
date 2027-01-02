@@ -92,7 +92,7 @@ impl KeyboardUsage {
             0x62 => "Numpad0".to_string(),
             0x63 => "NumpadDecimal".to_string(),
             0x67 => "NumpadEquals".to_string(),
-            0x68..=0x6f => format!("F{}", code - 0x68 + 13),
+            0x68..=0x73 => format!("F{}", code - 0x68 + 13),
             _ => format!("Usage 0x{code:02X}"),
         }
     }
@@ -110,7 +110,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f
+        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x73
     ) {
         Ok(())
     } else {
@@ -322,7 +322,7 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
     {
         match number {
             1..=12 => 0x3a + number - 1,
-            13..=20 => 0x68 + number - 13,
+            13..=24 => 0x68 + number - 13,
             _ => return Err(KeyComboParseError::UnknownToken(token.to_string())),
         }
     } else if let Some(keypad) = lowercase.strip_prefix("numpad") {
@@ -477,6 +477,23 @@ mod tests {
             .expect("valid shortcut failed");
         assert!(combo.has_option());
         assert_eq!(combo.rendered_label(), "Alt+PrintScreen");
+    }
+
+    /// F21–F24 parse as platform-neutral usages: Linux injects
+    /// KEY_F21..KEY_F24, Windows maps VK_F21..VK_F24, and macOS, which defines
+    /// no keycodes past kVK_F20, warns and ignores the press.
+    #[test]
+    fn parses_f13_through_f24_and_rejects_f25() {
+        for (name, code) in [("F13", 0x68), ("F20", 0x6f), ("F21", 0x70), ("F24", 0x73)] {
+            let combo = name.parse::<KeyCombo>().expect("function key must parse");
+            assert_eq!(combo.key().code(), code, "{name}");
+            assert_eq!(combo.rendered_label(), name, "{name}");
+            assert_eq!(combo.key().ascii_char(), None, "{name}");
+        }
+        assert!(matches!(
+            "F25".parse::<KeyCombo>(),
+            Err(KeyComboParseError::UnknownToken(_))
+        ));
     }
 
     /// A key added to one of the three tables cannot be saved under a name the

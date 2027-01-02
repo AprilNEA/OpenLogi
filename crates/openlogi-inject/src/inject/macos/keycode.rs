@@ -182,10 +182,13 @@ mod tests {
     use super::{hid_usage_to_macos, keys, macos_to_hid_usage, pressed_usage, read_by_macos};
     use crate::inject::macos::keyboard_layout::typing_keys;
 
+    /// F21–F24 (usages 0x70–0x73) have no macOS keycodes — macOS defines none
+    /// past kVK_F20 — so that backend warns and ignores them; every other
+    /// supported usage must round-trip.
     #[test]
     fn every_shortcut_usage_round_trips() {
         for code in 0..=u8::MAX {
-            if KeyboardUsage::try_new(code).is_err() {
+            if KeyboardUsage::try_new(code).is_err() || (0x70..=0x73).contains(&code) {
                 continue;
             }
             let vk = hid_usage_to_macos(code)

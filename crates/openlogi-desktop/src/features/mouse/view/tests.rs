@@ -325,7 +325,7 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     );
 
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
-    press(cx, "f21");
+    press(cx, "f25");
     view.read_with(cx, |view, _| {
         assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
     });
@@ -779,7 +779,7 @@ fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut Tes
             .is_some()
     );
 
-    cx.simulate_keystrokes("f21");
+    cx.simulate_keystrokes("f25");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     view.read_with(cx, |view, _| {
         assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));

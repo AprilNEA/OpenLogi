@@ -51,6 +51,7 @@ fn a_key_press_records_its_modifiers_and_key() {
     assert_eq!(record("alt-f4"), chord("Alt+F4"));
     assert_eq!(record("backspace"), chord("Backspace"));
     assert_eq!(record("a"), chord("A"));
+    assert_eq!(record("f24"), chord("F24"));
     let logo = if cfg!(target_os = "macos") {
         "Cmd+W"
     } else {
@@ -63,7 +64,7 @@ fn a_key_press_records_its_modifiers_and_key() {
 fn escape_alone_cancels_and_a_key_a_shortcut_cannot_send_is_unsupported() {
     assert_eq!(record("escape"), Recording::Cancelled);
     assert_eq!(record("shift-escape"), chord("Shift+Escape"));
-    assert_eq!(record("f21"), Recording::Unsupported);
+    assert_eq!(record("f25"), Recording::Unsupported);
 }
 
 /// #2121: Cmd+Shift+] arrives as Cmd+`}` on US layouts, and Cmd+Shift+7 as

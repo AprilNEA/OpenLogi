@@ -1161,7 +1161,7 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         0x1e..=0x26 => Some(u16::from(b'1' + usage - 0x1e)),
         0x27 => Some(u16::from(b'0')),
         0x3a..=0x45 => Some(0x70 + u16::from(usage - 0x3a)),
-        0x68..=0x6f => Some(0x7c + u16::from(usage - 0x68)),
+        0x68..=0x73 => Some(0x7c + u16::from(usage - 0x68)),
         // windows::Key::for_usage preserves keypad Enter's extended prefix;
         // VK_RETURN alone cannot distinguish it from the main Enter.
         0x28 | 0x58 => Some(0x0d),
@@ -1853,6 +1853,8 @@ mod tests {
         assert_eq!(hid_usage_to_windows(0x1e), Some(0x31)); // 1
         assert_eq!(hid_usage_to_windows(0x3a), Some(0x70)); // F1
         assert_eq!(hid_usage_to_windows(0x6f), Some(0x83)); // F20
+        assert_eq!(hid_usage_to_windows(0x70), Some(0x84)); // F21
+        assert_eq!(hid_usage_to_windows(0x73), Some(0x87)); // F24
         assert_eq!(hid_usage_to_windows(0x50), Some(0x25)); // Left
         assert_eq!(hid_usage_to_windows(0x2c), Some(0x20)); // Space
         assert_eq!(hid_usage_to_windows(0x33), Some(0xba)); // Semicolon

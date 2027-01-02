@@ -559,6 +559,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_F9,  KeyCode::KEY_F10, KeyCode::KEY_F11, KeyCode::KEY_F12,
     KeyCode::KEY_F13, KeyCode::KEY_F14, KeyCode::KEY_F15, KeyCode::KEY_F16,
     KeyCode::KEY_F17, KeyCode::KEY_F18, KeyCode::KEY_F19, KeyCode::KEY_F20,
+    KeyCode::KEY_F21, KeyCode::KEY_F22, KeyCode::KEY_F23, KeyCode::KEY_F24,
     KeyCode::KEY_SYSRQ,
     KeyCode::KEY_PLAYPAUSE, KeyCode::KEY_NEXTSONG, KeyCode::KEY_PREVIOUSSONG,
     KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE, KeyCode::KEY_MICMUTE,
@@ -877,7 +878,7 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         KeyCode::KEY_9,
         KeyCode::KEY_0,
     ];
-    const FUNCTIONS: [KeyCode; 20] = [
+    const FUNCTIONS: [KeyCode; 24] = [
         KeyCode::KEY_F1,
         KeyCode::KEY_F2,
         KeyCode::KEY_F3,
@@ -898,12 +899,16 @@ fn hid_usage_to_linux(usage: u8) -> Option<KeyCode> {
         KeyCode::KEY_F18,
         KeyCode::KEY_F19,
         KeyCode::KEY_F20,
+        KeyCode::KEY_F21,
+        KeyCode::KEY_F22,
+        KeyCode::KEY_F23,
+        KeyCode::KEY_F24,
     ];
     match usage {
         0x04..=0x1d => LETTERS.get(usize::from(usage - 0x04)).copied(),
         0x1e..=0x27 => DIGITS.get(usize::from(usage - 0x1e)).copied(),
         0x3a..=0x45 => FUNCTIONS.get(usize::from(usage - 0x3a)).copied(),
-        0x68..=0x6f => FUNCTIONS.get(usize::from(usage - 0x68 + 12)).copied(),
+        0x68..=0x73 => FUNCTIONS.get(usize::from(usage - 0x68 + 12)).copied(),
         0x28 => Some(KeyCode::KEY_ENTER),
         0x29 => Some(KeyCode::KEY_ESC),
         0x2a => Some(KeyCode::KEY_BACKSPACE),
@@ -1681,6 +1686,25 @@ mod tests {
     };
     use crate::inject::tests::NoLayout;
     use crate::inject::{HeldKey, HeldOutput, HoldTransition, KeyPhase};
+
+    /// F21–F24 are usages 0x70–0x73; evdev names them KEY_F21..KEY_F24 and the
+    /// virtual device must register them or the kernel drops their events.
+    #[test]
+    fn f21_through_f24_map_and_are_registered() {
+        for (usage, code) in [
+            (0x70, KeyCode::KEY_F21),
+            (0x71, KeyCode::KEY_F22),
+            (0x72, KeyCode::KEY_F23),
+            (0x73, KeyCode::KEY_F24),
+        ] {
+            assert_eq!(hid_usage_to_linux(usage), Some(code), "usage {usage:#04x}");
+            assert!(
+                KEY_CAPABILITIES.contains(&code),
+                "usage {usage:#04x} not registered"
+            );
+        }
+        assert_eq!(hid_usage_to_linux(0x74), None);
+    }
 
     /// A held button is one edge per frame, so the release can come later. The
     /// kernel drops a code the device never registered, so check that too.
