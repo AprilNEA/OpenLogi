@@ -6,7 +6,7 @@ use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadLogiVoice, SetLogiVoice};
-use crate::state::LogiVoiceLoad;
+use crate::state::{LogiVoice, LogiVoiceLoad};
 
 fn current_load(cx: &gpui::TestAppContext) -> LogiVoiceLoad {
     cx.read(|cx| {
@@ -32,11 +32,11 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
     cx.run_until_parked();
     for command in drain(&mut receiver) {
         if let Command::ReadLogiVoice(ReadLogiVoice { reply, .. }) = command {
-            let _ = reply.send(Ok(true));
+            let _ = reply.send(Ok(LogiVoice(true)));
         }
     }
     cx.run_until_parked();
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(LogiVoice(true))));
 
     for enabled in [false, true] {
         let _ = cx.update(|cx| AppState::update(cx, |state, _| state.commit_logi_voice(enabled)));
@@ -61,7 +61,7 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
         events.is_empty(),
         "the replaced write's answer changes nothing"
     );
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(LogiVoice(true))));
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
@@ -69,5 +69,5 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
         })
     });
     assert_eq!(events, [StateEvent::LogiVoiceChanged(key)]);
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(LogiVoice(true))));
 }

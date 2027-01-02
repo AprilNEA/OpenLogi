@@ -1,19 +1,17 @@
 //! `openlogi diag` — real-device smoke tests for the HID++ write path.
 //!
-//! Most subcommands exercise direct HID++ reads and verified writes. The
-//! intent is diagnosis, not persistent configuration: nothing here touches
+//! Most subcommands exercise direct HID++ reads and verified writes. The intent
+//! is diagnosis, not persistent configuration: nothing here touches
 //! `config.toml` or talks to the GUI. They run through the same `openlogi_hid`
-//! API the GPUI app uses, so a green diag means the GUI's write path works on
-//! this host. `host-switch` instead goes through the running agent, because
-//! the agent owns the device's HID channel and the device leaves this
+//! API the agent uses for the GUI, so a green diag means the GUI's write path
+//! works on this host. `host-switch` instead goes through the running agent,
+//! because the agent owns the device's HID channel and the device leaves this
 //! computer's radio link after the write.
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use clap::Subcommand;
 use openlogi_core::device::DeviceInventory;
-use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_hid::{DeviceRoute, dump_features};
-use openlogi_ipc::client::ConnectError;
 
 pub mod auto_sleep;
 pub mod battery;
@@ -42,7 +40,8 @@ pub enum DiagCmd {
     Features(features::FeaturesArgs),
     /// Call one HID++ 2.0 feature with raw parameters and print its answers.
     Hidpp(hidpp::HidppArgs),
-    /// Dump HID++ 0x1b04 reprogrammable controls and capability flags.
+    /// Dump HID++ 0x1b04 reprogrammable controls with their current reporting
+    /// state; `--reset` lands every control back on native first.
     Controls(controls::ControlsArgs),
     /// Read the raw battery report (0x1004, 0x1000, or 0x1F20 fields).
     Battery(battery::BatteryArgs),
@@ -114,24 +113,19 @@ impl DiagCmd {
         }
     }
 
-    /// Whether this subcommand opens a device itself. `host-switch` writes
-    /// through the agent's channel, so it needs no Input Monitoring grant of
-    /// its own.
+    /// `host-switch` writes through the agent's channel, so it needs no Input
+    /// Monitoring grant of its own.
     #[cfg(target_os = "macos")]
     fn opens_devices_directly(&self) -> bool {
         !matches!(self, Self::HostSwitch(_))
     }
 }
 
-/// One online, paired device discovered during enumeration, already resolved to
-/// the [`DeviceRoute`] needed to talk to it. Builds a Bolt route when the device
-/// is behind a receiver, a direct route otherwise (USB cable / Bluetooth).
 struct Candidate {
     route: DeviceRoute,
     name: String,
 }
 
-/// Enumerate inventories and resolve every *online* paired device to a route.
 async fn online_devices() -> Result<Vec<Candidate>> {
     let inventories = openlogi_hid::enumerate().await?;
     let mut out = Vec::new();
@@ -161,15 +155,12 @@ fn online_candidates(inventory: &DeviceInventory) -> Vec<Candidate> {
     candidates
 }
 
-/// The one device in `devices` whose name contains `query`,
-/// case-insensitively.
-///
-/// When several names contain it, the one whose whole name equals `query`
-/// wins, so "MX Master 3S" still picks that mouse beside an "MX Master 3S for
-/// Mac". Any other ambiguity is an error that lists the matches: a diag that
-/// writes to a device must not pick one of them by enumeration order. So is a
-/// chosen route that another online device shares: two Bluetooth-direct
-/// devices with one vendor/product id have one route, whatever their names.
+/// When several names contain `query`, the one whose whole name equals it wins,
+/// so "MX Master 3S" still picks that mouse beside an "MX Master 3S for Mac".
+/// Any other ambiguity is an error that lists the matches: a diag that writes
+/// to a device must not pick one of them by enumeration order. So is a chosen
+/// route that another online device shares: two Bluetooth-direct devices with
+/// one vendor/product id have one route, whatever their names.
 fn select_named_device(devices: &[Candidate], query: &str) -> Result<(DeviceRoute, String)> {
     let needle = query.to_lowercase();
     let matches: Vec<&Candidate> = devices
@@ -216,8 +207,7 @@ fn ambiguous_err(matches: &[&Candidate], query: &str) -> anyhow::Error {
     )
 }
 
-/// Pick an online device by name from an inventory the agent reported, for
-/// subcommands that write through the agent instead of opening a device.
+/// For subcommands that write through the agent instead of opening a device.
 pub(crate) fn select_inventory_device(
     inventories: &[DeviceInventory],
     query: &str,
@@ -226,7 +216,6 @@ pub(crate) fn select_inventory_device(
     select_named_device(&devices, query)
 }
 
-/// Build a helpful "couldn't pick a device" error that lists what *is* online.
 fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
     if devices.is_empty() {
         return anyhow!("no online HID++ device found — is a Logi device paired and awake?");
@@ -245,37 +234,11 @@ fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
     }
 }
 
-/// Keeps the agent off the device for as long as the returned guard lives.
-///
-/// The agent holds the device's channel and may write to it at any time. It
-/// takes this lock before any HID I/O, so holding it to the end keeps one
-/// from starting mid-command; the endpoint check catches an agent that is
-/// already up.
-pub(crate) async fn exclude_agent() -> Result<InstanceGuard> {
-    let lock = single_instance::acquire(Role::Agent).context(
-        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
-    )?;
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
-    Ok(lock)
-}
-
-/// Pick the device a diag should run against.
-///
-/// Selection order:
-/// 1. If `query` is set, the one online device whose name contains it
-///    (case-insensitive), as [`select_named_device`] decides — ambiguous
-///    matches are refused.
-/// 2. Else, if `required_features` is non-empty, the first online device whose
-///    HID++ feature table exposes *any* of them. This is what stops a
-///    mouse-only diag (DPI, SmartShift) from picking a paired keyboard when
-///    several devices are online — a real hazard on Bluetooth-direct setups
-///    where each device enumerates as its own inventory.
-/// 3. Else, the first online device (the original behaviour).
+/// Without a `query`, the first online device that exposes *any* of
+/// `required_features` wins. This is what stops a mouse-only diag (DPI,
+/// SmartShift) from picking a paired keyboard when several devices are online —
+/// a real hazard on Bluetooth-direct setups where each device enumerates as its
+/// own inventory.
 pub(crate) async fn select_device(
     query: Option<&str>,
     required_features: &[u16],
@@ -632,22 +595,19 @@ mod tests {
             // OpenLogi would answer there.
             #[cfg(unix)]
             {
-                use super::exclude_agent;
-
-                {
-                    let _held = exclude_agent().await.unwrap();
-                    let output = child("contender").output().unwrap();
-                    assert!(
-                        output.status.success(),
-                        "the agent must stay excluded while a diag runs: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
+                let held = crate::agent::exclude().await.unwrap();
+                let output = child("contender").output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "the agent must stay excluded while a diag runs: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                drop(held);
                 drop(single_instance::acquire(Role::Agent).unwrap());
 
                 // An agent already serving its endpoint: the lock alone is free.
                 let _listener = openlogi_ipc::transport::bind().unwrap();
-                let Err(error) = exclude_agent().await else {
+                let Err(error) = crate::agent::exclude().await else {
                     panic!("an answering endpoint must refuse a direct diag");
                 };
                 assert!(!refused_by_lock(error));

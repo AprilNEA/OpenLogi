@@ -1,5 +1,3 @@
-//! Disable Keys native-write ownership regression.
-
 use super::*;
 use crate::orchestrator::SharedHandles;
 use openlogi_core::hid::DisableKeysMask;
@@ -101,7 +99,8 @@ async fn background_policy_retains_ownership_through_every_native_report() {
             let shared = orchestrator(Config::default()).shared();
             let keyboard = Keyboard::publish(&shared).await;
             shared
-                .disabled_keys_order
+                .write_orders
+                .disabled_keys
                 .sync_policy(&keyboard.route, Some(DisableKeysMask::CAPS_LOCK));
             let held = keyboard.hold_stage(stage);
             let worker = shared.reapply_disabled_keys(&keyboard.route).unwrap();
@@ -150,7 +149,8 @@ async fn cancelled_request_does_not_mutate_after_any_preflight_report() {
         let shared = orchestrator(Config::default()).shared();
         let keyboard = Keyboard::publish(&shared).await;
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .sync_policy(&keyboard.route, Some(DisableKeysMask::EMPTY));
         let (refresh, abandoned) =
             crate::watchers::inventory::InventoryRefresh::test_settings_confirmation();
@@ -183,7 +183,8 @@ async fn regression_cancelled_preflight_must_not_submit_a_mutation() {
     let shared = orchestrator(Config::default()).shared();
     let keyboard = Keyboard::publish(&shared).await;
     shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .sync_policy(&keyboard.route, Some(DisableKeysMask::EMPTY));
     let (refresh, abandoned) =
         crate::watchers::inventory::InventoryRefresh::test_settings_confirmation();
@@ -219,7 +220,8 @@ async fn regression_native_query_timeout_must_retain_receiver_lease() {
     let shared = orchestrator(Config::default()).shared();
     let keyboard = Keyboard::publish(&shared).await;
     shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .sync_policy(&keyboard.route, Some(DisableKeysMask::EMPTY));
     let (refresh, abandoned) =
         crate::watchers::inventory::InventoryRefresh::test_settings_confirmation();
@@ -237,8 +239,8 @@ async fn regression_native_query_timeout_must_retain_receiver_lease() {
     tokio::time::timeout(Duration::from_secs(2), held.write_accepted())
         .await
         .unwrap();
-    // Wait for the requester's deadline to expire. The raw
-    // completion barrier is deliberately still held; this is not a response wait.
+    // The raw completion barrier is deliberately still held; this is not a response
+    // wait.
     let outcome = tokio::time::timeout(Duration::from_secs(7), &mut request)
         .await
         .unwrap();
@@ -271,9 +273,14 @@ async fn regression_reconciliation_read_must_not_overtake_queued_policy() {
     let shared = orchestrator(Config::default()).shared();
     let keyboard = Keyboard::publish(&shared).await;
     shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .sync_policy(&keyboard.route, Some(DisableKeysMask::CAPS_LOCK));
-    let (_, ticket) = shared.disabled_keys_order.policy(&keyboard.route).unwrap();
+    let (_, ticket) = shared
+        .write_orders
+        .disabled_keys
+        .policy(&keyboard.route)
+        .unwrap();
     // Hold the existing setting owner to model a queued worker that has not
     // entered the transport yet. No production state is forged or reordered.
     let predecessor = ticket.turn().await.unwrap();

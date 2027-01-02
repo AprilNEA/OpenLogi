@@ -1,13 +1,7 @@
-//! Keyboard Fn-lock read-back state — pure data, no I/O.
-//!
-//! The HID++ `0x40a0` / `0x40a2` / `0x40a3` reads and writes that produce
-//! this state remain in `openlogi-device`.
+//! Keyboard Fn-lock read-back state.
 
 use serde::{Deserialize, Serialize};
 
-/// What a keyboard reports about its Fn-lock: whether a bare F-key currently
-/// sends F1–F12 (`fn_lock`), and what it does out of the box.
-///
 /// Crosses the agent↔GUI IPC, so field order is wire format — changes require
 /// a `PROTOCOL_VERSION` bump (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

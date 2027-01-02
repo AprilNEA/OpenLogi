@@ -36,22 +36,18 @@ pub struct SidetoneMuteChange {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8300, version = 0)]
 pub struct SidetoneFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl SidetoneFeature {
-    /// Retrieves the sidetone level, in the documented `0..=100` range.
-    ///
     /// A level above 100 is an [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_sidetone_level(&self) -> Result<u8, Hidpp20Error> {
         level(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Sets the sidetone level and returns the level the device echoes.
     /// Devices reject values outside `0..=100`.
     ///
-    /// The echo is the confirmation to use. A G535 answers
+    /// The returned echo is the confirmation to use. A G535 answers
     /// [`Self::get_sidetone_level`] with the previous level for roughly
     /// 200 ms after a write, while the dongle relays it to the headset
     /// (measured on the device, not documented).

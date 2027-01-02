@@ -34,13 +34,12 @@ mod rgb;
 
 pub use rgb::RgbControlLease;
 
-/// HID++ `PerKeyLighting` (`0x8080`) — streams each key's colour individually.
 /// Its feature *index* varies per device, so it's resolved at runtime.
 const PER_KEY_LIGHTING_FEATURE: u16 = 0x8080;
-/// HID++ `ColorLedEffects` (`0x8070`) — the keyboard's effect engine. Writing a
-/// *fixed* effect here replaces a running onboard profile, which a per-key
-/// (`0x8080`) write can't override on G-series keyboards (the firmware keeps
-/// replaying its stored effect). Preferred for a solid colour for that reason.
+/// Writing a *fixed* effect here replaces a running onboard profile, which a
+/// per-key (`0x8080`) write can't override on G-series keyboards (the firmware
+/// keeps replaying its stored effect). Preferred for a solid colour for that
+/// reason.
 const COLOR_LED_EFFECTS_FEATURE: u16 = 0x8070;
 
 // HID++ 2.0 report id 0x12 is the 64-byte "very long" report that streams a
@@ -71,10 +70,8 @@ const KEYS_PER_FRAME: u8 = 0x0e;
 // Zones are paced apart because the controller can drop closely-spaced reports.
 const FRAME_GAP: Duration = Duration::from_millis(8);
 
-/// Which HID++ lighting path drives a solid keyboard colour. [`Auto`] is what
-/// the GUI/agent use; the explicit variants exist for the `diag` A/B test.
-///
-/// [`Auto`]: LightingMethod::Auto
+/// [`LightingMethod::Auto`] is what the GUI/agent use; the explicit variants
+/// exist for the `diag` A/B test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightingMethod {
     /// Prefer `ColorLedEffects` (`0x8070`), then a Centurion headset's
@@ -85,14 +82,10 @@ pub enum LightingMethod {
     Effects,
     /// Force `PerKeyLighting` (`0x8080`) — the raw per-key stream.
     PerKey,
-    /// Force `PerKeyLighting2` (`0x8081`) — the zone-addressed successor to
-    /// `0x8080`.
+    /// Force `PerKeyLighting2` (`0x8081`), the successor to `0x8080`.
     PerKeyV2,
 }
 
-/// Set a device to a solid `(r, g, b)` colour, choosing the HID++ path
-/// automatically: `0x8070` → `0x0621` → `0x8071` → `0x8081` → `0x8080`.
-///
 /// Drive this future to completion; native callers should use the owned
 /// lighting job in `openlogi-hid` so cancellation cannot discard RGB rollback.
 pub async fn set_keyboard_color(
@@ -105,9 +98,9 @@ pub async fn set_keyboard_color(
     set_keyboard_color_with(backend, route, LightingMethod::Auto, r, g, b).await
 }
 
-/// [`set_keyboard_color`] with an explicit [`LightingMethod`]. Unsupported
-/// discovery permits fallback; failures after RGB ownership is claimed do not.
-/// Like [`LightingWrite::apply_on`], this future must be driven to completion.
+/// Unsupported discovery permits fallback; failures after RGB ownership is
+/// claimed do not. Like [`LightingWrite::apply_on`], this future must be driven
+/// to completion.
 pub async fn set_keyboard_color_with(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -135,8 +128,8 @@ pub struct LightingWrite {
 }
 
 impl LightingWrite {
-    /// Open a standalone route and apply with the same ownership contract as
-    /// [`Self::apply_on`]. The native worker owns this channel through cleanup.
+    /// Same ownership contract as [`Self::apply_on`]. The native worker owns this
+    /// channel through cleanup.
     pub async fn apply(
         self,
         backend: &dyn HidBackend,
@@ -151,9 +144,9 @@ impl LightingWrite {
         .await
     }
 
-    /// Apply on the supplied channel, observing caller cancellation and channel
-    /// availability between requests. `available` must reject retired agent
-    /// publications and suspended host I/O, including during compensation.
+    /// Both callbacks are observed between requests. `available` must reject
+    /// retired agent publications and suspended host I/O, including during
+    /// compensation.
     ///
     /// The owner MUST poll to completion and serialize lighting transactions on
     /// this route. Do not wrap this future in `timeout` or abort its task. Reads
@@ -240,11 +233,10 @@ impl LightingWrite {
         }
     }
 
-    /// Paint through `0x8081`. With an `0x8071` effect engine the frame goes
-    /// under its software control, since the firmware otherwise draws its own
-    /// effect over host frames; without one there is nothing to claim. Zone
-    /// discovery precedes the claim, so a device without usable zones still
-    /// falls back without mutation.
+    /// With an `0x8071` effect engine the frame goes under its software control,
+    /// since the firmware otherwise draws its own effect over host frames;
+    /// without one there is nothing to claim. Zone discovery precedes the claim,
+    /// so a device without usable zones still falls back without mutation.
     async fn per_key_v2(
         self,
         channel: &Arc<HidppChannel>,
@@ -274,9 +266,8 @@ impl LightingWrite {
     }
 }
 
-/// Hand `lease` back to the firmware on `shared`, as a long-lived host does
-/// when it leaves. `available` must reject retired publications and suspended
-/// host I/O. Bounded by the same five-second read deadline as a write.
+/// `available` must reject retired publications and suspended host I/O. Bounded
+/// by the same five-second read deadline as a write.
 ///
 /// The owner MUST poll to completion and hold the route's lighting lock, as
 /// for [`LightingWrite::apply_on`].
@@ -300,8 +291,7 @@ pub enum ZoneWalkStep {
     Next,
     /// Light the previous zone again.
     Back,
-    /// End the walk. With an `0x8071` effect engine, lighting goes back to
-    /// the firmware.
+    /// End the walk.
     Stop,
 }
 
@@ -316,17 +306,14 @@ pub struct LitZone {
     pub total: usize,
 }
 
-/// How long a zone walk may hold the keyboard. A person names every zone in
-/// turn, so the five-second budget of a colour write does not apply.
+/// A person names every zone in turn, so the five-second budget of a colour write
+/// does not apply.
 const ZONE_WALK_BUDGET: Duration = Duration::from_hours(1);
 
-/// Light every `0x8081` zone of `route` alone, in zone-id order, so a person
-/// can name the key each id drives.
-///
-/// Every other zone stays dark. After each zone is lit, `observe` decides
-/// whether the walk moves on, goes back one zone, or stops. With an `0x8071`
-/// effect engine the walk runs under its software control and hands it back
-/// when it ends, so the keyboard returns to its own effect.
+/// Each zone is lit alone, in zone-id order, so a person can name the key its id
+/// drives. With an `0x8071` effect engine the walk runs under its software
+/// control and hands it back when it ends, so the keyboard returns to its own
+/// effect.
 ///
 /// Diagnostic only: it does not take the lighting lock the agent's writes
 /// use, so run it with the agent stopped.
@@ -416,9 +403,6 @@ impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
     }
 }
 
-/// Resolve `route`'s runtime feature *index* for HID++ `feature_id`. `Ok(None)`
-/// when the device doesn't expose it; the index differs per device, so callers
-/// can't hard-code it.
 async fn resolve_feature_index(
     channel: &Arc<HidppChannel>,
     device_index: u8,
@@ -437,18 +421,14 @@ async fn resolve_feature_index(
     Ok(info.map(|i| i.index))
 }
 
-/// Set a solid colour via `ColorLedEffects` (`0x8070`): a fixed effect per zone,
-/// stored in RAM only (overrides the running onboard profile without touching
-/// flash). `FeatureUnsupported` when the device exposes no `0x8070` or none of
-/// its zones offers a fixed colour, including a device that reports no zones.
+/// `FeatureUnsupported` when the device exposes no `0x8070` or none of its zones
+/// offers a fixed colour, including a device that reports no zones.
 ///
-/// Uses the typed [`ColorLedEffectsFeature`] wrapper: the real zone count is read
-/// first so only existing zones are driven (a typed `set_zone_effect` awaits the
-/// device's reply, so unlike the former raw fire-and-forget path a write to a
-/// non-existent zone would surface as an error rather than a silent no-op).
-/// Every reported zone is enumerated, as Logi Options+ and Solaar do; the
-/// caller's write deadline, not a zone cap, bounds a malformed count.
-/// Every target is located before the first write, so a keyboard without a
+/// The real zone count is read first so only existing zones are driven: a typed
+/// `set_zone_effect` awaits the device's reply, so a write to a non-existent zone
+/// would surface as an error. Every reported zone is enumerated, as Logi Options+
+/// and Solaar do; the caller's write deadline, not a zone cap, bounds a malformed
+/// count. Every target is located before the first write, so a keyboard without a
 /// fixed colour is left untouched for the next path.
 async fn set_color_effects(
     channel: &Arc<HidppChannel>,
@@ -521,15 +501,13 @@ async fn set_color_headset(
     Ok(())
 }
 
-/// The `(zone, effect index)` of the fixed-colour effect in each of zones
-/// `0..zone_count`, read from the device's own effect lists as Logi Options+
-/// does. A zone without one is skipped: a guessed index would drive whatever
-/// effect sits there with RGB bytes as its parameters.
+/// `(zone, effect index)` pairs, read from the device's own effect lists as Logi
+/// Options+ does. A zone without a fixed colour is skipped: a guessed index would
+/// drive whatever effect sits there with RGB bytes as its parameters.
 ///
-/// An effect id this crate does not model is not the fixed colour, so it is
-/// passed over. A zone whose info is rejected (an unmodelled location) is
-/// skipped too: its effect list cannot be read, so no index is known to be
-/// the fixed colour.
+/// An effect id this crate does not model is not the fixed colour, so it is passed
+/// over. A zone whose info is rejected (an unmodelled location) is skipped too:
+/// its effect list cannot be read, so no index is known to be the fixed colour.
 async fn fixed_color_targets(
     feature: &ColorLedEffectsFeature,
     index: u8,
@@ -562,32 +540,23 @@ async fn fixed_color_targets(
     Ok(targets)
 }
 
-/// Classify a HID++ error from the `ColorLedEffects` functions.
 fn classify_lighting_error(error: Hidpp20Error) -> WriteError {
     classify_hidpp_error(error, HidppOperation::Lighting, ColorLedEffectsFeature::ID)
 }
 
-/// A solid colour via `PerKeyLighting2` (`0x8081`): every zone the device
-/// reports as present, painted and then committed as one frame.
-///
 /// `0x8081` supersedes `0x8080`. It addresses *zones* rather than HID key
 /// usages and answers each request, so unlike the raw `0x8080` stream a write
 /// to a zone the device does not have surfaces as an error instead of being
 /// swallowed. Nothing had ever driven it, which left a keyboard exposing only
 /// `0x8081` with no way to set its colour at all.
 ///
-/// Committed volatilely for the same reason as the `0x8070` path: the colour
-/// shows live without a flash write on every colour pick, and the agent
-/// re-applies the saved colour on device arrival.
+/// Committed volatilely for the same reason as the `0x8070` path.
 struct PerKeyV2Target {
     feature: Arc<PerKeyLightingFeature>,
     zones: Vec<u8>,
 }
 
 impl PerKeyV2Target {
-    /// Open `0x8081` and read its present zones without mutating anything.
-    /// `FeatureUnsupported` when the device exposes no `0x8081` or reports no
-    /// zones.
     async fn open(channel: &Arc<HidppChannel>, index: u8) -> Result<Self, WriteError> {
         let mut device = Device::new(Arc::clone(channel), index)
             .await
@@ -606,10 +575,9 @@ impl PerKeyV2Target {
         Ok(Self { feature, zones })
     }
 
-    /// Paint every present zone `color`, then commit the frame. `scope` is
-    /// checked before each request, so a retired channel, suspended host I/O,
-    /// cancellation or the deadline stops the frame between requests without
-    /// cutting one off in flight.
+    /// `scope` is checked before each request, so a retired channel, suspended
+    /// host I/O, cancellation or the deadline stops the frame between requests
+    /// without cutting one off in flight.
     async fn paint(
         &self,
         index: u8,
@@ -640,9 +608,8 @@ impl PerKeyV2Target {
         Ok(())
     }
 
-    /// Light each present zone alone, as [`walk_per_key_zones`] describes.
-    /// The first frame after a fresh claim can land before the firmware
-    /// leaves onboard mode, so the dark base frame is painted twice.
+    /// The first frame after a fresh claim can land before the firmware leaves
+    /// onboard mode, so the dark base frame is painted twice.
     async fn walk(
         &self,
         index: u8,
@@ -699,11 +666,6 @@ impl PerKeyV2Target {
     }
 }
 
-/// Every zone id `0x8081` reports as present, read across all three presence
-/// pages.
-///
-/// Ids `0` and `0xff` are end-of-list sentinels the feature rejects, so they
-/// are skipped even if a device sets their bits.
 async fn present_zones(feature: &PerKeyLightingFeature) -> Result<Vec<u8>, WriteError> {
     let mut zones = Vec::new();
     for (page, base) in [
@@ -720,8 +682,7 @@ async fn present_zones(feature: &PerKeyLightingFeature) -> Result<Vec<u8>, Write
     Ok(zones)
 }
 
-/// Appends the zone ids whose presence bit is set in `bitfield`, a 112-bit
-/// field covering ids `base..base + 112` (bit `i` LSB-first within each byte).
+/// `bitfield` covers ids `base..base + 112` (bit `i` LSB-first within each byte).
 ///
 /// The last page covers only 224..=255, so its high bits are padding; ids past
 /// 255 are skipped rather than wrapped. Ids `0` and `0xff` are the feature's
@@ -749,22 +710,18 @@ pub(super) fn collect_present_zones(
     }
 }
 
-/// Waits before each retry of a `0x8081` request the device answered with
-/// `Busy`. A G515 LS TKL (`046d:c355`) commits the first frame after a fresh
-/// `0x8071` claim, then answers `Busy` to the replayed frame sent about 30 ms
-/// later. Solaar retries per-key requests on `Busy` with the same backoff.
+/// A G515 LS TKL (`046d:c355`) commits the first frame after a fresh `0x8071`
+/// claim, then answers `Busy` to the replayed frame sent about 30 ms later.
+/// Solaar retries per-key requests on `Busy` with the same backoff.
 const PER_KEY_V2_BUSY_BACKOFF: [Duration; 3] = [
     Duration::from_millis(30),
     Duration::from_millis(60),
     Duration::from_millis(90),
 ];
 
-/// Send a `0x8081` request, resending it while the device answers `Busy`.
-///
 /// A `Busy` reply means the device did not act on the request, so resending
 /// the same zones or commit is safe. `scope` is checked before each resend, so
-/// cancellation and the deadline still stop the frame. The last `Busy` after
-/// every backoff step is returned as the error.
+/// cancellation and the deadline still stop the frame.
 async fn retry_busy<T>(
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     mut request: impl AsyncFnMut() -> Result<T, Hidpp20Error>,
@@ -782,15 +739,10 @@ async fn retry_busy<T>(
     request().await.map_err(classify_per_key_v2_error)
 }
 
-/// Classify a HID++ error from the `PerKeyLighting2` functions.
 fn classify_per_key_v2_error(error: hidpp::protocol::v20::Hidpp20Error) -> WriteError {
     classify_hidpp_error(error, HidppOperation::Lighting, PerKeyLightingFeature::ID)
 }
 
-/// Set a solid colour via `PerKeyLighting` (`0x8080`): stream every key's colour
-/// in 64-byte `0x12` frames, then commit. `FeatureUnsupported` when the device
-/// exposes no `0x8080`.
-///
 /// The frames are written raw: which report id the device answers a 64-byte
 /// request with is not established (g810-led never reads a reply), so there is
 /// no success reply to wait for. A HID++ feature error names its request in
@@ -860,7 +812,6 @@ async fn set_color_per_key(
     Ok(())
 }
 
-/// The 64-byte `0x12` frames that set every key to `(r, g, b)`.
 pub(super) fn per_key_frames(
     device_index: u8,
     feature_index: u8,
@@ -895,7 +846,6 @@ pub(super) fn per_key_frames(
     reports
 }
 
-/// The `0x8080` frameEnd request that commits the streamed frames.
 pub(super) fn per_key_commit(device_index: u8, feature_index: u8) -> v20::Message {
     v20::Message::Long(
         per_key_header(device_index, feature_index, FN_FRAME_END),
@@ -912,13 +862,11 @@ fn per_key_header(device_index: u8, feature_index: u8, function: u8) -> v20::Mes
     }
 }
 
-/// Classify a HID++ error from the `PerKeyLighting` request path.
 fn classify_per_key_error(error: Hidpp20Error) -> WriteError {
     classify_hidpp_error(error, HidppOperation::Lighting, PER_KEY_LIGHTING_FEATURE)
 }
 
-/// Set a solid keyboard colour on an already-open [`SharedChannel`], using
-/// [`LightingMethod::Auto`].
+/// [`set_keyboard_color`] on an already-open [`SharedChannel`].
 pub async fn set_keyboard_color_on(
     shared: &SharedChannel,
     r: u8,
@@ -928,8 +876,7 @@ pub async fn set_keyboard_color_on(
     set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
 }
 
-/// Set a solid keyboard colour on an already-open [`SharedChannel`] with an
-/// explicit lighting method. Drive to completion; see [`LightingWrite::apply_on`].
+/// Drive to completion; see [`LightingWrite::apply_on`].
 pub async fn set_keyboard_color_with_on(
     shared: &SharedChannel,
     method: LightingMethod,

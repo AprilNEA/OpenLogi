@@ -35,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_mic_gain_load(&self) -> MicGainLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.mic_gain_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -60,7 +60,7 @@ impl AppState {
         }
         self.pointer
             .reads
-            .set_mic_gain_ready(&key, MicGain { gain, ..*shown });
+            .set_ready(&key, MicGain { gain, ..*shown });
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -90,10 +90,10 @@ impl AppState {
         }
         self.pointer.pending_mic_gain_writes.remove(key);
         match result {
-            Ok(gain) => self.pointer.reads.set_mic_gain_ready(key, gain),
+            Ok(gain) => self.pointer.reads.set_ready(key, gain),
             Err(error) => {
                 warn!(%error, key = %key, "microphone-gain write did not land — re-reading the headset");
-                self.pointer.reads.refresh_mic_gain(key);
+                self.pointer.reads.refresh::<MicGain>(key);
             }
         }
         StateEvent::MicGainChanged(key.clone()).into()
@@ -101,7 +101,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted microphone-gain read.
     pub(crate) fn retry_mic_gain_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_mic_gain(key);
+        self.pointer.reads.retry::<MicGain>(key);
         StateEvent::MicGainChanged(key.clone()).into()
     }
 
@@ -116,7 +116,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's microphone gain");
         self.pointer
             .reads
-            .ensure_mic_gain(key, route, self.ipc_sender(), cx);
+            .ensure::<MicGain>(key, route, self.ipc_sender(), cx);
     }
 }
 

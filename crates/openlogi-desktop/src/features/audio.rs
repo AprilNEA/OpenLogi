@@ -1,28 +1,17 @@
-//! The Audio tab of a headset: its sidetone level, its microphone and its
-//! playback equalizer.
-//!
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
-//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++
-//! `0x8300` documents. A release goes through [`AppState::commit_sidetone`],
-//! which writes the headset; the headset keeps the level across power
-//! cycles, so nothing is saved. When the headset refuses the write, the
-//! slider returns to the level the headset reads back.
+//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++ `0x8300`
+//! documents. The headset keeps the level across power cycles, so nothing is
+//! saved.
 //!
 //! The microphone row shows whether it is live, muted or detached — only the
-//! headset's own control mutes it — and switches the mute LED, which the
-//! headset also keeps. The microphone-gain row sets the gain in dB within the
-//! range the headset reports, written on release like sidetone.
-//!
-//! The equalizer row picks one of OpenLogi's presets; a curve set elsewhere
-//! (G HUB) shows as custom until a preset replaces it.
-//!
-//! The auto-sleep row picks how long the idle headset stays on; a timeout set
-//! elsewhere that is not one of the choices shows in the header only. The
-//! tones row switches the headset's own status tones, the eco-mode row
-//! G HUB's battery protection, which restarts the headset, and the LOGI VOICE
-//! row the headset's microphone voice processing as a whole. The LOGI VOICE
-//! effects row switches each stage of that processing; the stages' own
-//! settings stay as G HUB set them.
+//! headset's own control mutes it — and switches the mute LED. The
+//! microphone-gain row sets the gain in dB within the range the headset
+//! reports, written on release. The equalizer row picks one of OpenLogi's
+//! presets; a curve set elsewhere (G HUB) shows as custom until a preset
+//! replaces it. The auto-sleep row picks how long the idle headset stays on.
+//! The tones, eco-mode (which restarts the headset), LOGI VOICE, and LOGI
+//! VOICE effects rows switch those headset settings; effect parameters stay as
+//! G HUB set them.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -335,7 +324,6 @@ fn microphone_section(facts: MicrophoneFacts, pal: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// What the sidetone row needs about the selected headset.
 struct SidetoneFacts {
     key: DeviceKey,
     load: SidetoneLoad,
@@ -343,8 +331,6 @@ struct SidetoneFacts {
 }
 
 impl SidetoneFacts {
-    /// The selected headset's facts, or `None` when nothing is selected or
-    /// the device has no `0x8300`.
     fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_sidetone_supported() {
@@ -358,8 +344,6 @@ impl SidetoneFacts {
         })
     }
 
-    /// The level to put the slider on, or `None` while the slider must not
-    /// show: the headset is offline, or its reading has not landed.
     fn slider_level(&self) -> Option<SidetoneLevel> {
         match &self.load {
             SidetoneLoad::Ready(level) if self.reachable => Some(**level),
@@ -368,16 +352,12 @@ impl SidetoneFacts {
     }
 }
 
-/// The slider, kept across frames, with the headset it was built for.
 struct SidetoneSlider {
     key: DeviceKey,
     slider: CommitSlider<SidetoneLevel>,
 }
 
 impl SidetoneSlider {
-    /// Keep `current` in step with `facts`: drop the slider when it must not
-    /// show, build one for a newly selected headset, or move the thumb when
-    /// the level changed underneath it.
     fn sync<V: 'static>(
         current: &mut Option<Self>,
         facts: &SidetoneFacts,
@@ -411,8 +391,6 @@ impl SidetoneSlider {
     }
 }
 
-/// The row: a header with the level as a percent, the slider or a status
-/// line, and what the setting does.
 fn sidetone_section(
     facts: SidetoneFacts,
     slider: Option<&SidetoneSlider>,
@@ -508,7 +486,7 @@ fn headset_tones_section(facts: HeadsetTonesFacts, pal: Palette) -> AnyElement {
         reachable,
     } = facts;
     let ready = match &load {
-        HeadsetTonesLoad::Ready(enabled) if reachable => Some(**enabled),
+        HeadsetTonesLoad::Ready(enabled) if reachable => Some(enabled.0),
         _ => None,
     };
     let body: AnyElement = match (ready, load) {
@@ -588,7 +566,7 @@ fn eco_mode_section(facts: EcoModeFacts, pal: Palette) -> AnyElement {
         reachable,
     } = facts;
     let ready = match &load {
-        EcoModeLoad::Ready(enabled) if reachable => Some(**enabled),
+        EcoModeLoad::Ready(enabled) if reachable => Some(enabled.0),
         _ => None,
     };
     let body: AnyElement = match (ready, load) {
@@ -666,7 +644,7 @@ fn logi_voice_section(facts: LogiVoiceFacts, pal: Palette) -> AnyElement {
         reachable,
     } = facts;
     let ready = match &load {
-        LogiVoiceLoad::Ready(enabled) if reachable => Some(**enabled),
+        LogiVoiceLoad::Ready(enabled) if reachable => Some(enabled.0),
         _ => None,
     };
     let body: AnyElement = match (ready, load) {

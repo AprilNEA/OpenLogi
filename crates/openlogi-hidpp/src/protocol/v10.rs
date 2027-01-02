@@ -41,9 +41,7 @@ impl Message {
         }
     }
 
-    /// Extracts the payload of the message and fits it into an array capable of
-    /// containing the longest possible payload, filling the rest up with
-    /// zeroes.
+    /// The payload, filled up with zeroes to the longest possible payload.
     #[must_use]
     pub fn extend_payload(&self) -> [u8; LONG_REPORT_LENGTH - 3] {
         match *self {
@@ -108,8 +106,6 @@ impl From<Message> for HidppMessage {
     }
 }
 
-/// Whether `msg` answers the RAP request `(device, msg_type, address)`.
-///
 /// `echo` narrows the match to replies whose first data byte repeats that
 /// value. Sub-register reads need it: every slot of the receiver's `0xB5`
 /// register is asked through the same `(device, sub id, address)` header and
@@ -228,12 +224,11 @@ impl HidppChannel {
 
     /// Reads one sub-register of a long register using HID++1.0/RAP.
     ///
-    /// `sub_register` goes out as the first parameter, and only a reply that
-    /// repeats it as its first data byte is accepted. The receiver's
-    /// pairing-information register (`0xB5`) keys every paired slot through
-    /// one address, so the header alone cannot tell the slots' replies apart
-    /// (the matcher is `is_rap_response`). The returned data starts with the echoed byte,
-    /// the same layout [`Self::read_long_register`] returns.
+    /// Only a reply that repeats `sub_register` as its first data byte is
+    /// accepted. The receiver's pairing-information register (`0xB5`) keys every
+    /// paired slot through one address, so the header alone cannot tell the
+    /// slots' replies apart. The returned data starts with the echoed byte, the
+    /// same layout [`Self::read_long_register`] returns.
     pub async fn read_long_sub_register(
         &self,
         device: u8,
@@ -251,9 +246,8 @@ impl HidppChannel {
         .await
     }
 
-    /// [`Self::read_long_sub_register`], waiting at most `timeout` for the
-    /// reply instead of [`SEND_RESPONSE_TIMEOUT`]. For an optional read that
-    /// must not spend a caller's probe budget on a lost report.
+    /// For an optional read that must not spend a caller's probe budget on a
+    /// lost report.
     pub async fn read_long_sub_register_with_timeout(
         &self,
         device: u8,
@@ -353,43 +347,34 @@ impl HidppChannel {
     }
 }
 
-/// Represents a globally defined sub ID of a HID++1.0 message.
+/// Only sub IDs that are defined globally across all devices. Most devices
+/// (e.g. the Unifying Receiver) define additional sub IDs specific to their
+/// functionality.
 ///
-/// This enum only includes sub IDs that are defined globally across all
-/// devices. Most devices (e.g. the Unifying Receiver) define additional sub IDs
-/// specific to their functionality.
+/// A sent register message is usually responded with a response message of the
+/// same type (or [`Self::Error`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 #[repr(u8)]
 pub enum MessageType {
-    /// Used to set a 3-byte register value. A sent message of this type is
-    /// usually responded with a response message of the same type (or
-    /// [`Self::Error`]).
+    /// Used to set a 3-byte register value.
     SetRegister = 0x80,
 
-    /// Used to retrieve a 3-byte register value. A sent message of this type is
-    /// usually responded with a response message of the same type (or
-    /// [`Self::Error`]).
+    /// Used to retrieve a 3-byte register value.
     GetRegister = 0x81,
 
-    /// Used to set a 16-byte register value. A sent message of this type is
-    /// usually responded with a response message of the same type (or
-    /// [`Self::Error`]).
+    /// Used to set a 16-byte register value.
     SetLongRegister = 0x82,
 
-    /// Used to retrieve a 16-byte register value. A sent message of this type
-    /// is usually responded with a response message of the same type (or
-    /// [`Self::Error`]).
+    /// Used to retrieve a 16-byte register value.
     GetLongRegister = 0x83,
 
-    /// Used to indicate an error response. The error code usually included in
-    /// the message can be mapped using [`ErrorType::try_from`].
+    /// Used to indicate an error response, see [`ErrorType`].
     Error = 0x8f,
 }
 
-/// Represents the type of an error a HID++1.0 device returns as part of a
-/// message with the [`MessageType::Error`] type.
+/// The type of an error in a [`MessageType::Error`] message.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -413,23 +398,19 @@ pub enum ErrorType {
     /// The receiver indicates that too many devices are connected to it.
     TooManyDevices = 0x05,
 
-    /// The receiver indicates that something already exists. This error is not
-    /// further documented, please let me know what it means.
+    /// Something already exists. This error is not further documented.
     AlreadyExists = 0x06,
 
-    /// The receiver is currently handling a downstream (to device) message and
-    /// cannot process a second one.
+    /// The receiver is currently handling a downstream (to device) message.
     Busy = 0x07,
 
-    /// Trying to send a message to a device (device index) where there is no
-    /// device paired.
+    /// There is no device paired at the addressed device index.
     UnknownDevice = 0x08,
 
-    /// This error is returned by the receiver when a HID++ command has been
-    /// sent to a device that is in disconnected mode. When a device is in
-    /// disconnected mode it cannot receive commands from the host until it
-    /// reconnects. A device reconnects when the user interacts with it. In most
-    /// cases, a device disconnects after several minutes of inactivity.
+    /// A HID++ command was sent to a device in disconnected mode, where it
+    /// cannot receive commands from the host until it reconnects. A device
+    /// reconnects when the user interacts with it. In most cases, a device
+    /// disconnects after several minutes of inactivity.
     ResourceError = 0x09,
 
     /// A sent request is not available in the current context.
@@ -446,8 +427,7 @@ pub enum ErrorType {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Hidpp10Error {
-    /// Indicates that an error occurred while communicating across the HID++
-    /// channel.
+    /// Indicates an error communicating across the HID++ channel.
     #[error("the HID++ channel returned an error")]
     Channel(#[from] ChannelError),
 
@@ -472,8 +452,7 @@ mod tests {
         mock::{MockRawHidChannel, channel_with_reader},
     };
 
-    /// A long RAP reply from the receiver for register `address` whose first
-    /// data byte is `first` — the sub-register echo for `0xB5` reads.
+    /// `first` is the sub-register echo for `0xB5` reads.
     fn long_register_reply(address: u8, first: u8) -> HidppMessage {
         let mut data = [0u8; 19];
         data[0] = 0xff;

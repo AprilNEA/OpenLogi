@@ -1,7 +1,5 @@
-//! Headset sidetone reads and writes: how much of a headset's microphone it
-//! plays back into its own earcups. Most headsets use HID++ `0x8300
-//! Sidetone`; Centurion headsets (the PRO X 2 and G522 LIGHTSPEED) use `0x0604
-//! HeadsetAudioSidetone`, each over its own raw range.
+//! Centurion headsets (the PRO X 2 and G522 LIGHTSPEED) use `0x0604
+//! HeadsetAudioSidetone` over their own raw range; most headsets use `0x8300`.
 //!
 //! The headset keeps the level across power cycles (measured on a G535), so
 //! nothing here is saved or written again on reconnect.
@@ -38,8 +36,7 @@ pub async fn get_sidetone(
     .await
 }
 
-/// Write `level` to the headset `route` reaches and return the level it
-/// confirms.
+/// Write `level` to the headset `route` reaches and return the level it confirms.
 pub async fn set_sidetone(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -59,8 +56,8 @@ pub async fn get_sidetone_on(shared: &SharedChannel) -> Result<SidetoneLevel, Wr
     read(&control).await
 }
 
-/// Write `level` on an already-open [`SharedChannel`] and return the level
-/// the headset confirms.
+/// Write `level` on an already-open [`SharedChannel`] and return the level the
+/// headset confirms.
 pub async fn set_sidetone_on(
     shared: &SharedChannel,
     level: SidetoneLevel,

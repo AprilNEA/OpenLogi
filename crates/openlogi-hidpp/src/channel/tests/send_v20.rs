@@ -1,15 +1,4 @@
-//! send_v20: matching by header, report widths, and error frames.
-
 use super::*;
-
-// --- HID++2.0 (v20) send/matcher characterization tests -----------------
-//
-// `HidppChannel::send`/`send_with_timeout` above are protocol-agnostic:
-// they match on an arbitrary predicate over raw `HidppMessage`s. The
-// v20-specific correlation logic (matching by header, splitting out error
-// frames) lives in `protocol::v20::HidppChannel::send_v20`, which is built
-// directly on top of `send`. These tests pin that logic's current
-// behaviour using the same mock transport as the tests above.
 
 #[test]
 fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
@@ -86,10 +75,7 @@ fn send_v20_broadcast_event_does_not_resolve_pending_request() {
         let response = v20::Message::Short(header, [0xaa, 0xbb, 0xcc]);
 
         // Software ID 0 is reserved for unsolicited device notifications
-        // (see `feature::inbound_report`). The request above uses a non-zero
-        // ID, so an incoming broadcast sharing device/feature but using ID 0
-        // must be routed to listeners, not consumed as this request's
-        // response.
+        // (see `feature::inbound_report`).
         let event = v20::Message::Short(
             v20::MessageHeader {
                 software_id: U4::from_lo(0x0),
@@ -227,10 +213,8 @@ fn send_v20_write_through_preserves_typed_feature_errors() {
     });
 }
 
-/// Builds the HID++2.0 error-frame encoding for `request_header`: feature
-/// index 0xFF, with the original feature index and function|software byte
-/// shifted one byte to the right (see `v20::HidppChannel::send_v20`'s
-/// `is_error` predicate for the reverse mapping).
+/// Feature index 0xFF, with the original feature index and function|software
+/// byte shifted one byte to the right.
 fn v20_error_frame(request_header: v20::MessageHeader, error_code: u8) -> v20::Message {
     let error_header = v20::MessageHeader {
         device_index: request_header.device_index,

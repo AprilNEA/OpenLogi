@@ -1,5 +1,3 @@
-//! HID++ `0x1300 LedControl` writes: the DPI LED that precision mode lights.
-//!
 //! Logi Options+ lights the DPI LED of a mouse in precision mode and darkens
 //! it when the mode ends (`mouse_manager::_toggle_precision_mode`). It
 //! drives the first LED of type DPI. It takes software control of the LEDs
@@ -26,11 +24,7 @@ pub enum DpiLed {
     Missing,
 }
 
-/// Light (`on`) or darken the DPI LED of the mouse on an already-open
-/// [`SharedChannel`].
-///
-/// Returns [`DpiLed::Missing`] when the mouse has no `0x1300` feature or no
-/// LED of type DPI.
+/// Light (`on`) or darken the DPI LED of the mouse.
 pub async fn set_dpi_led_on(shared: &SharedChannel, on: bool) -> Result<DpiLed, WriteError> {
     let index = shared.device_index();
     let mut device = Device::new(std::sync::Arc::clone(shared.channel()), index)

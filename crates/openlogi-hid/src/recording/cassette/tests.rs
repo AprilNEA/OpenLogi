@@ -21,8 +21,7 @@ use crate::recording::{
 const DEVICE: u8 = 1;
 const CAPTURE_SW_ID: u8 = 3;
 const REPLAY_SW_ID: u8 = 9;
-/// The software ID Linux's hid-logitech-hidpp tags its own requests with,
-/// and the first one the transport leases.
+/// The software ID Linux's hid-logitech-hidpp tags its own requests with.
 const KERNEL_SW_ID: u8 = 1;
 const UNIT_ID: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 const DEVICE_SERIAL: &[u8; 12] = b"SERIAL123456";
@@ -428,8 +427,6 @@ async fn foreign_protocol_reports_from_the_same_node_add_no_rejection() {
     assert!(report.is_committable(), "{:?}", report.rejections);
     assert_eq!(report.cassette.expect("cassette").exchanges.len(), 1);
 
-    // The same recording without the exchange is rejected as empty only —
-    // the foreign report itself contributes no rejection of its own.
     let foreign_only = record_unassociated(vec![vec![
         0x20, 0x01, 0x41, 0x01, 0x6f, 0x40, 0x1e, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
     ]])

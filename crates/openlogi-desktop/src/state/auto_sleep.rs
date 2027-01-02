@@ -35,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_auto_sleep_load(&self) -> AutoSleepLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.auto_sleep_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -51,7 +51,7 @@ impl AppState {
         let Some(key) = self.current_record().map(DeviceRecord::device_key) else {
             return events;
         };
-        self.pointer.reads.set_auto_sleep_ready(&key, timeout);
+        self.pointer.reads.set_ready(&key, timeout);
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -81,10 +81,10 @@ impl AppState {
         }
         self.pointer.pending_auto_sleep_writes.remove(key);
         match result {
-            Ok(timeout) => self.pointer.reads.set_auto_sleep_ready(key, timeout),
+            Ok(timeout) => self.pointer.reads.set_ready(key, timeout),
             Err(error) => {
                 warn!(%error, key = %key, "auto-sleep write did not land — re-reading the headset");
-                self.pointer.reads.refresh_auto_sleep(key);
+                self.pointer.reads.refresh::<AutoSleep>(key);
             }
         }
         StateEvent::AutoSleepChanged(key.clone()).into()
@@ -92,7 +92,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted auto-sleep read.
     pub(crate) fn retry_auto_sleep_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_auto_sleep(key);
+        self.pointer.reads.retry::<AutoSleep>(key);
         StateEvent::AutoSleepChanged(key.clone()).into()
     }
 
@@ -107,7 +107,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's auto-sleep timeout");
         self.pointer
             .reads
-            .ensure_auto_sleep(key, route, self.ipc_sender(), cx);
+            .ensure::<AutoSleep>(key, route, self.ipc_sender(), cx);
     }
 }
 

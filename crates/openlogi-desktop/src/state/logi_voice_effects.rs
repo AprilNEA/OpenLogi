@@ -38,11 +38,7 @@ impl AppState {
     #[must_use]
     pub fn current_logi_voice_effects_load(&self) -> LogiVoiceEffectsLoad {
         self.current_record()
-            .and_then(|record| {
-                self.pointer
-                    .reads
-                    .logi_voice_effects_load(&record.device_key())
-            })
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -68,7 +64,7 @@ impl AppState {
         };
         self.pointer
             .reads
-            .set_logi_voice_effects_ready(&key, with_switch(&shown, effect, enabled));
+            .set_ready(&key, with_switch(&shown, effect, enabled));
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -109,19 +105,19 @@ impl AppState {
                 if let Some(shown) = self.shown_logi_voice_effects(key) {
                     self.pointer
                         .reads
-                        .set_logi_voice_effects_ready(key, with_switch(&shown, effect, enabled));
+                        .set_ready(key, with_switch(&shown, effect, enabled));
                 }
             }
             Err(error) => {
                 warn!(%error, key = %key, ?effect, "LOGI VOICE effect write did not land — re-reading the headset");
-                self.pointer.reads.refresh_logi_voice_effects(key);
+                self.pointer.reads.refresh::<LogiVoiceEffects>(key);
             }
         }
         StateEvent::LogiVoiceEffectsChanged(key.clone()).into()
     }
 
     fn shown_logi_voice_effects(&self, key: &DeviceKey) -> Option<Arc<LogiVoiceEffects>> {
-        match self.pointer.reads.logi_voice_effects_load(key)? {
+        match self.pointer.reads.load::<LogiVoiceEffects>(key)? {
             Load::Ready(effects) => Some(Arc::clone(effects)),
             _ => None,
         }
@@ -129,7 +125,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted LOGI VOICE effects read.
     pub(crate) fn retry_logi_voice_effects_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_logi_voice_effects(key);
+        self.pointer.reads.retry::<LogiVoiceEffects>(key);
         StateEvent::LogiVoiceEffectsChanged(key.clone()).into()
     }
 
@@ -144,7 +140,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's LOGI VOICE effects");
         self.pointer
             .reads
-            .ensure_logi_voice_effects(key, route, self.ipc_sender(), cx);
+            .ensure::<LogiVoiceEffects>(key, route, self.ipc_sender(), cx);
     }
 }
 

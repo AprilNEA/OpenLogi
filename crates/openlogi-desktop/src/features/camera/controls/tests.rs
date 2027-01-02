@@ -16,13 +16,12 @@ use crate::state::Sources;
 
 const UID: &str = "0x1123000046d0893";
 const KEY: &str = "camera:046d:0893";
-/// The StreamCam, whose pan and tilt the registry confirms are digital.
+/// The registry confirms its pan and tilt are digital.
 const STREAMCAM: u16 = 0x0893;
-/// A Logitech model the registry does not list as panning digitally.
+/// The registry does not list it as panning digitally.
 const UNCONFIRMED: u16 = 0x085e;
 
-/// Scripted UVC: each read pops the next queued state (an empty queue reads
-/// as an unplugged camera); `reject` fails every batched write.
+/// An empty queue reads as an unplugged camera.
 #[derive(Default)]
 struct FakeUvc {
     reads: Mutex<VecDeque<CameraState>>,
@@ -90,7 +89,6 @@ fn range(min: i32, max: i32, current: i32) -> ControlRange {
     }
 }
 
-/// A Brio-class state: brightness, plus exposure gated by its auto mode.
 fn brio(brightness: i32, exposure: i32, exposure_auto: bool) -> CameraState {
     CameraState {
         controls: vec![
@@ -114,7 +112,6 @@ fn panel(
     panel_for(cx, uvc, STREAMCAM)
 }
 
-/// [`panel`] over the camera model `product_id`.
 fn panel_for(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
@@ -229,7 +226,6 @@ fn saved_settings_are_reapplied_and_an_armed_auto_keeps_its_value(cx: &mut TestA
         ]
     );
 
-    // Flipping the auto off re-asserts the slider's value in the same write.
     view.update(cx, |panel, cx| panel.toggle_auto(0, cx));
     assert_eq!(
         uvc.calls().last().map(String::as_str),
@@ -328,8 +324,6 @@ fn a_failed_write_rebuilds_from_a_fresh_background_read(cx: &mut TestAppContext)
     assert_eq!(shown(&view, cx)[2], ("ExposureAuto".into(), 0));
 }
 
-/// Pan and tilt move a digital crop window, which fills the sensor at the
-/// minimum zoom: there they are locked, and zooming in frees them.
 #[gpui::test]
 fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext) {
     // The panel renders its localized rows.
@@ -367,8 +361,6 @@ fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext)
     assert_eq!(locked(&view, cx), [false; 4]);
 }
 
-/// A StreamCam-like lens group: zoom at its minimum, digital pan and tilt,
-/// and focus, in that slider order.
 fn streamcam_lens() -> CameraState {
     CameraState {
         controls: vec![
@@ -381,8 +373,7 @@ fn streamcam_lens() -> CameraState {
     }
 }
 
-/// The lens rows as the Camera tab shows them: the part under the preview,
-/// beside the panel whose render loads and keeps the rows.
+/// Holds the panel too: its render loads and keeps the rows.
 struct LensTab {
     lens: Entity<CameraPanelPart>,
     panel: Entity<CameraControlsPanel>,
@@ -397,7 +388,6 @@ impl Render for LensTab {
     }
 }
 
-/// A window whose root is the lens group over `uvc`'s camera, loaded.
 /// Callers hold `LOCALE_LOCK`: the rows lay out in the current locale, and a
 /// parallel test switching it between a press and its release moves them.
 fn lens_window(
@@ -407,7 +397,6 @@ fn lens_window(
     lens_window_for(cx, uvc, STREAMCAM)
 }
 
-/// [`lens_window`] over the camera model `product_id`.
 fn lens_window_for(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
@@ -432,7 +421,6 @@ fn redraw(visual: &mut VisualTestContext) {
     visual.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Click a slider's track `fraction` of the way along it.
 fn click_slider(visual: &mut VisualTestContext, ix: usize, fraction: f32) {
     let selector: &'static str = Box::leak(format!("camera-control-slider-{ix}").into_boxed_str());
     let track = visual
@@ -446,7 +434,6 @@ fn click_slider(visual: &mut VisualTestContext, ix: usize, fraction: f32) {
     redraw(visual);
 }
 
-/// Double-click a control row on its label, as a user resetting it does.
 fn double_click_row(visual: &mut VisualTestContext, ix: usize) {
     let selector: &'static str = Box::leak(format!("camera-control-row-{ix}").into_boxed_str());
     let row = visual
@@ -486,9 +473,6 @@ fn value_of(
     })
 }
 
-/// On a digital pan/tilt camera at minimum zoom, neither a click on the pan
-/// slider nor a double-click reset moves pan or writes it; zooming in from
-/// the zoom slider frees it, and the same click then pans.
 #[gpui::test]
 fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -532,8 +516,6 @@ fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
     );
 }
 
-/// The lock says why under the Lens group, and the note goes once zoom is
-/// raised.
 #[gpui::test]
 fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -552,9 +534,6 @@ fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
     );
 }
 
-/// A camera not confirmed to pan digitally, a motorised PTZ camera among
-/// them, may pan at minimum zoom: the same click that a StreamCam ignores pans
-/// it and reaches the camera, and no lock note is shown.
 #[gpui::test]
 fn an_unconfirmed_camera_pans_at_minimum_zoom(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();

@@ -1,5 +1,3 @@
-//! Deterministic fixture-manifest generation from already sanitized assets.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::device::DeviceModelInfo;
@@ -23,8 +21,6 @@ pub struct FixtureCaseBinding {
 }
 
 impl FixtureManifest {
-    /// Generate an exact identity ledger and case relationships from sanitized assets.
-    ///
     /// The profile and cassette contents remain the source of truth: identity
     /// occurrences are re-extracted from those assets, rather than copied from
     /// capture audit output. Every cassette must have one binding to a device

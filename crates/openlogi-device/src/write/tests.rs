@@ -8,10 +8,15 @@ use hidpp::feature::smartshift::WheelMode;
 use hidpp::protocol::v20::ErrorType;
 
 use crate::SharedChannel;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, reporting_writes,
+    scripted_channel, scripted_mouse,
+};
+use crate::reprog_controls::CidFlags;
 use crate::write::diagnostics::{
     RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on_channel,
-    dump_firmware_entities_on_channel, raw_feature_calls_on_channel, read_battery_raw_on_channel,
+    dump_firmware_entities_on_channel, dump_reprog_reporting_on_channel,
+    raw_feature_calls_on_channel, read_battery_raw_on_channel, release_reprog_controls_on_channel,
 };
 use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
@@ -224,7 +229,6 @@ fn wheel_mode_maps_to_smartshift_mode() {
 
 #[test]
 fn smartshift_to_wheel_round_trips() {
-    // smartshift_to_wheel is the inverse of wheel_mode_to_smartshift.
     for mode in [SmartShiftMode::Free, SmartShiftMode::Ratchet] {
         assert_eq!(wheel_mode_to_smartshift(smartshift_to_wheel(mode)), mode);
     }
@@ -526,8 +530,6 @@ async fn dpi_reads_and_writes_work_on_a_device_with_only_extended_dpi() -> Resul
 
     let dpi = get_dpi_info_on(&shared).await?;
     assert_eq!(dpi.current, Dpi::new(800));
-    // The stepped 400..800 range expands onto its step grid and the trailing
-    // fixed value survives.
     assert_eq!(
         dpi.capabilities.values(),
         [
@@ -676,7 +678,6 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
     Ok(())
 }
 
-/// Whether `report` is a `0x8081 frameEnd` request on the scripted keyboard.
 fn is_per_key_v2_commit(report: &[u8]) -> bool {
     report.len() >= 4 && report[2] == 0x07 && report[3] >> 4 == 0x07
 }
@@ -765,7 +766,6 @@ async fn a_zone_walk_lights_each_zone_alone_and_can_go_back() -> Result<(), Writ
         },
     );
     let lit = openlogi_core::color::Rgb::new(0xff, 0x80, 0x01);
-    // Forward, back once, then forward to the end.
     let mut steps = vec![ZoneWalkStep::Next, ZoneWalkStep::Back].into_iter();
     let mut shown = Vec::new();
 
@@ -817,12 +817,10 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     let function = request[3] >> 4;
     let mut payload = [0u8; 16];
     let long = match (feature_index, function) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = match feature_id {
@@ -847,7 +845,6 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
             payload[..8].copy_from_slice(&[0, 0x01, 0x90, 0x03, 0x20, 0x06, 0x40, 0]);
             true
         }
-        // Enhanced SmartShift status.
         (0x06, 0x01) => {
             payload[..3].copy_from_slice(&[u8::from(WheelMode::Ratchet), 10, 33]);
             false
@@ -884,10 +881,9 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     Some(response)
 }
 
-/// A mouse that exposes `0x2202 ExtendedAdjustableDpi` and **no**
-/// `0x2201 AdjustableDpi` — the shape `Capabilities::from_feature_ids` lights
-/// the DPI panel up for but the write path could not drive. `dpi_x` is the
-/// sensor's live X-axis DPI, which a write changes.
+/// `0x2202 ExtendedAdjustableDpi` and **no** `0x2201 AdjustableDpi` is the shape
+/// `Capabilities::from_feature_ids` lights the DPI panel up for but the write
+/// path could not drive.
 fn extended_dpi_scripted_response(
     request: &[u8],
     dpi_x: &std::sync::Mutex<u16>,
@@ -899,12 +895,10 @@ fn extended_dpi_scripted_response(
     let function = request[3] >> 4;
     let mut payload = [0u8; 16];
     let long = match (feature_index, function) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup. 0x2201 is deliberately absent.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x2202) * 0x05;
@@ -938,7 +932,6 @@ fn extended_dpi_scripted_response(
             payload[9] = u8::from(Lod::Medium);
             true
         }
-        // setSensorDpiParameters: apply dpiX and echo the request back.
         (0x05, 0x06) => {
             *dpi_x.lock().unwrap() = u16::from_be_bytes([request[5], request[6]]);
             payload[..6].copy_from_slice(&request[4..10]);
@@ -955,14 +948,13 @@ fn extended_dpi_scripted_response(
     Some(response)
 }
 
-/// Live sensor state for [`adjustable_dpi_drowsy_response`].
 struct DrowsyDpiState {
     current: u16,
     set_writes: u8,
 }
 
-/// A `0x2201`-only mouse whose first `setSensorDpi` is ACKed but dropped —
-/// firmware drowsy from a link re-establishment — while the second is honored.
+/// The first `setSensorDpi` is ACKed but dropped — firmware drowsy from a link
+/// re-establishment — while the second is honored.
 fn adjustable_dpi_drowsy_response(
     request: &[u8],
     state: &std::sync::Mutex<DrowsyDpiState>,
@@ -974,12 +966,10 @@ fn adjustable_dpi_drowsy_response(
     let function = request[3] >> 4;
     let mut payload = [0u8; 16];
     let long = match (feature_index, function) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup: only 0x2201 present.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x2201) * 0x04;
@@ -996,7 +986,6 @@ fn adjustable_dpi_drowsy_response(
             payload[1..3].copy_from_slice(&state.lock().unwrap().current.to_be_bytes());
             false
         }
-        // setSensorDpi: always ACKed, but the first write changes nothing.
         (0x04, 0x03) => {
             let mut state = state.lock().unwrap();
             state.set_writes += 1;
@@ -1017,9 +1006,7 @@ fn adjustable_dpi_drowsy_response(
     Some(response)
 }
 
-/// A keyboard that exposes `0x8081 PerKeyLighting2` and neither `0x8070`
-/// ColorLedEffects nor `0x8080` PerKeyLighting — the shape that had no way to
-/// set a colour at all, since nothing ever drove 0x8081.
+/// `0x8081 PerKeyLighting2` with neither `0x8070` nor `0x8080`.
 fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
@@ -1028,12 +1015,10 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     let function = request[3] >> 4;
     let mut payload = [0u8; 16];
     let long = match (feature_index, function) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup. Only 0x8081 is present.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x8081) * 0x07;
@@ -1048,7 +1033,6 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
             }
             true
         }
-        // setRgbZonesSingleValue and frameEnd: echo the request back.
         (0x07, 0x06 | 0x07) => {
             payload[..12].copy_from_slice(&request[4..16]);
             true
@@ -1064,11 +1048,8 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     Some(response)
 }
 
-/// Feature index the scripted mouse reports for `0x0003 DeviceInformation`.
 const DEVICE_INFO_INDEX: u8 = 0x03;
-/// `ErrorType::Busy`, the refusal the scripted mouse answers entity 3 with.
 const BUSY: u8 = 0x08;
-/// How many firmware entities the scripted mouse declares.
 const ENTITY_COUNT: u8 = 5;
 
 /// A wired G502 LIGHTSPEED, plus two invented entities.
@@ -1084,12 +1065,10 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
     }
     let mut payload = [0u8; 16];
     let long = match (request[2], request[3] >> 4) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x0003) * DEVICE_INFO_INDEX;
@@ -1136,7 +1115,6 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
     Some(response)
 }
 
-/// True for the `getFwInfo` request addressing `entity`.
 fn is_fw_info_for(request: &[u8], entity: u8) -> bool {
     request.len() >= 7
         && request[2] == DEVICE_INFO_INDEX
@@ -1249,19 +1227,16 @@ const BATTERY_VOLTAGE_INDEX: u8 = 0x06;
 
 /// A G502 LIGHTSPEED's battery surface: `0x1001 BatteryVoltage` at index
 /// 0x06 and none of the other battery features, reading 3912 mV on battery.
-/// With `voltage` false the device exposes no battery feature at all.
 fn voltage_only_battery(request: &[u8], voltage: bool) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
     }
     let mut payload = [0u8; 16];
     let long = match (request[2], request[3] >> 4) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => {
             payload[0] = 4;
             false
         }
-        // Root feature lookup.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(voltage && feature_id == 0x1001) * BATTERY_VOLTAGE_INDEX;
@@ -1318,9 +1293,8 @@ async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
 }
 
 /// A multi-host keyboard: `0x40a3` at index 0x09 and `0x1815 HostsInfo` at
-/// index 0x0a reporting host slot 2 as current. Both fn-inversion echoes
-/// report whatever state the last `set` wrote (shared across the test through
-/// the request the responder sees, since scripted responders are stateless).
+/// index 0x0a reporting host slot 2 as current. The getter reports inversion ON
+/// even after a write, since this responder is stateless.
 fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
@@ -1620,15 +1594,13 @@ async fn fn_lock_write_that_the_keyboard_does_not_echo_fails() {
     assert_eq!(sets[0][4], 0);
 }
 
-/// Zones a scripted `0x8070` keyboard reports, in index order: each zone's raw
-/// location and the raw effect ids of its own effect list.
+/// In index order: each zone's raw location and the raw effect ids of its own
+/// effect list.
 type ScriptedZones = &'static [(u16, &'static [u16])];
 
 const COLOR_LED_EFFECTS_INDEX: u8 = 0x09;
 
-/// A `0x8070` keyboard answering `getInfo`, `getZoneInfo`,
-/// `getZoneEffectInfo` and `setZoneEffect` from `zones`. A request for a zone
-/// or effect it does not have gets no reply.
+/// A request for a zone or effect the keyboard does not have gets no reply.
 fn color_led_effects_device(
     zones: ScriptedZones,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
@@ -1680,7 +1652,7 @@ fn color_led_effects_device(
     }
 }
 
-/// Every `setZoneEffect` the keyboard received, as `(zone, effect index)`.
+/// `(zone, effect index)`.
 fn zone_effect_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u8, u8)> {
     handle
         .written_reports()
@@ -1816,8 +1788,6 @@ async fn a_zone_whose_info_is_rejected_is_not_written_with_a_guessed_index() {
     assert!(zone_effect_writes(&handle).is_empty());
 }
 
-/// `true` for the 20-byte `0x8080` frameEnd sent to the scripted keyboard,
-/// whose `0x8080` sits at feature index `0x07`.
 fn is_per_key_commit(report: &[u8]) -> bool {
     report.len() == 20 && report[0] == 0x11 && report[2] == 0x07 && report[3] >> 4 == 0x05
 }
@@ -1825,8 +1795,6 @@ fn is_per_key_commit(report: &[u8]) -> bool {
 /// The first key id of the third `0x12` frame; each frame carries 14 keys.
 const THIRD_PER_KEY_FRAME_FIRST_KEY: u8 = 2 * 14;
 
-/// [`scripted_response`], with the third `0x12` per-key frame rejected as an
-/// invalid argument.
 fn per_key_frame_rejected_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.first() == Some(&0x12) && request.get(8) == Some(&THIRD_PER_KEY_FRAME_FIRST_KEY) {
         return Some(feature_error(request, 0x02));
@@ -1834,7 +1802,6 @@ fn per_key_frame_rejected_response(request: &[u8]) -> Option<Vec<u8>> {
     scripted_response(request)
 }
 
-/// [`scripted_response`], with the `0x8080` frameEnd answered busy.
 fn per_key_commit_busy_response(request: &[u8]) -> Option<Vec<u8>> {
     if is_per_key_commit(request) {
         return Some(feature_error(request, 0x08));
@@ -1940,7 +1907,6 @@ async fn per_key_frames_are_fenced_before_their_one_commit() -> Result<(), Write
     Ok(())
 }
 
-/// Feature index the scripted Yeti X reports for `0x0001 FeatureSet`.
 const FEATURE_SET_INDEX: u8 = 0x01;
 /// `ErrorType::InvalidArgument`, the Yeti X's answer for a feature-table index
 /// it does not list.
@@ -1960,9 +1926,7 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
     }
     let mut payload = [0u8; 16];
     match (request[2], request[3] >> 4) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => payload[0] = 4,
-        // Root feature lookup.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x0001) * FEATURE_SET_INDEX;
@@ -1971,7 +1935,6 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
         (FEATURE_SET_INDEX, 0x00) => {
             payload[0] = u8::try_from(YETI_X_FEATURES.len()).expect("a u8 count");
         }
-        // getFeatureID.
         (FEATURE_SET_INDEX, 0x01) => {
             let index = request[4];
             let feature_id = index
@@ -2034,7 +1997,6 @@ async fn a_refused_index_after_the_root_still_fails_the_dump() {
 
 const RAW_FEATURE_INDEX: u8 = 0x10;
 
-/// The call of `function` with `params` first and zeros after.
 fn raw_call(function: u8, params: &[u8]) -> RawFeatureCall {
     let mut padded = [0u8; RAW_FEATURE_PARAMS];
     padded[..params.len()].copy_from_slice(params);
@@ -2052,18 +2014,13 @@ fn a_raw_call_takes_only_a_four_bit_function() {
     assert_eq!(RawFeatureCall::new(0x21, params), None);
 }
 
-/// A keyboard with feature `0x1b05` at index 0x10: function 0 answers
-/// `01 02 03`, function 1 refuses with `InvalidArgument`. With `offered`
-/// false the device has no such feature.
 fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
     }
     let mut payload = [0u8; 16];
     match (request[2], request[3] >> 4) {
-        // Root ping used by Device::new.
         (0x00, 0x01) => payload[0] = 4,
-        // Root feature lookup.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(offered && feature_id == 0x1b05) * RAW_FEATURE_INDEX;
@@ -2079,14 +2036,12 @@ fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
     Some(response)
 }
 
-/// What function 0 of [`raw_feature_device`]'s feature answers.
 fn raw_function_0_payload() -> [u8; RAW_FEATURE_PARAMS] {
     let mut payload = [0u8; RAW_FEATURE_PARAMS];
     payload[..3].copy_from_slice(&[1, 2, 3]);
     payload
 }
 
-/// A call to function `function` of [`raw_feature_device`]'s feature.
 fn is_raw_function(report: &[u8], function: u8) -> bool {
     report[2] == RAW_FEATURE_INDEX && report[3] >> 4 == function
 }
@@ -2258,4 +2213,247 @@ async fn auto_lights_a_headset_through_0x0621() -> Result<(), WriteError> {
     assert_eq!(write[3] >> 4, 0x03);
     assert_eq!(write[4..10], [0x00, 0x00, 0x00, 0x11, 0x22, 0x33]);
     Ok(())
+}
+
+const DIVERTABLE: u16 = CidFlags::DIVERTABLE.bits();
+const RAW_XY: u16 = CidFlags::RAW_XY.bits();
+const FORCE_RAW_XY: u16 = CidFlags::FORCE_RAW_XY.bits();
+
+/// Back, left diverted with raw-XY by a process that never tore down
+/// (`getCidReporting` byte: divert bit 0, rawXY bit 4).
+const STALE_BACK: ScriptedControl = ScriptedControl {
+    cid: 0x0053,
+    task_id: 0x0001,
+    flags: DIVERTABLE,
+    reporting: 0x11,
+};
+/// The virtual gesture control with force raw-XY (bit 6) set on top — the
+/// state that takes the pointer with it.
+const STALE_VIRTUAL: ScriptedControl = ScriptedControl {
+    cid: 0x00d7,
+    task_id: 0x00b2,
+    flags: DIVERTABLE | RAW_XY | FORCE_RAW_XY,
+    reporting: 0x51,
+};
+const NATIVE_MIDDLE: ScriptedControl = ScriptedControl {
+    cid: 0x0052,
+    task_id: 0x0002,
+    flags: DIVERTABLE,
+    reporting: 0x00,
+};
+/// A persistently diverted control (bit 2) — not capture's bit to clear.
+const PERSISTENT_ONLY: ScriptedControl = ScriptedControl {
+    cid: 0x00c4,
+    task_id: 0x00a3,
+    flags: DIVERTABLE,
+    reporting: 0x04,
+};
+
+/// A direct mouse whose controls no host kernel diverts.
+const MOUSE_ROUTE: DeviceRoute = DeviceRoute::Direct {
+    vendor_id: 0x046d,
+    product_id: 0xb034,
+};
+
+/// A scripted device answers at once: a wait that outlasts the deadline fails the
+/// test by name instead of hanging it.
+async fn within_deadline<T>(what: &str, step: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(2), step)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+async fn scripted_mouse_channel(
+    controls: Vec<ScriptedControl>,
+    reject: Option<u16>,
+) -> (Arc<HidppChannel>, crate::replay::ReplayChannelHandle) {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(controls, reject));
+    let channel = within_deadline("channel setup", scripted_channel(raw)).await;
+    (channel, handle)
+}
+
+/// A diversion a dead process left in device RAM must be visible in
+/// `openlogi diag controls` rather than inferred from a dead pointer.
+#[tokio::test]
+async fn the_control_dump_reports_each_controls_current_reporting() {
+    let (channel, handle) =
+        scripted_mouse_channel(vec![STALE_BACK, STALE_VIRTUAL, NATIVE_MIDDLE], None).await;
+
+    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
+        .await
+        .expect("a scripted mouse dumps");
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        (
+            entries[0].control.cid,
+            entries[0].control.task_id,
+            entries[0].control.flags.bits()
+        ),
+        (STALE_BACK.cid, STALE_BACK.task_id, STALE_BACK.flags)
+    );
+    let back = entries[0].reporting.expect("Back's reporting reads back");
+    assert!(back.diverted && back.raw_xy && !back.force_raw_xy);
+    let virtual_gesture = entries[1]
+        .reporting
+        .expect("the virtual control reads back");
+    assert!(virtual_gesture.diverted && virtual_gesture.force_raw_xy);
+    let middle = entries[2].reporting.expect("Middle reads back");
+    assert!(!middle.diverted && !middle.raw_xy && !middle.force_raw_xy);
+    assert!(
+        reporting_writes(&handle).is_empty(),
+        "a dump is a read, never a write"
+    );
+}
+
+/// Not a failed dump: the identity row is still evidence.
+#[tokio::test]
+async fn a_control_whose_reporting_the_device_refuses_is_reported_as_unreadable() {
+    let mouse = scripted_mouse(vec![STALE_BACK, NATIVE_MIDDLE], None);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if is_reporting_read_for(request, NATIVE_MIDDLE.cid) {
+            return Some(feature_error(request, 0x02));
+        }
+        mouse(request)
+    });
+    let channel = within_deadline("channel setup", scripted_channel(raw)).await;
+
+    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
+        .await
+        .expect("one refused readback does not fail the table");
+
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].reporting.is_some());
+    assert_eq!(entries[1].control.cid, NATIVE_MIDDLE.cid);
+    assert_eq!(entries[1].reporting, None);
+}
+
+#[tokio::test]
+async fn release_lands_diverted_controls_on_native_and_leaves_the_rest_alone() {
+    let (channel, handle) = scripted_mouse_channel(
+        vec![STALE_BACK, NATIVE_MIDDLE, STALE_VIRTUAL, PERSISTENT_ONLY],
+        None,
+    )
+    .await;
+
+    let released = within_deadline(
+        "the release",
+        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+    )
+    .await
+    .expect("a scripted mouse releases");
+
+    assert_eq!(
+        released
+            .iter()
+            .map(|found| found.control.cid)
+            .collect::<Vec<_>>(),
+        vec![STALE_BACK.cid, STALE_VIRTUAL.cid],
+        "only the controls that needed a write are reported"
+    );
+    let found = released[0]
+        .reporting
+        .expect("released controls were readable");
+    assert!(
+        found.diverted && found.raw_xy,
+        "the entry carries the pre-release state, not the post-write one"
+    );
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![
+            // divert=0 dvalid, rawXY=0 rvalid
+            (STALE_BACK.cid, 0x22),
+            // … plus forceRawXY=0 fvalid, since this control advertises it
+            (STALE_VIRTUAL.cid, 0xa2),
+        ]
+    );
+}
+
+/// Linux 7.3+ diverts the Bluetooth Signature M650's Back/Forward itself
+/// (#2163); on any other host that diversion is a leak like the one beside it.
+#[tokio::test]
+async fn release_keeps_the_kernels_m650_back_diversion() {
+    let m650 = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb02a,
+    };
+    let kernel_back = ScriptedControl {
+        reporting: 0x01,
+        ..STALE_BACK
+    };
+    let (channel, handle) = scripted_mouse_channel(vec![kernel_back, STALE_VIRTUAL], None).await;
+
+    within_deadline(
+        "the release",
+        release_reprog_controls_on_channel(&channel, &m650),
+    )
+    .await
+    .expect("a scripted mouse releases");
+
+    let mut expected = vec![(STALE_VIRTUAL.cid, 0xa2)];
+    if !cfg!(target_os = "linux") {
+        expected.insert(0, (kernel_back.cid, 0x22));
+    }
+    assert_eq!(reporting_writes(&handle), expected);
+
+    // The scripted mouse keeps answering the state it was built with, so this
+    // reads both controls as still diverted.
+    let table = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 0xff))
+        .await
+        .expect("a scripted mouse dumps");
+    assert_eq!(
+        table
+            .iter()
+            .map(|row| row.is_leaked_on(&m650))
+            .collect::<Vec<_>>(),
+        vec![!cfg!(target_os = "linux"), true]
+    );
+}
+
+/// The caller asked to fix what is wrong, and an unreadable control is unknown,
+/// not known-bad.
+#[tokio::test]
+async fn release_skips_a_control_whose_reporting_cannot_be_read() {
+    let mouse = scripted_mouse(vec![STALE_BACK, STALE_VIRTUAL], None);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if is_reporting_read_for(request, STALE_VIRTUAL.cid) {
+            return Some(feature_error(request, 0x02));
+        }
+        mouse(request)
+    });
+    let channel = within_deadline("channel setup", scripted_channel(raw)).await;
+
+    let released = within_deadline(
+        "the release",
+        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+    )
+    .await
+    .expect("the readable control still releases");
+
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].control.cid, STALE_BACK.cid);
+    assert_eq!(reporting_writes(&handle), vec![(STALE_BACK.cid, 0x22)]);
+}
+
+/// The caller asked for the device to be fixed, and a stuck control that stays
+/// stuck must be said so.
+#[tokio::test]
+async fn a_refused_release_write_is_an_error() {
+    let (channel, handle) =
+        scripted_mouse_channel(vec![STALE_BACK, STALE_VIRTUAL], Some(STALE_BACK.cid)).await;
+
+    let error = within_deadline(
+        "the release",
+        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+    )
+    .await
+    .expect_err("a control the device will not release is a failure");
+
+    assert!(matches!(error, WriteError::Hidpp(_)), "got {error:?}");
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![(STALE_BACK.cid, 0x22)],
+        "release stops at the refused control"
+    );
 }

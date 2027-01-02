@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
-use super::load::EcoModeLoad;
+use super::load::{EcoMode, EcoModeLoad};
 use super::{AppState, StateEvent};
 
 impl AppState {
@@ -36,7 +36,7 @@ impl AppState {
     #[must_use]
     pub fn current_eco_mode_load(&self) -> EcoModeLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.eco_mode_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -52,7 +52,7 @@ impl AppState {
         let Some(key) = self.current_record().map(DeviceRecord::device_key) else {
             return events;
         };
-        self.pointer.reads.set_eco_mode_ready(&key, enabled);
+        self.pointer.reads.set_ready(&key, EcoMode(enabled));
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -82,10 +82,10 @@ impl AppState {
         }
         self.pointer.pending_eco_mode_writes.remove(key);
         match result {
-            Ok(enabled) => self.pointer.reads.set_eco_mode_ready(key, enabled),
+            Ok(enabled) => self.pointer.reads.set_ready(key, EcoMode(enabled)),
             Err(error) => {
                 warn!(%error, key = %key, "eco-mode write did not land — re-reading the headset");
-                self.pointer.reads.refresh_eco_mode(key);
+                self.pointer.reads.refresh::<EcoMode>(key);
             }
         }
         StateEvent::EcoModeChanged(key.clone()).into()
@@ -93,7 +93,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted eco-mode read.
     pub(crate) fn retry_eco_mode_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_eco_mode(key);
+        self.pointer.reads.retry::<EcoMode>(key);
         StateEvent::EcoModeChanged(key.clone()).into()
     }
 
@@ -108,7 +108,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's eco mode");
         self.pointer
             .reads
-            .ensure_eco_mode(key, route, self.ipc_sender(), cx);
+            .ensure::<EcoMode>(key, route, self.ipc_sender(), cx);
     }
 }
 

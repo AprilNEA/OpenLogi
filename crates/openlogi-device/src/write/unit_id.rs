@@ -1,5 +1,4 @@
-//! The unit ID a device reports through HID++ `0x0003` `DeviceInformation`,
-//! which tells apart two devices on one route: two devices paired into one
+//! The unit ID tells apart two devices on one route: two devices paired into one
 //! receiver slot in turn, or two units of one model on a direct route.
 
 use std::sync::Arc;
@@ -13,7 +12,6 @@ use hidpp::protocol::v20::Hidpp20Error;
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
 use crate::SharedChannel;
 
-/// [`get_unit_id_on`] for a `device` already open.
 pub(crate) async fn unit_id(
     device: &mut Device,
     operation: HidppOperation,
@@ -35,11 +33,10 @@ pub(crate) async fn unit_id(
     Ok(Some(info.unit_id))
 }
 
-/// The unit ID the device on `shared` reports, or `None` when it has no
-/// `DeviceInformation` feature, which a write bound to one device reads to
-/// confirm that device is still the one on the channel. The read is part of
-/// `operation`: a timeout is its [`WriteError::RequestTimedOut`], and any
-/// other failure its error on `0x0003`.
+/// `None` when the device has no `DeviceInformation` feature. A write bound to
+/// one device reads this to confirm that device is still the one on the channel.
+/// The read is part of `operation`: a timeout is its
+/// [`WriteError::RequestTimedOut`].
 pub async fn get_unit_id_on(
     shared: &SharedChannel,
     operation: HidppOperation,

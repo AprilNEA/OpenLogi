@@ -1,5 +1,3 @@
-//! Optimistic standalone-light state and IPC result handling.
-
 use std::collections::BTreeMap;
 use std::iter;
 use std::num::NonZeroUsize;
@@ -30,59 +28,49 @@ pub enum LightCommandStatus {
     Offline,
 }
 
-/// Process-session state shared by standalone-light devices.
 #[derive(Debug, Default)]
 pub(super) struct LightSession {
     camera_active: bool,
     next_request_id: u64,
 }
 
-/// Runtime state scoped to one standalone light.
 #[derive(Debug, Default)]
 pub(super) struct LightDeviceState {
-    /// Transient manual power choice while camera automation is enabled.
     manual_override: Option<bool>,
     /// Session-only settings for a device without a persistent identity.
     volatile_settings: Option<LightSettings>,
-    /// The latest optimistic write, which is also the status the panel shows.
     write: LightWrite,
 }
 
-/// Where the latest optimistic write to one light stands. The panel's
-/// [`LightCommandStatus`] is a projection of it, so a status cannot disagree
-/// with the write in flight.
+/// The panel's [`LightCommandStatus`] is a projection of it, so a status cannot
+/// disagree with the write in flight.
 #[derive(Debug, Default)]
 enum LightWrite {
-    /// Nothing to show: no write yet, or the latest one succeeded, which the
-    /// controls themselves already show.
+    /// Also when the latest write succeeded, which the controls themselves already
+    /// show.
     #[default]
     Idle,
-    /// The agent still owes answers; shown as Pending.
     Writing(LightWriteRequest),
-    /// The latest write was rejected, shown until the next one.
     Failed(String),
-    /// The latest change found the light offline, so nothing was sent.
     Offline,
 }
 
-/// A write in flight. Every value owes at least one answer:
-/// [`LightWrite::begin`] starts it owing one per command sent, and the answer
-/// that leaves nothing owed settles it in the same transition.
+/// Every value owes at least one answer: [`LightWrite::begin`] starts it owing
+/// one per command sent, and the answer that leaves nothing owed settles it in
+/// the same transition.
 #[derive(Debug)]
 struct LightWriteRequest {
-    /// The latest request's commands.
     latest: LightBatch,
-    /// The requests it superseded, oldest first. Their answers keep the write
-    /// alive: a sibling may still be queued after the first failure, and its
-    /// success must reach the reconciled GUI/config state instead of being
-    /// discarded as stale.
+    /// Oldest first. Their answers keep the write alive: a sibling may still be
+    /// queued after the first failure, and its success must reach the reconciled
+    /// GUI/config state instead of being discarded as stale.
     superseded: Vec<LightBatch>,
     setup: LightWriteSetup,
 }
 
-/// Everything a write carries beyond its answers. The caller gathers it
-/// *before* [`AppState::begin_light_write`], so no write exists with a
-/// placeholder rollback that an early return could persist to config.toml.
+/// The caller gathers it *before* [`AppState::begin_light_write`], so no write
+/// exists with a placeholder rollback that an early return could persist to
+/// config.toml.
 #[derive(Debug)]
 struct LightWriteSetup {
     settings: LightSettings,
@@ -92,39 +80,32 @@ struct LightWriteSetup {
     manual_override_rollback: Option<ManualOverrideRollback>,
 }
 
-/// One request's commands as the agent answers them. The IPC client answers
-/// every command it is handed exactly once — with the agent's verdict, or as
-/// unavailable when no agent could be reached — so `unanswered` reaches zero
-/// unless the client itself is gone ([`LightWrite::abandon`]).
+/// The IPC client answers every command it is handed exactly once — with the
+/// agent's verdict, or as unavailable when no agent could be reached — so
+/// `unanswered` reaches zero unless the client itself is gone
+/// ([`LightWrite::abandon`]).
 #[derive(Debug)]
 struct LightBatch {
     request_id: u64,
-    /// Commands sent that the agent has not answered.
     unanswered: usize,
-    /// Commands the light accepted, in answer order.
+    /// In answer order.
     applied: Vec<LightCommand>,
-    /// The first rejection.
     failure: Option<String>,
 }
 
-/// A write whose every answer is in, handed back for its effects.
 #[derive(Debug)]
 struct SettledLightWrite {
     /// The latest request's first rejection, else the oldest superseded one's.
     failure: Option<String>,
-    /// Every command the light accepted, oldest request first.
+    /// Oldest request first.
     applied: Vec<LightCommand>,
     setup: LightWriteSetup,
 }
 
-/// What one answer did to a light's write.
 #[derive(Debug)]
 enum LightAnswer {
-    /// It belongs to no request still owed an answer.
     Stale,
-    /// It was counted; the write still owes others.
     Counted,
-    /// It was the last one owed: the write is settled.
     Settled(SettledLightWrite),
 }
 
@@ -134,7 +115,6 @@ struct ManualOverrideRollback {
 }
 
 impl LightWrite {
-    /// The status the panel shows for this write.
     fn status(&self) -> Option<LightCommandStatus> {
         match self {
             Self::Idle => None,
@@ -144,7 +124,6 @@ impl LightWrite {
         }
     }
 
-    /// The write in flight, if any.
     const fn writing(&self) -> Option<&LightWriteRequest> {
         match self {
             Self::Writing(request) => Some(request),
@@ -152,8 +131,8 @@ impl LightWrite {
         }
     }
 
-    /// Start request `request_id`, owed one answer per command `sent`. A write
-    /// still in flight is superseded: its answers keep counting toward this one.
+    /// A write still in flight is superseded: its answers keep counting toward this
+    /// one.
     #[must_use]
     fn begin(self, request_id: u64, sent: NonZeroUsize, setup: LightWriteSetup) -> Self {
         let superseded = match self {
@@ -172,8 +151,6 @@ impl LightWrite {
         })
     }
 
-    /// Count one answer for `request_id`, settling the write when it was the
-    /// last one owed.
     #[must_use]
     fn answer(
         self,
@@ -194,9 +171,8 @@ impl LightWrite {
         (settled.outcome(), LightAnswer::Settled(settled))
     }
 
-    /// Settle a write whose answers can no longer arrive, as if each one still
-    /// owed had come back unavailable — the answer the IPC client gives a
-    /// command it cannot send.
+    /// For a write whose answers can no longer arrive: each one still owed counts
+    /// as unavailable — the answer the IPC client gives a command it cannot send.
     #[must_use]
     fn abandon(self) -> (Self, Option<SettledLightWrite>) {
         let Self::Writing(mut request) = self else {
@@ -211,8 +187,6 @@ impl LightWrite {
 }
 
 impl LightWriteRequest {
-    /// Count one answer against the request it belongs to; `false` when it
-    /// belongs to none still owed one.
     fn record(
         &mut self,
         request_id: u64,
@@ -231,7 +205,6 @@ impl LightWriteRequest {
             .any(|batch| batch.unanswered > 0)
     }
 
-    /// This write's batches, oldest first, for the write that supersedes it.
     fn into_batches(self) -> Vec<LightBatch> {
         let mut batches = self.superseded;
         batches.push(self.latest);
@@ -261,7 +234,6 @@ impl LightWriteRequest {
 }
 
 impl LightBatch {
-    /// Count one answer; `false` when every command has been answered.
     fn record(&mut self, command: LightCommand, result: Result<(), WriteError>) -> bool {
         let Some(unanswered) = self.unanswered.checked_sub(1) else {
             return false;
@@ -286,7 +258,6 @@ impl LightBatch {
 }
 
 impl SettledLightWrite {
-    /// The write state it leaves behind.
     fn outcome(&self) -> LightWrite {
         self.failure
             .clone()
@@ -331,9 +302,8 @@ impl AppState {
         changed.then_some(StateEvent::CameraChanged).into()
     }
 
-    /// Whether the selected light is currently governed by a supported camera
-    /// automation provider. The persisted setting remains portable, while
-    /// platforms without a provider retain normal manual power behaviour.
+    /// The persisted setting remains portable, while platforms without a provider
+    /// retain normal manual power behaviour.
     #[must_use]
     pub fn camera_automation_active(&self) -> bool {
         camera_policy_applies(self.light())
@@ -346,8 +316,6 @@ impl AppState {
         self.devices.sessions.get(&key)?.light.write.status()
     }
 
-    /// Allocate the next request id and start a write of `sent` commands
-    /// under it, superseding any write to `key` still in flight.
     fn begin_light_write(
         &mut self,
         key: &DeviceKey,
@@ -361,8 +329,7 @@ impl AppState {
         request_id
     }
 
-    /// A change to `key` found it offline, so nothing was sent. A write still
-    /// in flight is dropped with it: its late answers are stale and cannot
+    /// A write still in flight is dropped: its late answers are stale and cannot
     /// overwrite the newer change, which is saved directly.
     fn light_found_offline(&mut self, key: &DeviceKey) {
         self.devices
@@ -373,8 +340,6 @@ impl AppState {
             .write = LightWrite::Offline;
     }
 
-    /// Hand one command of request `request_id` to the IPC client, answering
-    /// it as unavailable when the client is gone.
     fn send_light_command(
         &mut self,
         key: &DeviceKey,
@@ -392,7 +357,6 @@ impl AppState {
         }
     }
 
-    /// Consume an asynchronous light-write result from the IPC client.
     /// Results from an older request are ignored so a slow failed write cannot
     /// overwrite the status of a newer slider release.
     pub fn apply_light_command_result(
@@ -410,8 +374,8 @@ impl AppState {
     }
 
     /// The IPC client is gone, so no light write still in flight will ever be
-    /// answered. Settle each one, rolling back what the light did not
-    /// confirm, so its status leaves Pending and adoption resumes.
+    /// answered. Settle each one, rolling back what the light did not confirm, so
+    /// its status leaves Pending and adoption resumes.
     pub fn abandon_light_writes(&mut self) -> StateEvents {
         let settled = self
             .devices
@@ -431,8 +395,6 @@ impl AppState {
         events
     }
 
-    /// Record one write result against the request it belongs to, reporting
-    /// whether it belonged to a live one.
     fn answer_light_command(
         &mut self,
         key: &DeviceKey,
@@ -456,8 +418,7 @@ impl AppState {
         }
     }
 
-    /// Reconcile one settled light write with runtime and persisted state.
-    /// Its status is already the write's outcome.
+    /// The write's status is already its outcome.
     fn finish_light_write(&mut self, key: &DeviceKey, settled: SettledLightWrite) {
         let SettledLightWrite {
             failure,
@@ -465,8 +426,6 @@ impl AppState {
             setup,
         } = settled;
         if failure.is_none() {
-            // Successful writes are reflected by the controls themselves; the
-            // write is Idle, so no success banner stays in the panel.
             if let Some(persistent_key) = setup.persistent_key {
                 self.config
                     .edit(|config| config.set_light(&persistent_key, setup.settings));
@@ -538,8 +497,6 @@ impl AppState {
         self.saved_light_for(key).unwrap_or_default()
     }
 
-    /// The standalone-light settings kept for `key` — this session's or the
-    /// saved ones — if any.
     fn saved_light_for(&self, key: &DeviceKey) -> Option<LightSettings> {
         self.devices
             .sessions
@@ -548,11 +505,10 @@ impl AppState {
             .or_else(|| self.config.light(key.as_str()))
     }
 
-    /// Keep each change made on a light itself as its setting, as Options+
-    /// does: the values the agent reports as changed on the light replace
-    /// the kept ones. A light with a GUI write in flight is left until the
-    /// write settles. The agent takes the controls a write sets before it
-    /// writes, so a later report offers only the changes still the light's.
+    /// Keep each change made on a light itself as its setting, as Options+ does. A
+    /// light with a GUI write in flight is left until the write settles. The agent
+    /// takes the controls a write sets before it writes, so a later report offers
+    /// only the changes still the light's.
     pub(super) fn adopt_changes_on_lights(&mut self, lights: &[ObservedLight]) -> StateEvents {
         let mut events = StateEvents::none();
         let mut saved = false;
@@ -611,10 +567,8 @@ impl AppState {
         events
     }
 
-    /// The rollback point for a new optimistic light write: inherited from an
-    /// in-flight command this one supersedes (so a chain of edits always
-    /// rolls back to the last *accepted* value, never a still-pending one),
-    /// or freshly computed from `fallback` and the current volatile settings.
+    /// Inherited from an in-flight command this one supersedes, so a chain of edits
+    /// always rolls back to the last *accepted* value, never a still-pending one.
     fn light_write_rollback(
         &self,
         key: &DeviceKey,
@@ -643,10 +597,6 @@ impl AppState {
             )
     }
 
-    /// The manual-override rollback for a `commit_light` write: inherited
-    /// from an in-flight command this one supersedes, or — only when the
-    /// camera-linked auto mode itself just flipped — the override in effect
-    /// right now.
     fn light_mode_override_rollback(
         &self,
         key: &DeviceKey,
@@ -668,9 +618,8 @@ impl AppState {
             })
     }
 
-    /// Persist and apply standalone-light settings through the agent-owned
-    /// raw-HID path. Online persistent changes are committed only after every
-    /// advertised device command succeeds; failures roll optimistic state back.
+    /// Online persistent changes are committed only after every advertised device
+    /// command succeeds; failures roll optimistic state back.
     pub fn commit_light(&mut self, light: LightSettings) -> StateEvents {
         let events = self.for_current_device(StateEvent::LightingChanged);
         let Some((runtime_key, key, route, capabilities)) = self.current_record().map(|record| {
@@ -706,8 +655,6 @@ impl AppState {
         let commands = capabilities.map_or_else(Vec::new, |capabilities| {
             openlogi_core::hid::commands_for_light_settings(effective, capabilities)
         });
-        // If this request supersedes another optimistic write, both must roll
-        // back to the last accepted value—not to the superseded pending value.
         let (rollback_settings, previous_volatile) =
             self.light_write_rollback(&runtime_key, previous);
         self.devices
@@ -754,9 +701,8 @@ impl AppState {
         events
     }
 
-    /// Apply a transient manual power choice while camera automation remains
-    /// enabled. The persisted `enabled` field is updated as the manual fallback,
-    /// but the runtime override lasts only until the next camera transition.
+    /// The persisted `enabled` field is updated as the manual fallback, but the
+    /// runtime override lasts only until the next camera transition.
     pub fn commit_manual_light_power(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::LightingChanged);
         let Some((runtime_key, key, route)) = self.current_record().map(|record| {
@@ -776,9 +722,8 @@ impl AppState {
         }
 
         let (rollback_settings, previous_volatile) = self.light_write_rollback(&runtime_key, light);
-        // Unlike `commit_light`, a manual power toggle always changes the
-        // override, so the fallback branch always applies — pass `true` to
-        // unconditionally take it rather than gate it on a camera-mode flip.
+        // Unlike `commit_light`, a manual power toggle always changes the override, so
+        // pass `true` rather than gate it on a camera-mode flip.
         let manual_override_rollback = self.light_mode_override_rollback(&runtime_key, true);
         light.enabled = enabled;
         {
@@ -836,16 +781,14 @@ impl AppState {
     }
 }
 
-/// `kept` with the values changed on the light in their place. A light with
-/// no kept settings starts from what it reads back, so the controls the
-/// change left alone keep the light's own values too.
+/// A light with no kept settings starts from what it reads back, so the
+/// controls the change left alone keep the light's own values too.
 fn adopted_light(kept: Option<LightSettings>, light: &ObservedLight) -> LightSettings {
     let mut adopted = kept.unwrap_or_else(|| read_back_light(&light.state));
     adopted.apply_changes_on_light(light.changed_on_light);
     adopted
 }
 
-/// The settings that reproduce what a light reads back.
 fn read_back_light(state: &LightState) -> LightSettings {
     let defaults = LightSettings::default();
     LightSettings {
@@ -874,8 +817,6 @@ fn restore_manual_override(
     }
 }
 
-/// The controls of the light saved under `key` that a save made without a
-/// write to the light changes, from its settings `before` and `after`.
 fn chosen_light(key: &str, before: LightSettings, after: LightSettings) -> Vec<ChosenLight> {
     let chosen = ChosenLight {
         device: key.to_string(),
@@ -929,7 +870,6 @@ mod tests {
         LightCommandStatus::Failed(error.to_string())
     }
 
-    /// Answer `command` of `request_id`, which must leave the write pending.
     fn counted(
         write: LightWrite,
         request_id: u64,
@@ -942,7 +882,6 @@ mod tests {
         write
     }
 
-    /// Answer `command` of `request_id`, which must be the last answer owed.
     fn last(
         write: LightWrite,
         request_id: u64,
@@ -992,18 +931,15 @@ mod tests {
         let write = LightWrite::Idle.begin(1, sent(2), setup());
         let write = counted(write, 1, POWER, ambiguous());
         let write = write.begin(2, sent(2), setup());
-        // Every answer of the latest request is in, but request 1 still owes one.
         let write = counted(write, 2, TEMPERATURE, Ok(()));
         let write = counted(write, 2, POWER, unavailable());
         let (write, settled) = last(write, 1, BRIGHTNESS, Ok(()));
 
-        // The latest request's rejection wins over the older, earlier one.
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(
             settled.failure,
             Some(WriteError::AgentUnavailable.to_string())
         );
-        // Oldest request first, not in the order the answers arrived.
         assert_eq!(settled.applied, [BRIGHTNESS, TEMPERATURE]);
     }
 
@@ -1046,7 +982,6 @@ mod tests {
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(settled.applied, [POWER]);
 
-        // Only the superseded request still owes an answer.
         let write = LightWrite::Idle
             .begin(1, sent(1), setup())
             .begin(2, sent(1), setup());
@@ -1055,7 +990,6 @@ mod tests {
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(settled.expect("settled").applied, [BRIGHTNESS]);
 
-        // A rejection already in is the one shown.
         let write = counted(
             LightWrite::Idle.begin(1, sent(2), setup()),
             1,

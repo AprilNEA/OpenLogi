@@ -6,7 +6,7 @@ use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadHeadsetTones, SetHeadsetTones};
-use crate::state::HeadsetTonesLoad;
+use crate::state::{HeadsetTones, HeadsetTonesLoad};
 
 fn current_load(cx: &gpui::TestAppContext) -> HeadsetTonesLoad {
     cx.read(|cx| {
@@ -32,11 +32,11 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
     cx.run_until_parked();
     for command in drain(&mut receiver) {
         if let Command::ReadHeadsetTones(ReadHeadsetTones { reply, .. }) = command {
-            let _ = reply.send(Ok(true));
+            let _ = reply.send(Ok(HeadsetTones(true)));
         }
     }
     cx.run_until_parked();
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(HeadsetTones(true))));
 
     for enabled in [false, true] {
         let _ =
@@ -64,7 +64,7 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
         events.is_empty(),
         "the replaced write's answer changes nothing"
     );
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(HeadsetTones(true))));
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
@@ -72,5 +72,5 @@ fn an_answer_to_a_replaced_switch_does_not_undo_the_newer_choice(cx: &mut gpui::
         })
     });
     assert_eq!(events, [StateEvent::HeadsetTonesChanged(key)]);
-    assert_eq!(current_load(cx), Load::Ready(Arc::new(true)));
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(HeadsetTones(true))));
 }

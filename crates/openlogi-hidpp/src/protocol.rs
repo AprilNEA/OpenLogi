@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use crate::{
-    channel::{ChannelError, HidppChannel},
+    channel::{AbandonedReply, ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
 };
 
@@ -42,8 +42,6 @@ pub enum ProtocolVersion {
     },
 }
 
-/// Tries to determine the protocol version of a specific device.
-///
 /// Returns `Ok(None)` if no device was found for the given device index.
 pub async fn determine_version(
     chan: &HidppChannel,
@@ -52,8 +50,8 @@ pub async fn determine_version(
     determine_version_with(chan, device_index, WriteCompletion::Bounded).await
 }
 
-/// Probe the protocol in an owned transaction. Drive this future through
-/// native write completion even if its requester stops waiting.
+/// Drive this future through native write completion even if its requester
+/// stops waiting.
 pub async fn determine_version_write_through(
     chan: &HidppChannel,
     device_index: u8,
@@ -61,7 +59,7 @@ pub async fn determine_version_write_through(
     determine_version_with(chan, device_index, WriteCompletion::Drain).await
 }
 
-/// Per-call lifetime policy; never changes a shared channel's timeout mode.
+/// Per call; never changes a shared channel's timeout mode.
 pub(crate) enum WriteCompletion {
     Bounded,
     Drain,
@@ -92,7 +90,6 @@ async fn determine_version_with(
     );
 
     let matches = move |resp: &crate::channel::HidppMessage| {
-        // If we receive a valid HID++2.0 response, we'll use that.
         if v20::Message::from(*resp).header() == msg.header() {
             return true;
         }
@@ -113,9 +110,20 @@ async fn determine_version_with(
         false
     };
     let response = match completion {
-        WriteCompletion::Bounded => chan.send(msg.into(), matches).await,
+        // Every probe asks the same thing, and a write cannot change the
+        // answer. Without this, a ping lost while the link came up would hold
+        // the next probe back for the whole grace.
+        WriteCompletion::Bounded => {
+            chan.send_with(
+                msg.into(),
+                matches,
+                SEND_RESPONSE_TIMEOUT,
+                AbandonedReply::AdoptIdentical,
+            )
+            .await
+        }
         WriteCompletion::Drain => {
-            chan.send_write_through(msg.into(), matches, crate::channel::SEND_RESPONSE_TIMEOUT)
+            chan.send_write_through(msg.into(), matches, SEND_RESPONSE_TIMEOUT)
                 .await
         }
     }?;

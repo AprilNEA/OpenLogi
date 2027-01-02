@@ -1,5 +1,3 @@
-//! Unit tests for `PersistentRemappableAction` payload parsing.
-
 use std::assert_matches;
 
 use super::{

@@ -7,9 +7,8 @@
 //! When the session ends it returns to idle, ready for the next open.
 //!
 //! Keeping the thread long-lived means the consumer's select loop can own one
-//! fixed [`PairingSessionEvent`] receiver and one [`PairingControl`] sender
-//! (published as a global), instead of wiring a fresh channel on every window
-//! open.
+//! fixed [`PairingSessionEvent`] receiver and one [`PairingControl`] sender,
+//! instead of wiring a fresh channel on every window open.
 
 use std::future::Future;
 
@@ -34,7 +33,7 @@ pub enum PairingControl {
         /// Receiver the session should open.
         selector: ReceiverSelector,
     },
-    /// Bolt: pair with a discovered device.
+    /// Bolt only.
     Pair {
         /// Session that discovered the device.
         session: PairingSessionId,
@@ -53,7 +52,7 @@ pub enum PairingControl {
 pub struct PairingSessionId(u64);
 
 impl PairingSessionId {
-    /// Construct an identity from the agent's monotonic session counter.
+    /// `value` comes from the agent's monotonic session counter.
     #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
@@ -69,9 +68,8 @@ pub struct PairingSessionEvent {
     pub event: PairingEvent,
 }
 
-/// Spawn the watcher. Returns a sender for [`PairingControl`] messages and a
-/// receiver of [`PairingSessionEvent`]s. Dropping the control sender stops the
-/// watcher after the current session.
+/// Dropping the control sender cancels the current session and stops the
+/// watcher.
 #[must_use]
 pub fn spawn() -> (
     mpsc::UnboundedSender<PairingControl>,
@@ -102,8 +100,6 @@ pub fn spawn_with_hardware(
     (ctrl_tx, evt_rx)
 }
 
-/// Idle ↔ session driver. Returns when every [`PairingControl`] sender is
-/// dropped.
 async fn run(
     ctrl_rx: mpsc::UnboundedReceiver<PairingControl>,
     evt_tx: mpsc::UnboundedSender<PairingSessionEvent>,
@@ -120,8 +116,8 @@ async fn run(
     .await;
 }
 
-/// The session driver is parameterized so teardown ordering can be tested
-/// without opening a host HID device.
+/// Parameterized so teardown ordering can be tested without opening a host HID
+/// device.
 async fn run_with<F, Fut>(
     mut ctrl_rx: mpsc::UnboundedReceiver<PairingControl>,
     evt_tx: mpsc::UnboundedSender<PairingSessionEvent>,
@@ -137,7 +133,6 @@ async fn run_with<F, Fut>(
 {
     let mut queued_start = None;
     loop {
-        // Idle until a Start arrives; ignore stray in-session commands.
         let (session_id, target) = if let Some(start) = queued_start.take() {
             start
         } else {
@@ -151,10 +146,8 @@ async fn run_with<F, Fut>(
             }
         };
 
-        // One session: a fresh command channel feeds run_pairing while we relay
-        // the user's Pair/Cancel into it. Events first land on a session-local
-        // channel so the terminal event is not published until `run_pairing`
-        // has finished restoring the receiver.
+        // Events first land on a session-local channel so the terminal event is
+        // not published until `run_pairing` has finished restoring the receiver.
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<PairingCommand>();
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
         let mut session = Box::pin(start_session(session_id, target, cmd_rx, raw_tx));

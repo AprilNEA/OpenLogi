@@ -65,8 +65,6 @@ impl ForceSensingButtonFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Reads metadata and binds a button handle to this endpoint and index.
-    ///
     /// The eight-byte metadata requires a long reply. Invalid ranges or defaults
     /// are unsupported responses, not a reason to substitute model-specific values.
     pub async fn get_button_info(
@@ -96,8 +94,6 @@ impl ForceSensingButtonFeature {
     }
 }
 
-/// A button whose writes use its own endpoint, capabilities and reported range.
-///
 /// Reading metadata does not write a default or arm the button. Re-probe after a
 /// device reconnect; a handle does not extend the channel's device lifecycle.
 #[derive(Clone)]
@@ -146,8 +142,6 @@ impl ForceButton {
         ])))
     }
 
-    /// Writes only a changeable button's in-range activation threshold.
-    ///
     /// The reply acknowledges the request; it is not a verified current value.
     /// Use [`Self::get_button_config`] to read back the device's resulting threshold.
     pub async fn set_button_config(

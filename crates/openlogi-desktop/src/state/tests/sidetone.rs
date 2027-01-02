@@ -1,6 +1,3 @@
-//! Sidetone: a release writes the headset through the agent, nothing is
-//! saved, and the slider shows the headset's own reading.
-
 use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
@@ -12,7 +9,7 @@ fn level(raw: u8) -> SidetoneLevel {
     SidetoneLevel::try_new(raw).expect("a level in range")
 }
 
-/// A direct device with the G535's capabilities: sidetone only, or none.
+/// The G535's capabilities: sidetone only.
 fn headset_inventory(sidetone: bool) -> DeviceInventory {
     let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
     inventory.paired[0].kind = DeviceKind::Headset;
@@ -33,8 +30,6 @@ fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedRecei
     (state, receiver)
 }
 
-/// Answer the sidetone read the state has queued, returning the route it was
-/// asked on. Every other read is left unanswered.
 fn answer_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: SidetoneLevel,
@@ -96,8 +91,6 @@ fn a_release_is_inert_on_a_device_without_sidetone() {
     assert!(drain(&mut receiver).is_empty());
 }
 
-/// A wireless headset that is switched off keeps its dongle's route: the
-/// slider hides and a release writes nothing.
 #[test]
 fn an_offline_headset_is_not_written() {
     let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
@@ -159,8 +152,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(25))));
 }
 
-/// The agent changed the sidetone itself — from the menu-bar menu — and
-/// moved the headset's settings revision, so the slider reads it again.
+/// The agent changed the sidetone itself — from the menu-bar menu — and moved
+/// the headset's settings revision.
 #[gpui::test]
 fn a_moved_settings_revision_reads_the_headset_again(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = headset_state(true);

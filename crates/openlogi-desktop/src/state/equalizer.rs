@@ -36,7 +36,7 @@ impl AppState {
     #[must_use]
     pub fn current_equalizer_load(&self) -> EqualizerLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.equalizer_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -54,9 +54,7 @@ impl AppState {
             return events;
         };
         let equalizer = preset.equalizer();
-        self.pointer
-            .reads
-            .set_equalizer_ready(&key, equalizer.clone());
+        self.pointer.reads.set_ready(&key, equalizer.clone());
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -86,10 +84,10 @@ impl AppState {
         }
         self.pointer.pending_equalizer_writes.remove(key);
         match result {
-            Ok(equalizer) => self.pointer.reads.set_equalizer_ready(key, equalizer),
+            Ok(equalizer) => self.pointer.reads.set_ready(key, equalizer),
             Err(error) => {
                 warn!(%error, key = %key, "equalizer write did not land — re-reading the headset");
-                self.pointer.reads.refresh_equalizer(key);
+                self.pointer.reads.refresh::<Equalizer>(key);
             }
         }
         StateEvent::EqualizerChanged(key.clone()).into()
@@ -97,14 +95,14 @@ impl AppState {
 
     /// Re-run `key`'s exhausted equalizer read.
     pub(crate) fn retry_equalizer_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_equalizer(key);
+        self.pointer.reads.retry::<Equalizer>(key);
         StateEvent::EqualizerChanged(key.clone()).into()
     }
 
     /// `key`'s headset came back online: read it again in case another host
     /// changed its equalizer.
     pub(super) fn equalizer_reconnected(&mut self, key: &DeviceKey) {
-        self.pointer.reads.refresh_equalizer(key);
+        self.pointer.reads.refresh::<Equalizer>(key);
     }
 
     pub(super) fn load_current_equalizer(&mut self, cx: &mut gpui::Context<Self>) {
@@ -118,7 +116,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's equalizer");
         self.pointer
             .reads
-            .ensure_equalizer(key, route, self.ipc_sender(), cx);
+            .ensure::<Equalizer>(key, route, self.ipc_sender(), cx);
     }
 }
 

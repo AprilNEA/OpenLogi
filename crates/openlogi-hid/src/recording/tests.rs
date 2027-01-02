@@ -321,8 +321,6 @@ fn recorder_state_keeps_the_first_failure_and_closes_exactly_once() {
     assert_eq!(state.begin_raw_writer().unwrap_err(), first);
     assert_eq!(state.close().unwrap(), Some(first));
 
-    // Closed outranks the earlier failure, a later one is ignored, and the
-    // recorder cannot be finalized twice.
     state.fail(NativeRecordingError::WorkerUnavailable);
     assert_eq!(state.admit().unwrap_err(), NativeRecordingError::Closed);
     assert_eq!(

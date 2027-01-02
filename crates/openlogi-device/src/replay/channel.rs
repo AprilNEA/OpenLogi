@@ -247,7 +247,8 @@ impl ReplayCompletion {
             && self.unconsumed_required.is_empty()
     }
 
-    /// Fail with the remaining required request keys when replay is incomplete.
+    /// Fail with the first slot-state error or unmatched request, else with the
+    /// remaining required request keys.
     pub fn require_complete(&self) -> Result<(), ReplayError> {
         if let Some(error) = self.slot_state_errors.first() {
             return Err(error.clone());
@@ -295,9 +296,7 @@ impl ReplayChannelHandle {
         }
     }
 
-    /// Hold the next matching response on this channel lifetime. This uses
-    /// the same response barrier as [`super::ReplayBackend`], including on
-    /// dynamic scripted channels that have no cassette topology.
+    /// Hold the next matching response on this channel lifetime.
     #[must_use]
     pub fn hold_next_response(
         &self,
@@ -307,9 +306,8 @@ impl ReplayChannelHandle {
         self.response_gates.hold(request_match, request)
     }
 
-    /// Hold the completion of the next matching raw write after the transport
-    /// accepts its report. This models a native write that keeps running after
-    /// a caller drops its Rust future.
+    /// Models a native write that keeps running after a caller drops its Rust
+    /// future.
     #[must_use]
     pub fn hold_next_write_completion(
         &self,
@@ -359,7 +357,6 @@ impl ReplayChannelHandle {
     }
 }
 
-/// Shared cassette state and transport metadata for one channel lifetime.
 pub(super) struct ReplayChannelParts {
     pub(super) vendor_id: u16,
     pub(super) product_id: u16,
@@ -475,7 +472,7 @@ impl ReplayRawHidChannel {
     }
 
     /// Present a scripted receiver's product id to HID++ receiver detection.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn presenting_as(mut self, product_id: u16) -> Self {
         self.product_id = product_id;
         self

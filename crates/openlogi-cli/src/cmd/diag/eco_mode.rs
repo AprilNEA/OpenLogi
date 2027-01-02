@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use crate::cmd::diag::microphone::Switch;
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
 pub struct EcoModeArgs {
@@ -22,7 +22,7 @@ pub struct EcoModeArgs {
 }
 
 pub async fn run(args: EcoModeArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x0618]).await?;
     println!("device: {name} ({route})");
 

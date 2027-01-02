@@ -1,0 +1,65 @@
+# Owner: .github/actions/cargo-volume, and the one `&commit_from_master` anchor
+# of each workflow that attaches a volume.
+id: workspace-cargo-volume-owner
+language: yaml
+severity: error
+message: >-
+  The Cargo cache volume is set up only by .github/actions/cargo-volume, and a
+  workflow decides who may commit it only at its `&commit_from_master` anchor.
+  Use the action and the alias (`*commit_from_master`) instead of a copy.
+note: |
+  The action decides what a volume holds and when target/ is emptied. The
+  anchor decides who may write one. A copied write condition that drifts could
+  let a fork's PR commit a volume that master then builds from. Runner labels
+  cannot come from an action and YAML anchors end at the file, so each workflow
+  has its own anchor.
+  Known limit: a second definition under the same anchor name passes.
+  See "Single source of truth" in AGENTS.md.
+files:
+  - .github/workflows/**
+rule:
+  any:
+    # Who may commit a volume.
+    - all:
+        - any:
+            - kind: string_scalar
+            - kind: single_quote_scalar
+            - kind: double_quote_scalar
+            - kind: block_scalar
+        - regex: nscloud-cache-(exp-do-not-commit|allow-commit-from-)
+        - not:
+            inside:
+              stopBy: end
+              has:
+                kind: anchor
+                regex: ^&commit_from_master$
+    # What the volume holds. Another cache mode, such as `nix`, is no copy.
+    - all:
+        - kind: block_mapping
+        - has:
+            kind: block_mapping_pair
+            all:
+              - has:
+                  field: key
+                  regex: ^uses$
+              - has:
+                  field: value
+                  regex: namespacelabs/nscloud-cache-action@
+        - has:
+            stopBy: end
+            kind: block_mapping_pair
+            all:
+              - has:
+                  field: key
+                  regex: ^cache$
+              - has:
+                  field: value
+                  regex: \brust\b
+    # When target/ is emptied.
+    - all:
+        - any:
+            - kind: string_scalar
+            - kind: single_quote_scalar
+            - kind: double_quote_scalar
+            - kind: block_scalar
+        - regex: find target/? .*-delete

@@ -26,14 +26,11 @@ use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette};
 
-/// The coloured face of a swatch.
 const SWATCH: f32 = 24.;
-/// The selection ring around a swatch, and the clear gap between the two.
 const SWATCH_RING: f32 = 2.;
 const SWATCH_RING_GAP: f32 = 2.;
 
-/// Preset colors. Deliberately small — covering the common keyboard accent
-/// colors.
+/// Deliberately small — covering the common keyboard accent colors.
 const PALETTE: &[Rgb] = &[
     Rgb::new(0xff, 0x3b, 0x30),
     Rgb::new(0xff, 0x95, 0x00),
@@ -46,14 +43,11 @@ const PALETTE: &[Rgb] = &[
     Rgb::WHITE,
 ];
 
-/// The color the custom control stands for: the current color when the
-/// lighting is on and it is none of the presets.
 fn custom_color(current: &Lighting) -> Option<Rgb> {
     (current.enabled && !PALETTE.contains(&current.color)).then_some(current.color)
 }
 
-/// A picker color as the 8-bit RGB the keyboard takes. The keys have no
-/// alpha, so a translucent pick lights them at full color.
+/// The keys have no alpha, so a translucent pick lights them at full color.
 fn rgb_of(color: Hsla) -> Rgb {
     #[expect(
         clippy::cast_possible_truncation,
@@ -67,24 +61,23 @@ fn rgb_of(color: Hsla) -> Rgb {
     Rgb::new(channel(color.r), channel(color.g), channel(color.b))
 }
 
-/// One report from the custom-color picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PickerReport {
-    /// It opened, closed or redrew, showing `shown`.
-    Notified { shown: Option<Rgb> },
-    /// Its color changed to this one.
+    /// It opened, closed or redrew.
+    Notified {
+        shown: Option<Rgb>,
+    },
     Changed(Rgb),
-    /// A slider thumb was let go on this color.
     Released(Rgb),
-    /// Its hex field was typed in.
+    /// In the hex field.
     Typed,
-    /// Its hex field lost focus, showing `shown`. Leaving the page does that
-    /// too, by no longer drawing the field.
-    FieldLeft { shown: Option<Rgb> },
+    /// The hex field lost focus. Leaving the page does that too, by no longer
+    /// drawing the field.
+    FieldLeft {
+        shown: Option<Rgb>,
+    },
 }
 
-/// Where an edit in the custom-color picker stands.
-///
 /// A palette pick or a hex commit closes the picker before it reports the
 /// color, so a color a closed picker reports is final. A slider drag reports
 /// every step while the picker stays open; its release writes it, the way
@@ -99,20 +92,16 @@ enum PickerReport {
 /// for, and is dropped unless that device is still the selected one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PickerEdit {
-    /// The picker is closed and holds nothing to write.
     Closed,
-    /// The picker is open with nothing waiting to be written.
     Open,
-    /// The picker is open on a color typed for `owner`, only previewed.
     Typed { owner: Owner },
 }
 
-/// The device an edit is for: the selected record's key, if any.
+/// The selected record's key, if any.
 type Owner = Option<String>;
 
 impl PickerEdit {
-    /// The edit after the picker, now `open` with `current` selected, sent
-    /// `report`, and the color to write now, if any.
+    /// The color is the one to write now, if any.
     fn next(self, open: bool, current: &Owner, report: PickerReport) -> (Self, Option<Rgb>) {
         let resting = if open { Self::Open } else { Self::Closed };
         match report {
@@ -139,7 +128,6 @@ impl PickerEdit {
         }
     }
 
-    /// `shown`, when this edit is a color typed for `current`.
     fn typed_for(&self, current: &Owner, shown: Option<Rgb>) -> Option<Rgb> {
         match self {
             Self::Typed { owner } if owner == current => shown,
@@ -148,9 +136,8 @@ impl PickerEdit {
     }
 }
 
-/// Turn the lighting on in `color`. Every explicit pick is written, even one
-/// that matches what the panel shows: with nothing saved, that is only the
-/// default.
+/// Every explicit pick is written, even one that matches what the panel shows:
+/// with nothing saved, that is only the default.
 fn light_the_keys(color: Rgb, cx: &mut App) {
     AppState::apply(cx, |state| {
         let mut next = state.lighting();
@@ -162,9 +149,8 @@ fn light_the_keys(color: Rgb, cx: &mut App) {
 
 pub struct LightingPanel {
     brightness: CommitSlider<u8>,
-    /// The picker behind the custom-color control.
     picker: Entity<ColorPickerState>,
-    /// The edit in that picker. Only [`Self::picker_reported`] moves it.
+    /// Only [`Self::picker_reported`] moves it.
     edit: PickerEdit,
     _state_obs: Subscription,
     _picker_subscriptions: Vec<Subscription>,
@@ -244,7 +230,6 @@ impl LightingPanel {
         }
     }
 
-    /// Move the picker edit on a picker report, and write what it settles.
     fn picker_reported(&mut self, report: PickerReport, cx: &mut Context<Self>) {
         let open = self.picker.read(cx).is_open();
         let current = AppState::try_read(cx)
@@ -258,9 +243,6 @@ impl LightingPanel {
         }
     }
 
-    /// The custom-color control: the picker's trigger in a swatch-sized ring.
-    /// It shows the current color when that is none of the presets, and a
-    /// palette icon otherwise.
     fn custom_control(
         &self,
         current: &Lighting,
@@ -328,13 +310,12 @@ impl Render for LightingPanel {
             )
         };
 
-        // Pull the slider thumb to the active device's brightness whenever it
-        // changed in `AppState` (device switch / external edit), without
-        // disturbing an in-progress drag.
+        // Follows a device switch or an external edit, without disturbing an
+        // in-progress drag.
         self.brightness.sync(lighting.brightness, window, cx);
 
-        // Keep the closed picker on the device's color, so it opens there
-        // after a device switch or a preset pick.
+        // So the closed picker opens on the device's color after a device switch or a
+        // preset pick.
         let color = Hsla::from(rgb(lighting.color.packed()));
         let picker = self.picker.read(cx);
         if !picker.is_open() && picker.value() != Some(color) {
@@ -390,8 +371,6 @@ impl Render for LightingPanel {
     }
 }
 
-/// One color swatch. Clicking it turns lighting on and sets that color.
-///
 /// The selection ring sits a gap outside the colour, the way the keypad's
 /// photo keys are ringed: a ring drawn on the swatch's own edge vanishes
 /// against a blue or indigo swatch. The ring also shows, muted, under the

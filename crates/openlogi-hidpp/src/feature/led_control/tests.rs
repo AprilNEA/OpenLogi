@@ -7,9 +7,6 @@ use crate::feature::CreatableFeature;
 use crate::nibble::U4;
 use crate::protocol::v20::{Hidpp20Error, Message, MessageHeader};
 
-/// The result of `call` when the device answers its one request, to
-/// function `function`, with the long payload `reply`, and the reports the
-/// feature sent.
 fn exchange<T, F>(
     function: u8,
     call: impl FnOnce(LedControlFeature) -> F,

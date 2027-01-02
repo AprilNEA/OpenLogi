@@ -2,11 +2,9 @@
 //!
 //! These are the addressing scheme ([`route`]), read-back snapshots (DPI,
 //! SmartShift), and command/error vocabularies that cross the agent↔GUI IPC
-//! boundary. The actual HID++ transport lives in the sibling `openlogi-hid`
-//! crate, which re-exports every type here unchanged so its existing callers
-//! keep using `openlogi_hid::X`; the GUI (a pure IPC client with no device
-//! I/O of its own) depends on this module directly instead of linking the
-//! HID stack.
+//! boundary. The HID++ device layer lives in the sibling `openlogi-device`
+//! crate; the GUI (a pure IPC client with no HID I/O of its own) depends on this
+//! module directly instead of linking the HID stack.
 
 pub mod auto_sleep;
 pub mod backlight;

@@ -21,9 +21,9 @@ pub use geometry::{DisplayRect, EdgeSegment, ExposedEdges};
 /// A point in the desktop coordinate space of [`DisplayRect`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopPoint {
-    /// Horizontal coordinate, increasing rightward.
+    /// Increases rightward.
     pub x: f64,
-    /// Vertical coordinate, increasing downward.
+    /// Increases downward.
     pub y: f64,
 }
 

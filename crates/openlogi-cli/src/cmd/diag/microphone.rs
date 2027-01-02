@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use openlogi_hid::{MicGain, MicrophoneState, MicrophoneStatus, WriteError};
 
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Switch {
@@ -32,7 +32,7 @@ pub struct MicrophoneArgs {
 }
 
 pub async fn run(args: MicrophoneArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x0601, 0x0611]).await?;
     println!("device: {name} ({route})");
 

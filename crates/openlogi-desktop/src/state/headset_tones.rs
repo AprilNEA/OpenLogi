@@ -11,7 +11,7 @@ use tracing::{debug, warn};
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
-use super::load::HeadsetTonesLoad;
+use super::load::{HeadsetTones, HeadsetTonesLoad};
 use super::{AppState, StateEvent};
 
 impl AppState {
@@ -35,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_headset_tones_load(&self) -> HeadsetTonesLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.headset_tones_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -51,7 +51,7 @@ impl AppState {
         let Some(key) = self.current_record().map(DeviceRecord::device_key) else {
             return events;
         };
-        self.pointer.reads.set_headset_tones_ready(&key, enabled);
+        self.pointer.reads.set_ready(&key, HeadsetTones(enabled));
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -81,10 +81,10 @@ impl AppState {
         }
         self.pointer.pending_headset_tones_writes.remove(key);
         match result {
-            Ok(enabled) => self.pointer.reads.set_headset_tones_ready(key, enabled),
+            Ok(enabled) => self.pointer.reads.set_ready(key, HeadsetTones(enabled)),
             Err(error) => {
                 warn!(%error, key = %key, "headset-tones write did not land — re-reading the headset");
-                self.pointer.reads.refresh_headset_tones(key);
+                self.pointer.reads.refresh::<HeadsetTones>(key);
             }
         }
         StateEvent::HeadsetTonesChanged(key.clone()).into()
@@ -92,7 +92,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted headset-tones read.
     pub(crate) fn retry_headset_tones_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_headset_tones(key);
+        self.pointer.reads.retry::<HeadsetTones>(key);
         StateEvent::HeadsetTonesChanged(key.clone()).into()
     }
 
@@ -107,7 +107,7 @@ impl AppState {
         debug!(key = %key, "reading whether the headset plays its tones");
         self.pointer
             .reads
-            .ensure_headset_tones(key, route, self.ipc_sender(), cx);
+            .ensure::<HeadsetTones>(key, route, self.ipc_sender(), cx);
     }
 }
 

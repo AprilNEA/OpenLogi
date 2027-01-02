@@ -2,58 +2,103 @@
 //! used by [`crate::tray`] to host the menu-bar item from the headless agent.
 //!
 //! Ownership is a value: every object is a [`Retained<T>`] that releases on
-//! `Drop`, so the issue-#99 `CFString` leak (the old raw-`id` path) can't be
-//! written. The only `unsafe` calls — `initWithTitle:action:keyEquivalent:` and
-//! `setTarget:` (raw selector + a *weak* target reference), and the
-//! attributed-string calls whose attribute dictionaries objc2 cannot type —
-//! are wrapped here.
+//! `Drop`, so a leak like issue #99's `CFString` can't be written.
 
 #![expect(
     unsafe_code,
-    reason = "the Objective-C calls objc2 marks unsafe (init-with-action, set-target, text attributes) are wrapped here"
+    reason = "wrap the private host getter, action selectors, weak targets and text attributes"
 )]
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Sel};
-use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send, sel};
 use objc2_app_kit::{
-    NSAttributedStringAttachmentConveniences, NSAttributedStringNSStringDrawing, NSBezierPath,
-    NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName, NSStatusBar,
-    NSStatusItem, NSTextAlignment, NSTextAttachment, NSTextTab,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSAttributedStringAttachmentConveniences,
+    NSAttributedStringNSStringDrawing, NSBezierPath, NSButton, NSColor, NSCompositingOperation,
+    NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyle,
+    NSParagraphStyleAttributeName, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextAttachment,
+    NSTextTab,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSCopying, NSData, NSDictionary,
     NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString,
 };
+use rust_i18n::t;
 
-/// `NSVariableStatusItemLength` — a status item sized to its content.
+/// `NSVariableStatusItemLength`.
 const VARIABLE_LENGTH: f64 = -1.0;
 
-/// Create and return a variable-width status item. The returned [`Retained`]
-/// owns it; the tray keeps it for the app's lifetime.
-pub(crate) fn create_status_item() -> Retained<NSStatusItem> {
-    NSStatusBar::systemStatusBar().statusItemWithLength(VARIABLE_LENGTH)
+pub(crate) fn create_status_item(menu: &NSMenu) -> Retained<NSStatusItem> {
+    let item = NSStatusBar::systemStatusBar().statusItemWithLength(VARIABLE_LENGTH);
+    item.setMenu(Some(menu));
+    item
 }
 
-/// Take `item` out of the system status bar. Dropping the last [`Retained`]
-/// alone would not: the status bar keeps its own reference.
+/// Dropping the last [`Retained`] alone would not remove it: the status bar
+/// keeps its own reference.
 pub(crate) fn remove_status_item(item: &NSStatusItem) {
     NSStatusBar::systemStatusBar().removeStatusItem(item);
 }
 
-/// Create a menu with AppKit auto-enabling disabled (the agent manages item
-/// state itself).
+/// A menu bar manager can move a hosted item offscreen. Only a verified zero
+/// host ID distinguishes that case from a missing Control Center window.
+pub(crate) fn missing_host(item: &NSStatusItem, mtm: MainThreadMarker) -> bool {
+    if !item.isVisible() {
+        return false;
+    }
+    let Some(window) = item.button(mtm).and_then(|button| button.window()) else {
+        return false;
+    };
+    if window.screen().is_some()
+        || item
+            .class()
+            .verify_sel::<(), i64>(sel!(hostWindowID))
+            .is_err()
+    {
+        return false;
+    }
+    // SAFETY: The concrete AppKit class implements this no-argument getter
+    // with a signed 64-bit return type, verified above even in release builds.
+    let host: i64 = unsafe { msg_send![item, hostWindowID] };
+    host == 0
+}
+
+/// Ask the user to check the system setting. The host ID cannot tell us the
+/// user's choice, and changing the setting may leave the old item unhosted.
+pub(crate) fn confirm_retry(mtm: MainThreadMarker, open_settings: Sel, target: &AnyObject) -> bool {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&t!("tray.icon_missing")));
+    alert.setInformativeText(&NSString::from_str(&t!("tray.check_menu_bar")));
+    // An accessory opens Settings without ending the modal session.
+    // SAFETY: The caller supplies MenuTarget's single-sender action and
+    // keeps the target alive until runModal returns.
+    let settings = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(&t!("tray.open_menu_bar_settings")),
+            Some(target),
+            Some(open_settings),
+            mtm,
+        )
+    };
+    settings.sizeToFit();
+    alert.setAccessoryView(Some(&settings));
+    alert.addButtonWithTitle(&NSString::from_str(&t!("common.try_again")));
+    alert
+        .addButtonWithTitle(&NSString::from_str(&t!("common.cancel")))
+        .setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
+/// AppKit auto-enabling is off because the agent manages item state itself.
 pub(crate) fn new_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
     menu
 }
 
-/// Create an action item that sends `action` to `target` when clicked.
-///
 /// `target` is stored as a *weak* reference by AppKit, so the caller must keep
 /// it alive for as long as the item can be clicked (the tray holds the
 /// `Retained` target for the app's lifetime).
@@ -85,24 +130,20 @@ pub(crate) fn new_action_item(
     item
 }
 
-/// The point height of a menu-bar status item's icon (AppKit convention; the
-/// status bar is ~22pt tall, leaving ~18pt for the icon).
+/// AppKit convention: the status bar is ~22pt tall, leaving ~18pt for the icon.
 const STATUS_ICON_POINTS: f64 = 18.0;
 
-/// The diameter of the attention mark in the icon's top-right corner, and the
-/// width of the clear ring that sets it apart from the glyph, in points.
 const MARK_POINTS: f64 = 6.0;
 const MARK_RING_POINTS: f64 = 1.5;
 
-/// Set a custom PNG as the status-item icon (template image). Pass the @2x PNG
-/// data; the image's logical size is pinned to the fixed menu-bar point size,
-/// so macOS scales the bitmap to fit regardless of the PNG's pixel dimensions
-/// or DPI metadata. (A single bitmap is scaled, not resolution-selected —
-/// crisp @1x/@2x selection would need multiple `NSImageRep`s, overkill for a
+/// The image's logical size is pinned to the fixed menu-bar point size, so
+/// macOS scales the bitmap to fit regardless of the PNG's pixel dimensions or
+/// DPI metadata. (A single bitmap is scaled, not resolution-selected — crisp
+/// @1x/@2x selection would need multiple `NSImageRep`s, overkill for a
 /// monochrome template glyph this small.)
 ///
-/// With `attention`, a dot in the top-right corner marks the glyph. It is
-/// drawn into the same template, so the system tints it with the glyph.
+/// The `attention` dot is drawn into the same template, so the system tints it
+/// with the glyph.
 pub(crate) fn set_png_icon(
     item: &NSStatusItem,
     mtm: MainThreadMarker,
@@ -130,8 +171,7 @@ pub(crate) fn set_png_icon(
     }
 }
 
-/// `glyph` with the attention dot in its top-right corner, cut free of the
-/// glyph by a clear ring. Drawn on demand, so it stays sharp at any scale.
+/// Drawn on demand, so it stays sharp at any scale.
 fn marked(glyph: Retained<NSImage>, size: NSSize) -> Retained<NSImage> {
     let draw = RcBlock::new(move |rect: NSRect| {
         glyph.drawInRect(rect);
@@ -161,7 +201,6 @@ fn marked(glyph: Retained<NSImage>, size: NSSize) -> Retained<NSImage> {
     NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw)
 }
 
-/// A disabled item that only shows `title`.
 pub(crate) fn info_item(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
     let item = NSMenuItem::new(mtm);
     item.setTitle(&NSString::from_str(title));
@@ -169,8 +208,7 @@ pub(crate) fn info_item(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuIt
     item
 }
 
-/// A section header titled `title`: AppKit's own from macOS 14, which added
-/// it, and a disabled item before.
+/// AppKit has its own header only from macOS 14.
 pub(crate) fn section_header(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
     if NSMenuItem::class()
         .class_method(sel!(sectionHeaderWithTitle:))
@@ -182,9 +220,8 @@ pub(crate) fn section_header(mtm: MainThreadMarker, title: &str) -> Retained<NSM
     }
 }
 
-/// The SF Symbol `name`, described as `description` to VoiceOver (`None` for
-/// one that only decorates its item's title), or `None` on a macOS too old to
-/// have it.
+/// `description` is for VoiceOver: `None` for a symbol that only decorates its
+/// item's title. Returns `None` on a macOS too old to have the symbol.
 pub(crate) fn symbol(name: &str, description: Option<&str>) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(
         &NSString::from_str(name),
@@ -192,7 +229,6 @@ pub(crate) fn symbol(name: &str, description: Option<&str>) -> Option<Retained<N
     )
 }
 
-/// `symbol` drawn in `colors`, layer by layer.
 pub(crate) fn tinted(symbol: &NSImage, colors: &[&NSColor]) -> Retained<NSImage> {
     let configuration =
         NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(colors));
@@ -201,16 +237,12 @@ pub(crate) fn tinted(symbol: &NSImage, colors: &[&NSColor]) -> Retained<NSImage>
         .unwrap_or_else(|| symbol.copy())
 }
 
-/// The trailing part of a menu item's title: an optional glyph, then text,
-/// right-aligned and in the secondary label colour — a battery reading, a
-/// state, what clicking does.
 pub(crate) struct Trailing {
     glyph: Option<Retained<NSImage>>,
     text: String,
 }
 
 impl Trailing {
-    /// Trailing `text` alone.
     pub(crate) fn text(text: impl Into<String>) -> Self {
         Self {
             glyph: None,
@@ -218,7 +250,6 @@ impl Trailing {
         }
     }
 
-    /// Trailing `text` after `glyph`, when there is one.
     pub(crate) fn glyph(glyph: Option<Retained<NSImage>>, text: impl Into<String>) -> Self {
         Self {
             glyph,
@@ -235,24 +266,20 @@ impl Trailing {
     }
 }
 
-/// The gap before a trailing part, and between its glyph and its text, in
-/// points.
+/// In points.
 const TRAILING_GAP: f64 = 24.0;
 const GLYPH_GAP: f64 = 4.0;
 
-/// One menu's items whose titles end in a [`Trailing`] part. Their titles are
-/// set together by [`Self::apply`], once the widest is known, so the trailing
-/// parts line up on one right edge.
+/// The titles are set together, once the widest is known, so the trailing parts
+/// line up on one right edge.
 #[derive(Default)]
 pub(crate) struct TrailingTitles(Vec<(Retained<NSMenuItem>, String, Trailing)>);
 
 impl TrailingTitles {
-    /// Title `item` with `title` followed by `trailing`, at [`Self::apply`].
     pub(crate) fn push(&mut self, item: &NSMenuItem, title: String, trailing: Trailing) {
         self.0.push((item.retain(), title, trailing));
     }
 
-    /// Set every pushed title.
     pub(crate) fn apply(self) {
         let font = menu_font();
         let tab = self
@@ -307,7 +334,6 @@ impl TrailingTitles {
     }
 }
 
-/// The font menus draw their items in.
 fn menu_font() -> Retained<NSFont> {
     // Size 0 asks for the menu's standard size.
     NSFont::menuFontOfSize(0.0)
@@ -322,9 +348,8 @@ fn text_width(text: &str, font: &NSFont) -> f64 {
 
 type Attributes = NSDictionary<NSAttributedStringKey, AnyObject>;
 
-/// Text attributes setting `font`, `paragraph` and, when given, `color`. Each
-/// key maps to the type AppKit documents for it, which is what the `unsafe`
-/// calls taking these attributes rely on.
+/// Each key maps to the type AppKit documents for it, which is what the
+/// `unsafe` calls taking these attributes rely on.
 fn attributes(
     font: &NSFont,
     paragraph: &NSParagraphStyle,
@@ -354,7 +379,6 @@ fn attributed(text: &str, attributes: &Attributes) -> Retained<NSAttributedStrin
     unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), attributes) }
 }
 
-/// Append a separator to `menu`.
 pub(crate) fn add_separator(menu: &NSMenu, mtm: MainThreadMarker) {
     menu.addItem(&NSMenuItem::separatorItem(mtm));
 }

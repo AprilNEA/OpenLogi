@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use crate::cmd::diag::microphone::Switch;
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
 pub struct TonesArgs {
@@ -21,7 +21,7 @@ pub struct TonesArgs {
 }
 
 pub async fn run(args: TonesArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x060b]).await?;
     println!("device: {name} ({route})");
 

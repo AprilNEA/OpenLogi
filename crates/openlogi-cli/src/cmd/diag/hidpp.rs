@@ -1,6 +1,3 @@
-//! `openlogi diag hidpp` — call one HID++ 2.0 feature with raw parameters and
-//! print what it answers, to learn an undocumented feature's functions.
-//!
 //! Nothing here knows what a function does: a call can change the device as
 //! easily as read it. Start with the functions a feature's family uses for
 //! reads (function 0 is usually its capabilities).
@@ -11,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use openlogi_hid::{RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply};
 
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
 pub struct HidppArgs {
@@ -32,7 +29,9 @@ pub struct HidppArgs {
 }
 
 pub async fn run(args: HidppArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    // The agent holds the device's channel and may write to it at any time,
+    // including while a prompt waits.
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[args.feature]).await?;
     println!("device: {name} ({route})");
 
@@ -92,8 +91,6 @@ fn print_answer(feature: u16, index: u8, call: &RawFeatureCall, answer: &str) {
     );
 }
 
-/// `params` without its trailing zero bytes, at least one byte, for a
-/// shorter echo of what was sent.
 fn trimmed(params: &[u8]) -> &[u8] {
     let len = params
         .iter()
@@ -138,8 +135,7 @@ fn hex(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// Print `question` and read one line off the async runtime; `None` at the
-/// end of input.
+/// `None` at the end of input.
 async fn prompt(question: &str) -> Result<Option<String>> {
     print!("{question}");
     std::io::stdout().flush()?;

@@ -11,7 +11,7 @@ use tracing::{debug, warn};
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
-use super::load::LogiVoiceLoad;
+use super::load::{LogiVoice, LogiVoiceLoad};
 use super::{AppState, StateEvent};
 
 impl AppState {
@@ -35,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_logi_voice_load(&self) -> LogiVoiceLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.logi_voice_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -51,7 +51,7 @@ impl AppState {
         let Some(key) = self.current_record().map(DeviceRecord::device_key) else {
             return events;
         };
-        self.pointer.reads.set_logi_voice_ready(&key, enabled);
+        self.pointer.reads.set_ready(&key, LogiVoice(enabled));
         let write = self.pointer.next_audio_write;
         self.pointer.next_audio_write = write.saturating_add(1);
         self.pointer
@@ -81,10 +81,10 @@ impl AppState {
         }
         self.pointer.pending_logi_voice_writes.remove(key);
         match result {
-            Ok(enabled) => self.pointer.reads.set_logi_voice_ready(key, enabled),
+            Ok(enabled) => self.pointer.reads.set_ready(key, LogiVoice(enabled)),
             Err(error) => {
                 warn!(%error, key = %key, "logi-voice write did not land — re-reading the headset");
-                self.pointer.reads.refresh_logi_voice(key);
+                self.pointer.reads.refresh::<LogiVoice>(key);
             }
         }
         StateEvent::LogiVoiceChanged(key.clone()).into()
@@ -92,7 +92,7 @@ impl AppState {
 
     /// Re-run `key`'s exhausted logi-voice read.
     pub(crate) fn retry_logi_voice_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_logi_voice(key);
+        self.pointer.reads.retry::<LogiVoice>(key);
         StateEvent::LogiVoiceChanged(key.clone()).into()
     }
 
@@ -107,7 +107,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's LOGI VOICE");
         self.pointer
             .reads
-            .ensure_logi_voice(key, route, self.ipc_sender(), cx);
+            .ensure::<LogiVoice>(key, route, self.ipc_sender(), cx);
     }
 }
 

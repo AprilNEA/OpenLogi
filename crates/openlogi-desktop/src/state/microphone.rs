@@ -37,7 +37,7 @@ impl AppState {
     #[must_use]
     pub fn current_microphone_load(&self) -> MicrophoneLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.microphone_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -58,7 +58,7 @@ impl AppState {
         let Some(shown) = self
             .pointer
             .reads
-            .microphone_load(&key)
+            .load::<MicrophoneStatus>(&key)
             .and_then(|load| match load {
                 MicrophoneLoad::Ready(status) => Some(**status),
                 _ => None,
@@ -66,7 +66,7 @@ impl AppState {
         else {
             return events;
         };
-        self.pointer.reads.set_microphone_ready(
+        self.pointer.reads.set_ready(
             &key,
             MicrophoneStatus {
                 mute_led: enabled,
@@ -103,10 +103,10 @@ impl AppState {
         }
         self.pointer.pending_mute_led_writes.remove(key);
         match result {
-            Ok(status) => self.pointer.reads.set_microphone_ready(key, status),
+            Ok(status) => self.pointer.reads.set_ready(key, status),
             Err(error) => {
                 warn!(%error, key = %key, "mute LED write did not land — re-reading the headset");
-                self.pointer.reads.refresh_microphone(key);
+                self.pointer.reads.refresh::<MicrophoneStatus>(key);
             }
         }
         StateEvent::MicrophoneChanged(key.clone()).into()
@@ -114,13 +114,13 @@ impl AppState {
 
     /// Re-run `key`'s exhausted microphone read.
     pub(crate) fn retry_microphone_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_microphone(key);
+        self.pointer.reads.retry::<MicrophoneStatus>(key);
         StateEvent::MicrophoneChanged(key.clone()).into()
     }
 
     /// `key`'s headset came back online: read it again at once.
     pub(super) fn microphone_reconnected(&mut self, key: &DeviceKey) {
-        self.pointer.reads.refresh_microphone(key);
+        self.pointer.reads.refresh::<MicrophoneStatus>(key);
     }
 
     pub(super) fn load_current_microphone(&mut self, cx: &mut gpui::Context<Self>) {
@@ -137,7 +137,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's microphone");
         self.pointer
             .reads
-            .ensure_microphone(key, route, self.ipc_sender(), cx);
+            .ensure::<MicrophoneStatus>(key, route, self.ipc_sender(), cx);
     }
 }
 

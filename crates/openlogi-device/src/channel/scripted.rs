@@ -4,7 +4,9 @@
 //! Shared because more than one module needs a device with a feature table of
 //! its choosing — `write` drives DPI and lighting against one, `host_switch`
 //! needs a keyboard whose host slots it can dictate. Each module keeps its own
-//! responder; only the plumbing lives here.
+//! responder; only the plumbing lives here, plus the one device two modules
+//! drive: the `scripted_mouse` whose `0x1b04` table capture arming and the
+//! diagnostics both reconcile.
 
 use std::sync::Arc;
 
@@ -22,12 +24,11 @@ pub(crate) use crate::replay::ReplayRawHidChannel as ScriptedRawHidChannel;
 #[cfg(feature = "test-support")]
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
-/// Answers a HID++ request as a particular scripted device would.
 #[cfg(test)]
 pub(crate) type Responder = fn(&[u8]) -> Option<Vec<u8>>;
 
-/// A HID++ 2.0 error response to `request`: feature index `0xff`, then the
-/// addressed feature index, the function/software id, and the error code.
+/// Feature index `0xff`, then the addressed feature index, the
+/// function/software id, and the error code.
 #[cfg(test)]
 pub(crate) fn feature_error(request: &[u8], error: u8) -> Vec<u8> {
     let mut response = vec![0u8; 7];
@@ -40,24 +41,22 @@ pub(crate) fn feature_error(request: &[u8], error: u8) -> Vec<u8> {
     response
 }
 
-/// A HID++ 1.0 error response to `request`: sub id `0x8f`, then the request's
-/// sub id and address, and the error code. A HID++ 1.0 device reads HID++
-/// 2.0's protocol ping as sub id `0x00`, so this answers that ping too.
+/// Sub id `0x8f`, then the request's sub id and address, and the error code. A
+/// HID++ 1.0 device reads HID++ 2.0's protocol ping as sub id `0x00`, so this
+/// answers that ping too.
 #[cfg(test)]
 pub(crate) fn register_error(request: &[u8], error: u8) -> Vec<u8> {
     vec![0x10, request[1], 0x8f, request[2], request[3], error, 0x00]
 }
 
-/// A HID++ 4.5 device's answer to `request` when it is the protocol ping
-/// (root feature `0x00`, function 1), else `None`. The answer echoes the ping's
-/// header and its ping-data byte.
+/// The protocol ping is root feature `0x00`, function 1. The answer echoes the
+/// ping's header and its ping-data byte.
 #[cfg(test)]
 pub(crate) fn ping_reply(request: &[u8]) -> Option<Vec<u8>> {
     (request[2] == 0x00 && request[3] >> 4 == 1)
         .then(|| vec![0x10, request[1], 0x00, request[3], 0x04, 0x05, request[6]])
 }
 
-/// A live channel over `raw`.
 #[expect(
     clippy::expect_used,
     reason = "the test-only scripted transport declares HID++ support and cannot recover usefully"
@@ -70,6 +69,43 @@ pub(crate) async fn scripted_channel(raw: impl RawHidChannel) -> Arc<HidppChanne
     )
 }
 
+#[cfg(test)]
+pub(crate) fn bolt_inventory(
+    unit_id: [u8; 4],
+    online: bool,
+) -> openlogi_core::device::DeviceInventory {
+    use openlogi_core::device::{
+        DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+    };
+    DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Bolt".into(),
+            vendor_id: 0x046d,
+            product_id: 0xc548,
+            unique_id: Some("test".into()),
+        },
+        paired: vec![PairedDevice {
+            slot: 1,
+            codename: None,
+            wpid: None,
+            kind: DeviceKind::Mouse,
+            online,
+            battery: None,
+            capabilities: None,
+            settings_revision: 0,
+            hidpp10: false,
+            model_info: Some(DeviceModelInfo {
+                entity_count: 1,
+                serial_number: None,
+                unit_id,
+                transports: DeviceTransports::default(),
+                model_ids: [0; 3],
+                extended_model_id: 0,
+            }),
+        }],
+    }
+}
+
 /// Build a route-bound scripted channel for a higher-layer test.
 #[cfg(feature = "test-support")]
 pub async fn scripted_shared_channel(
@@ -77,6 +113,11 @@ pub async fn scripted_shared_channel(
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> (SharedChannel, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(responder);
+    let raw = if matches!(route, DeviceRoute::Bolt { .. }) {
+        raw.presenting_as(0xc548)
+    } else {
+        raw
+    };
     let channel = scripted_channel(raw).await;
     (SharedChannel::new(channel, route), handle)
 }
@@ -98,15 +139,14 @@ pub async fn publish_scripted_channel(
     (shared, handle)
 }
 
-/// Unpublish every route of `node_id` while its channel stays open, as
-/// inventory does for a node whose pass produced no inventory.
+/// Inventory does this for a node whose pass produced no inventory.
 #[cfg(feature = "test-support")]
 pub fn withdraw_scripted_channel(registry: &ChannelRegistry, node_id: &str) {
     registry.remove_node(&NodeId::from(node_id.to_owned()));
 }
 
-/// Publish the already-open `shared` under `node_id` again, as inventory
-/// does when a withdrawn node's cached channel probes healthy again.
+/// Inventory does this when a withdrawn node's cached channel probes healthy
+/// again.
 #[cfg(feature = "test-support")]
 pub fn republish_scripted_channel(
     registry: &ChannelRegistry,
@@ -120,27 +160,92 @@ pub fn republish_scripted_channel(
     );
 }
 
-/// Outcome produced when the scripted backend opens a listed node.
-///
+/// `reporting` is the volatile byte a dead process may have left behind.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptedControl {
+    pub(crate) cid: u16,
+    pub(crate) task_id: u16,
+    pub(crate) flags: u16,
+    pub(crate) reporting: u8,
+}
+
+/// `0x1b04` is at feature index `0x22`.
+#[cfg(test)]
+pub(crate) fn scripted_mouse(
+    controls: Vec<ScriptedControl>,
+    reject: Option<u16>,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        match (request[2], request[3] >> 4) {
+            (0, 1) => response[4] = 4,
+            (0, 0) => response[4] = 0x22,
+            (0x22, 0) => response[4] = u8::try_from(controls.len()).expect("small table"),
+            (0x22, 1) => {
+                let row = controls[usize::from(request[4])];
+                response[4..6].copy_from_slice(&row.cid.to_be_bytes());
+                response[6..8].copy_from_slice(&row.task_id.to_be_bytes());
+                let [additional, primary] = row.flags.to_be_bytes();
+                response[8] = primary;
+                response[12] = additional;
+            }
+            (0x22, 2) => {
+                let cid = u16::from_be_bytes([request[4], request[5]]);
+                let row = controls
+                    .iter()
+                    .find(|row| row.cid == cid)
+                    .expect("reporting is only read for exposed controls");
+                response[4..6].copy_from_slice(&request[4..6]);
+                response[6] = row.reporting;
+            }
+            (0x22, 3) => {
+                let cid = u16::from_be_bytes([request[4], request[5]]);
+                if reject == Some(cid) {
+                    return Some(feature_error(request, 0x08));
+                }
+                return Some(request.to_vec());
+            }
+            _ => return None,
+        }
+        Some(response)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn is_reporting_read_for(request: &[u8], cid: u16) -> bool {
+    request.len() >= 6
+        && request[2] == 0x22
+        && request[3] >> 4 == 2
+        && u16::from_be_bytes([request[4], request[5]]) == cid
+}
+
+/// `(cid, reporting byte)` pairs.
+#[cfg(test)]
+pub(crate) fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8)> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|request| request[2] == 0x22 && request[3] >> 4 == 3)
+        .map(|request| (u16::from_be_bytes([request[4], request[5]]), request[6]))
+        .collect()
+}
+
 /// The cases are distinct contracts the enumerator must not conflate: only
 /// [`Self::Fails`] is a backend failure the ledger replays a last-good snapshot
 /// through.
 #[cfg(test)]
 pub(crate) enum ScriptedOpen {
-    /// The backend cannot open the node at all — unplugged mid-tick, or denied.
+    /// Unplugged mid-tick, or denied.
     Fails,
-    /// The node opens but carries no HID++ collection.
     NotHidpp,
-    /// The node opens into a live HID++ channel that does not answer requests.
     UnresponsiveHidpp,
 }
 
-/// A [`HidBackend`] over scripted nodes.
-///
-/// Lets the enumerator, the probe and the write layer be driven end to end with
-/// no HID stack under them — including the partial-failure paths (a node that
-/// will not open, one that is not HID++ at all) that hardware cannot be asked
-/// to reproduce on demand.
+/// Reaches the partial-failure paths (a node that will not open, one that is
+/// not HID++ at all) that hardware cannot be asked to reproduce on demand.
 #[cfg(test)]
 pub(crate) struct ScriptedBackend {
     nodes: Vec<(NodeInfo, ScriptedOpen)>,
@@ -148,7 +253,6 @@ pub(crate) struct ScriptedBackend {
 
 #[cfg(test)]
 impl ScriptedBackend {
-    /// A backend presenting `nodes`, in the order given.
     pub(crate) fn new(nodes: Vec<(NodeInfo, ScriptedOpen)>) -> Arc<Self> {
         Arc::new(Self { nodes })
     }
@@ -193,8 +297,6 @@ impl HidBackend for ScriptedBackend {
     }
 }
 
-/// A scripted node's descriptor, identified by `id` and otherwise a plausible
-/// Logitech HID++ collection.
 #[cfg(test)]
 pub(crate) fn scripted_node_info(id: &str) -> NodeInfo {
     NodeInfo {

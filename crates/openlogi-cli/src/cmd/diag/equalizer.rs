@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use openlogi_hid::{Equalizer, EqualizerKind, EqualizerPreset};
 
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Preset {
@@ -46,7 +46,7 @@ pub struct EqualizerArgs {
 }
 
 pub async fn run(args: EqualizerArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    let _agent_lock = crate::agent::exclude().await?;
     let kind = if args.mic {
         EqualizerKind::Microphone
     } else {

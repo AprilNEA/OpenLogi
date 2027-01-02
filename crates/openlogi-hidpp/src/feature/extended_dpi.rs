@@ -27,8 +27,8 @@ use crate::{
     protocol::v20::{self, Hidpp20Error},
 };
 
-/// Upper bound on the number of `getSensorDpiRanges` pages fetched before the
-/// device is considered to be returning a malformed, unterminated list.
+/// Past this many `getSensorDpiRanges` pages the device is considered to be
+/// returning a malformed, unterminated list.
 const MAX_RANGE_PAGES: u8 = 16;
 
 /// Byte 0 of every per-sensor reply echoes the request's sensor index. Logi
@@ -47,42 +47,32 @@ fn expect_sensor(payload: &[u8; 16], sensor_index: u8) -> Result<(), Hidpp20Erro
 #[derive(Feature)]
 #[creatable(id = 0x2202, version = 0)]
 pub struct ExtendedDpiFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<ExtendedDpiEvent>,
 }
 
 impl ExtendedDpiFeature {
-    /// Whether an unsolicited report with `function_id` is the device's
-    /// DPI-parameters broadcast (event `0`, decoded as
-    /// [`ExtendedDpiEvent::ParametersChanged`]), sent when the sensor's DPI
-    /// changes on the device — a DPI button, say.
+    /// Event `0`, sent when the sensor's DPI changes on the device — a DPI
+    /// button, say.
     ///
-    /// Deliberately independent of the payload, like
-    /// `BatteryStatusFeature::is_status_broadcast`: a listener that only needs
-    /// to know *that* the DPI changed re-reads it with
-    /// [`Self::get_sensor_dpi_parameters`]. A calibration result (event `1`)
-    /// is [`Self::is_calibration_broadcast`] instead.
+    /// Deliberately independent of the payload: a listener that only needs to
+    /// know *that* the DPI changed re-reads it with
+    /// [`Self::get_sensor_dpi_parameters`].
     #[must_use]
     pub const fn is_parameters_broadcast(function_id: u8) -> bool {
         function_id == 0
     }
 
-    /// Whether an unsolicited report with `function_id` is the device's
-    /// calibration-result broadcast (event `1`, decoded as
-    /// [`ExtendedDpiEvent::CalibrationCompleted`]), sent when a sensor
-    /// calibration finishes or times out.
+    /// Event `1`, sent when a sensor calibration finishes or times out.
     ///
     /// Logi Options+ 2.8 (static analysis, not a spec) decodes event `1` with
     /// this layout and publishes it beside event `0`. A correction scales the
     /// sensor resolution ([`DpiCalibrationCorrection::Adjust`]), and a
     /// [`CalibrationType::Hardware`] result needs no
     /// [`Self::set_dpi_calibration`], so the sensor state a listener read
-    /// before may be stale. Deliberately independent of the payload, like
-    /// [`Self::is_parameters_broadcast`]: a listener re-reads that state with
-    /// [`Self::get_sensor_dpi_parameters`].
+    /// before may be stale. Deliberately independent of the payload: a listener
+    /// re-reads that state with [`Self::get_sensor_dpi_parameters`].
     #[must_use]
     pub const fn is_calibration_broadcast(function_id: u8) -> bool {
         function_id == 1
@@ -93,8 +83,6 @@ impl ExtendedDpiFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Retrieves the capabilities and DPI-level count of `sensor_index`.
-    ///
     /// A reply echoing a different sensor yields
     /// [`Hidpp20Error::UnsupportedResponse`]: these bits decide which fields a
     /// [`SetDpiParameters`] write may carry, so they must belong to the sensor
@@ -116,13 +104,10 @@ impl ExtendedDpiFeature {
         })
     }
 
-    /// Retrieves the supported DPI of `sensor_index` along `direction` as a mix
-    /// of fixed values and stepped ranges.
-    ///
-    /// The device may split the description across several pages; this fetches
-    /// them until the `0x0000` end-of-list terminator is seen, then decodes the
-    /// accumulated stream. A device that never terminates the list within a
-    /// bounded number of pages yields [`Hidpp20Error::UnsupportedResponse`].
+    /// The device may split the description across several pages, up to a
+    /// `0x0000` end-of-list terminator. A device that never terminates the list
+    /// within a bounded number of pages yields
+    /// [`Hidpp20Error::UnsupportedResponse`].
     pub async fn get_sensor_dpi_ranges(
         &self,
         sensor_index: u8,
@@ -135,9 +120,8 @@ impl ExtendedDpiFeature {
                 .call(2, [sensor_index, direction.into(), page])
                 .await?
                 .extend_payload();
-            // Validate the echoed addressing (sensor, direction, page) before
-            // trusting the page body, so a mismatched page cannot corrupt the
-            // accumulated stream.
+            // Checked first, so a mismatched page cannot corrupt the accumulated
+            // stream.
             if payload[0] != sensor_index || payload[1] != u8::from(direction) || payload[2] != page
             {
                 return Err(Hidpp20Error::UnsupportedResponse);
@@ -150,9 +134,6 @@ impl ExtendedDpiFeature {
         Err(Hidpp20Error::UnsupportedResponse)
     }
 
-    /// Retrieves the current profile's DPI list for `sensor_index` along
-    /// `direction`.
-    ///
     /// Only meaningful when the sensor supports profiles
     /// ([`SensorCapabilities::PROFILE`]); otherwise the device returns an error.
     /// A reply echoing another sensor or direction yields
@@ -174,9 +155,6 @@ impl ExtendedDpiFeature {
         Ok(parse_dpi_list(&payload[2..]))
     }
 
-    /// Retrieves the current profile's lift-off-distance list for
-    /// `sensor_index`.
-    ///
     /// The list length is the sensor's DPI-level count
     /// ([`SensorCapabilitiesInfo::dpi_level_count`]), which the caller passes as
     /// `dpi_level_count`; the device does not delimit the list.
@@ -194,8 +172,6 @@ impl ExtendedDpiFeature {
         parse_lod_list(&payload[1..], usize::from(dpi_level_count))
     }
 
-    /// Retrieves the current and default DPI parameters of `sensor_index`.
-    ///
     /// The ten parameter bytes need a long reply: a short one, zero-filled,
     /// would read the default DPI, the Y DPI and the lift-off as zero.
     /// Options+ refuses a reply under ten bytes too.
@@ -218,8 +194,6 @@ impl ExtendedDpiFeature {
         })
     }
 
-    /// Sets the DPI and lift-off distance of `sensor_index`.
-    ///
     /// `params.dpi_y` must be `0` when the sensor has no independent Y axis and
     /// `params.lod` [`Lod::NotSupported`] when it has no lift-off control;
     /// [`SetDpiParameters::for_sensor`] builds parameters that satisfy both.
@@ -239,8 +213,6 @@ impl ExtendedDpiFeature {
         expect_sensor(&reply.extend_payload(), sensor_index)
     }
 
-    /// Asks the device to show `params.dpi_level` on its DPI status LED.
-    ///
     /// Valid only while the device is in host mode.
     pub async fn show_sensor_dpi_status(
         &self,
@@ -258,9 +230,7 @@ impl ExtendedDpiFeature {
         expect_sensor(&reply.extend_payload(), sensor_index)
     }
 
-    /// Retrieves the reference information needed to start a calibration of
-    /// `sensor_index`. Like the DPI parameters, its eight bytes need a long
-    /// reply.
+    /// Like the DPI parameters, its eight bytes need a long reply.
     pub async fn get_dpi_calibration_info(
         &self,
         sensor_index: u8,
@@ -279,8 +249,6 @@ impl ExtendedDpiFeature {
         })
     }
 
-    /// Starts a DPI calibration of `sensor_index`.
-    ///
     /// Requires [`SensorCapabilities::CALIBRATION`]. The device reports the
     /// outcome through an [`ExtendedDpiEvent::CalibrationCompleted`] event; for a
     /// [`CalibrationType::Software`] calibration the result is then applied with
@@ -306,8 +274,6 @@ impl ExtendedDpiFeature {
         expect_sensor(&reply.extend_payload(), sensor_index)
     }
 
-    /// Applies a calibration correction to `sensor_index` along `direction`.
-    ///
     /// Allowed only while a calibration started by [`Self::start_dpi_calibration`]
     /// is in progress (or to revert, see [`DpiCalibrationCorrection`]).
     pub async fn set_dpi_calibration(

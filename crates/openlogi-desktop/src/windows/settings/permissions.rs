@@ -1,5 +1,3 @@
-//! Permissions settings page (macOS / Linux).
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::Axis;
 #[cfg(target_os = "linux")]
@@ -114,35 +112,28 @@ pub(super) fn permissions_page(
     page
 }
 
-/// Where a Linux user finds the manual fix for missing device access: install
-/// the udev rules, reload them, and reconnect the device.
 #[cfg(target_os = "linux")]
 const DEVICE_ACCESS_GUIDE_URL: &str =
     "https://openlogi.org/docs/troubleshooting#udev-rules-do-not-grant-mouse-input-access";
 
-/// The same fix from inside a Flatpak, which has to run on the host.
 #[cfg(target_os = "linux")]
 const FLATPAK_GUIDE_URL: &str =
     "https://openlogi.org/docs/troubleshooting#a-flatpak-install-shows-no-devices";
 
-/// The Linux "Grant access…" run: the udev rules installed through pkexec.
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 pub(super) enum InputAccessGrant {
-    /// Not attempted since the window opened.
     #[default]
     Idle,
-    /// pkexec is running: its dialog is open, or the rules are being installed.
     Running,
-    /// How the last attempt ended. Success only means the rules are in place;
-    /// the live probe still decides the badge.
+    /// Success only means the rules are in place; the live probe still decides the
+    /// badge.
     Finished(Result<(), GrantError>),
 }
 
 #[cfg(target_os = "linux")]
 impl SettingsView {
-    /// Install the udev rules through pkexec, off the UI thread. The page
-    /// re-probes on the render that reports the outcome.
+    /// The page re-probes on the render that reports the outcome.
     fn grant_input_device_access(&mut self, cx: &mut Context<Self>) {
         if matches!(self.input_access_grant, InputAccessGrant::Running) {
             return;
@@ -164,10 +155,8 @@ impl SettingsView {
     }
 }
 
-/// Live status of the Linux device nodes, and the fix while access is
-/// missing: "Grant access…" installs the udev rules, unless a package manager
-/// or sandbox owns them, in which case its own instructions replace the
-/// button. Nothing beyond the badge once everything works.
+/// When a package manager or sandbox owns the udev rules, its own instructions
+/// replace the "Grant access…" button.
 #[cfg(target_os = "linux")]
 fn input_device_access_field(view: &Entity<SettingsView>, cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
@@ -217,7 +206,6 @@ fn input_device_access_field(view: &Entity<SettingsView>, cx: &App) -> gpui::Div
     })
 }
 
-/// "Grant access…" beside the guide, and what the last run reported.
 #[cfg(target_os = "linux")]
 fn grant_remedy(view: &Entity<SettingsView>, grant: &InputAccessGrant, cx: &App) -> gpui::Div {
     let view = view.clone();
@@ -290,8 +278,6 @@ fn flatpak_remedy(cx: &App) -> gpui::Div {
         )
 }
 
-/// What the last "Grant access…" run reports while access is still denied,
-/// and the colour that tells a failure from a step to take.
 #[cfg(target_os = "linux")]
 fn grant_message(grant: &InputAccessGrant, cx: &App) -> Option<(SharedString, Hsla)> {
     let muted = theme::palette(cx).text_muted;
@@ -319,7 +305,6 @@ fn caption(text: SharedString, color: Hsla) -> gpui::Div {
     div().text_caption().text_color(color).child(text)
 }
 
-/// "View guide": the troubleshooting page for doing the fix by hand.
 #[cfg(target_os = "linux")]
 fn guide_button(url: &'static str) -> impl IntoElement {
     control_button("perm-input-device-guide")
@@ -328,11 +313,9 @@ fn guide_button(url: &'static str) -> impl IntoElement {
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 
-/// What the Input Monitoring row shows for the agent's current status.
 #[cfg(target_os = "macos")]
 struct InputMonitoringRow {
     badge: PermissionStatus,
-    /// The several-sentence explanation the badge alone cannot give.
     hint: Option<SharedString>,
 }
 
@@ -376,9 +359,9 @@ impl InputMonitoringRow {
         Self { badge, hint }
     }
 
-    /// Horizontal like the other permission rows. A hint runs to several
-    /// sentences, which the right-hand slot would clip at the card edge, so a
-    /// row showing one stacks its field below the title, where it wraps.
+    /// A hint runs to several sentences, which the right-hand slot would clip at
+    /// the card edge, so a row showing one stacks its field below the title, where
+    /// it wraps.
     fn layout(&self) -> Axis {
         if self.hint.is_some() {
             Axis::Vertical
@@ -459,7 +442,6 @@ fn badge(label: SharedString, color: u32, pal: Palette) -> gpui::Div {
         .child(label)
 }
 
-/// The right-side field for one permission row: live status plus an action button (a System Settings deep link, or the Camera consent prompt).
 #[cfg(target_os = "macos")]
 fn permission_field(
     id: &'static str,

@@ -1,9 +1,5 @@
-//! Layout rules the mouse view and the Keys tab share for their callout
-//! cards: spreading a row of cards along their controls without reordering
-//! them, and telling whether two leaders cross.
-
-/// Whether two polylines cross. Segments that only touch at an end do not
-/// count, so two leaders meeting the same card edge are fine.
+/// Segments that only touch at an end do not count, so two leaders meeting the
+/// same card edge are fine.
 pub(crate) fn routes_cross(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
     a.windows(2)
         .any(|s| b.windows(2).any(|t| segments_cross(s[0], s[1], t[0], t[1])))
@@ -23,12 +19,10 @@ fn segments_cross(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) ->
     side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
 }
 
-/// Positions for a row of cards that keeps the given order: each card as
-/// close to its `ideal` position as possible (least squares), neighbours at
-/// least `spacing` apart, every position within `lo..=hi`. `ideal` must
-/// already read in the order the cards should, so a card never jumps past
-/// its neighbour and the leaders keep their order. Cards that cannot all fit
-/// overflow both ends evenly.
+/// The least-squares closest positions to `ideal`, which must already read in
+/// the order the cards should, so a card never jumps past its neighbour and the
+/// leaders keep their order. Cards that cannot all fit overflow both ends
+/// evenly.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a row holds at most a few dozen callouts — well under f32 mantissa"
@@ -40,9 +34,9 @@ pub(crate) fn spread_in_order(ideal: &[f32], spacing: f32, lo: f32, hi: f32) -> 
     spread_at_offsets(ideal, &offsets, lo, hi)
 }
 
-/// [`spread_in_order`] for neighbours that need different room: `offsets`
-/// gives each card's least distance from the first one, non-decreasing, so
-/// card `i + 1` stays at least `offsets[i + 1] - offsets[i]` past card `i`.
+/// `offsets` gives each card's least distance from the first one,
+/// non-decreasing, so card `i + 1` stays at least `offsets[i + 1] - offsets[i]`
+/// past card `i`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a row holds at most a few dozen callouts — well under f32 mantissa"

@@ -1,5 +1,3 @@
-//! Agent connection status, snapshot projection, and debug monitor state.
-
 use openlogi_camera::Camera;
 use openlogi_core::device::DeviceInventory;
 use openlogi_ipc::{AgentSnapshot, FlowStatus, ForegroundApps, InventoryHealth};
@@ -8,7 +6,6 @@ use super::events::StateEvents;
 use super::{AgentLink, AppState, StateEvent};
 use crate::services::assets::AssetResolver;
 
-/// State transitions produced by applying one complete agent snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SnapshotChanges {
     pub(crate) inventory_ready: bool,
@@ -21,14 +18,11 @@ impl SnapshotChanges {
     }
 }
 
-/// Agent-owned observations accepted by the GUI for this process session.
 pub(super) struct AgentSession {
     link: AgentLink,
     foreground: ForegroundApps,
-    /// Whether Flow runs and the link state of each configured peer.
     pub(super) flow: FlowStatus,
-    /// Why the agent did not take the last Flow pairing command, until the
-    /// pairing phase moves on or another command is sent.
+    /// Kept until the pairing phase moves on or another command is sent.
     pub(super) flow_pairing_refusal: Option<super::FlowPairingRefusal>,
     last_ready_inventory: Vec<DeviceInventory>,
     #[cfg(all(target_os = "macos", debug_assertions))]
@@ -54,12 +48,8 @@ impl Default for AgentSession {
 }
 
 impl AppState {
-    /// Apply one complete agent snapshot through the desktop's production
-    /// state projection, without requiring GPUI or an IPC connection.
-    ///
     /// Pairing UI, emitted GPUI events, device-read scheduling, and asset sync
-    /// remain runtime effects owned by the caller. This method owns only the
-    /// durable snapshot-to-state merge shared by runtime delivery and tests.
+    /// remain runtime effects owned by the caller.
     pub(crate) fn apply_agent_snapshot(
         &mut self,
         snapshot: &AgentSnapshot,
@@ -70,9 +60,8 @@ impl AppState {
         // Before anything below saves: a save on top of a file another
         // writer changed would conflict with it.
         let config = self.adopt_saved_elsewhere(snapshot.config_revision);
-        // Merge only completed enumerations. A scanning agent serves an empty
-        // pre-enumeration list, which must not burn the GUI's miss grace or
-        // replace the last known device set.
+        // A scanning agent serves an empty pre-enumeration list, which must not burn
+        // the GUI's miss grace or replace the last known device set.
         let mut inventory = if inventory_ready {
             self.refresh_inventories(&snapshot.inventory, &snapshot.standalone, resolver, cameras)
         } else {
@@ -120,8 +109,7 @@ impl AppState {
         }
         StateEvent::DiagnosticsChanged.into()
     }
-    /// Append a batch of live-monitor events, capping the retained history so the
-    /// buffer can't grow without bound while the monitor is open.
+    /// Capped so the buffer can't grow without bound while the monitor is open.
     #[cfg(all(target_os = "macos", debug_assertions))]
     fn push_monitor_events(&mut self, events: Vec<openlogi_ipc::MonitorEvent>) {
         const MAX: usize = 200;
@@ -129,14 +117,12 @@ impl AppState {
         let overflow = self.agent.monitor_events.len().saturating_sub(MAX);
         self.agent.monitor_events.drain(..overflow);
     }
-    /// Recent live-monitor events, oldest first.
+    /// Oldest first.
     #[cfg(all(target_os = "macos", debug_assertions))]
     #[must_use]
     pub fn monitor_events(&self) -> &std::collections::VecDeque<openlogi_ipc::MonitorEvent> {
         &self.agent.monitor_events
     }
-    /// Replace the cached event-tap snapshot the Diagnostics page renders.
-    /// Refreshed on the live-monitor poll tick; see [`Self::event_taps`].
     #[cfg(all(target_os = "macos", debug_assertions))]
     fn set_event_taps(&mut self, taps: Vec<openlogi_hook::EventTapInfo>) {
         self.agent.event_taps = taps;
@@ -147,10 +133,9 @@ impl AppState {
     pub fn event_taps(&self) -> &[openlogi_hook::EventTapInfo] {
         &self.agent.event_taps
     }
-    /// Ask the agent to fire the macOS Accessibility prompt. The agent owns the
-    /// CGEventTap, so the system dialog must name and authorize the *agent*
-    /// binary; prompting in the GUI process (as the pre-split build did) would
-    /// grant the wrong binary and the hook would never install.
+    /// The agent owns the CGEventTap, so the system dialog must name and authorize
+    /// the *agent* binary; prompting in the GUI process would grant the wrong
+    /// binary and the hook would never install.
     pub fn request_accessibility_prompt(&self) {
         self.send_ipc(crate::services::ipc::RequestAccessibilityPrompt);
     }
@@ -159,9 +144,8 @@ impl AppState {
     pub fn agent_link(&self) -> &AgentLink {
         &self.agent.link
     }
-    /// The latest agent status snapshot — `None` while not connected (any
-    /// non-[`AgentLink::Ready`] state), which readers like the Settings
-    /// permission rows surface as "unknown", not "denied".
+    /// `None` in any non-[`AgentLink::Ready`] state, which readers like the
+    /// Settings permission rows surface as "unknown", not "denied".
     #[must_use]
     pub fn agent_status(&self) -> Option<&openlogi_ipc::AgentStatus> {
         match &self.agent.link {
@@ -169,9 +153,7 @@ impl AppState {
             _ => None,
         }
     }
-    /// The IPC client lost its connection to the agent. A window showing a
-    /// live agent keeps its last status but marks it as reconnecting; any
-    /// other link has no live state to mark.
+    /// A link other than [`AgentLink::Ready`] has no live state to mark.
     pub fn agent_link_lost(&mut self) -> StateEvents {
         match &self.agent.link {
             AgentLink::Ready(status) => {
@@ -190,8 +172,7 @@ impl AppState {
         }
         self.set_agent_link(AgentLink::Unreachable { retrying: true })
     }
-    /// Replace the link, reporting it only when it actually changed — most
-    /// observed snapshots leave the link as it was, and those must not refresh
+    /// Most observed snapshots leave the link as it was, and those must not refresh
     /// the window.
     pub fn set_agent_link(&mut self, link: AgentLink) -> StateEvents {
         if self.agent.link == link {

@@ -1,5 +1,3 @@
-//! Custom device names, including two serial-less cameras of one model.
-
 use super::*;
 use crate::services::assets::ResolvedAsset;
 
@@ -188,7 +186,6 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
         Capabilities::presumed_from_kind(DeviceKind::Mouse)
     );
 
-    // Once the asset resolves, persisting updates the stored product name.
     records[0].asset = Some(ResolvedAsset {
         depot: "mx_vertical".to_string(),
         display_name: "MX Vertical Ergonomic".to_string(),

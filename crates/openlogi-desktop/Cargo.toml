@@ -20,6 +20,8 @@ appcatalog = "0.1.1"
 openlogi-core = { path = "../openlogi-core", features = ["logging", "worker"] }
 openlogi-ui = { path = "../openlogi-ui" }
 openlogi-camera = { path = "../openlogi-camera" }
+# Only whether this OS has a clipboard Flow can sync; the agent uses it.
+openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-hook = { path = "../openlogi-hook" }
 openlogi-assets = { path = "../openlogi-assets" }
 openlogi-ipc = { path = "../openlogi-ipc" }
@@ -38,12 +40,13 @@ rust-i18n = "4"
 # The raw, un-negotiated system locale for the diagnostics report; locale
 # *negotiation* lives in openlogi-ui.
 sys-locale = "0.3.2"
-gpui-updater = { package = "gpui-updater-pre", version = "0.2" }
+gpui-updater = "0.5.4"
 # Drives updates through the Sparkle.framework `xtask macos package` embeds in
 # the release bundle. Sparkle is loaded at run time, so this builds — and is
 # inert — on every platform and in an unbundled `cargo run`.
-gpui-updater-sparkle = "0.2"
-# Spawns the agent under its own macOS TCC identity (see ipc_client::spawn_agent).
+gpui-updater-sparkle = "0.5.4"
+# Spawns the agent under its own macOS TCC identity (see
+# `services/ipc/launch.rs`).
 disclaim = "0.1"
 url = "2.5.8"
 walkdir = "2.5.0"
@@ -67,7 +70,7 @@ objc2-foundation = { workspace = true, features = ["NSProcessInfo", "NSString", 
 objc2-service-management = { workspace = true, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }
 # The panel floated over System Settings that the user drags the agent's
 # bundle from: the pane's `+` picker cannot browse into the app bundle.
-gpui-tcc = { git = "https://github.com/AprilNEA/gpui-tcc", tag = "v0.1.1" }
+gpui-tcc = { git = "https://github.com/AprilNEA/gpui-tcc", tag = "v0.2.0" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"

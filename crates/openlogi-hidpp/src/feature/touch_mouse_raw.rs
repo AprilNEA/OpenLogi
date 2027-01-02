@@ -1,6 +1,4 @@
-//! Implements the `TouchMouseRaw` feature (ID `0x6110`) that exposes a touch
-//! mouse's raw touch points: pad characteristics, the raw-data mode, and the
-//! raw-data / status events.
+//! Implements the `TouchMouseRaw` feature (ID `0x6110`).
 
 pub mod event;
 
@@ -52,8 +50,7 @@ pub enum RawMode {
     RawUnfilteredWithZ = 4,
 }
 
-/// Touch-mouse characteristics from
-/// [`get_touchpad_info`](TouchMouseRawFeature::get_touchpad_info).
+/// Touch-mouse characteristics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -89,10 +86,8 @@ impl TouchMouseInfo {
 #[derive(Feature)]
 #[creatable(id = 0x6110, version = 0)]
 pub struct TouchMouseRawFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<TouchMouseRawEvent>,
 }
 
@@ -109,8 +104,6 @@ impl TouchMouseRawFeature {
         RawMode::try_from(payload[0]).map_err(|_| Hidpp20Error::UnsupportedResponse)
     }
 
-    /// Sets the raw-reporting mode.
-    ///
     /// A raw mode must be selected for [`TouchMouseRawEvent::RawData`] events to
     /// be emitted.
     pub async fn set_raw_mode(&self, mode: RawMode) -> Result<(), Hidpp20Error> {

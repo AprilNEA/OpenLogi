@@ -1,8 +1,5 @@
 use super::EdgeSide;
 
-/// A display rectangle in the global desktop coordinate space (see the
-/// module docs), where x grows rightward and y downward.
-///
 /// Construction guarantees finite bounds and a positive size, including the
 /// computed far edges, so every edge derived from it is finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +94,7 @@ impl EdgeSegment {
         self.side
     }
 
-    /// Fixed coordinate: x for left/right, y for top/bottom.
+    /// x for left/right, y for top/bottom.
     #[must_use]
     pub const fn coordinate(self) -> f64 {
         self.coordinate
@@ -117,13 +114,8 @@ impl EdgeSegment {
     }
 }
 
-/// Exposed edge segments for one virtual desktop layout.
-///
-/// A neighboring display removes only the overlapping interval of the side it
-/// touches. Displays whose sides lie on one line expose one segment there, so
-/// an overlap is never counted twice. Gaps remain exposed. Segments are
-/// ordered by side, then by their along-edge start and perpendicular
-/// coordinate.
+/// Segments are ordered by side, then by their along-edge start and
+/// perpendicular coordinate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExposedEdges {
     segments: Vec<EdgeSegment>,
@@ -189,13 +181,10 @@ impl ExposedEdges {
     }
 }
 
-/// Join the segments that lie on one line of one side and overlap or touch.
-///
 /// Two displays whose sides share a coordinate (an overlap, or a stack with
 /// aligned edges) expose one continuous edge there. Kept apart, the shared
 /// stretch would count twice toward the side's length and skew every
-/// normalized position on it. Segments on different lines, and gaps on one
-/// line, stay separate.
+/// normalized position on it.
 fn merge_collinear(mut segments: Vec<EdgeSegment>) -> Vec<EdgeSegment> {
     segments.sort_by(|left, right| {
         left.side

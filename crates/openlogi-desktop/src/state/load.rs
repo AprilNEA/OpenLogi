@@ -1,5 +1,3 @@
-//! View-model projection of background device reads.
-
 use std::sync::Arc;
 
 use openlogi_core::hid::{
@@ -24,81 +22,71 @@ pub enum Load<T> {
     /// Distinct from [`Self::Unsupported`] because the device may well support
     /// the feature — re-selecting it grants a fresh attempt.
     Failed(String),
-    /// The device genuinely does not support the feature; never retried.
+    /// Never retried.
     Unsupported(String),
 }
 
 /// Per-device DPI capability load state. See [`Load`].
 pub type DpiLoad = Load<Arc<DpiInfo>>;
 
-/// Per-device SmartShift (`0x2111`) config load state. See [`Load`]. Unlike DPI
-/// presets, the resolved config is *not* persisted to `config.toml` — the device
-/// stores wheel mode / threshold / torque in its own non-volatile memory, so the
-/// GUI only ever reads and writes the device.
+/// HID++ `0x2111`.
 pub type SmartShiftLoad = Load<Arc<SmartShiftStatus>>;
 
-/// Per-keyboard Fn-lock (`0x40a2` / `0x40a3`) load state. See [`Load`]. The
-/// read shows what the keyboard holds right now — it can differ from the
-/// persisted `fn_lock` after the user pressed Fn+Esc on the keyboard.
+/// HID++ `0x40a2` / `0x40a3`.
 pub type FnLockLoad = Load<Arc<FnLockState>>;
 
-/// Per-mouse report-rate (`0x8060` / `0x8061`) load state. See [`Load`]. The
-/// read carries the rate the mouse reports at now and the rates it offers on
-/// its current connection, which change when it moves between a receiver and
-/// a cable.
+/// HID++ `0x8060` / `0x8061`. The offered rates change when the mouse moves
+/// between a receiver and a cable.
 pub type ReportRateLoad = Load<Arc<ReportRateInfo>>;
-/// Per-mouse pointer-speed (`0x2205`) load state. See [`Load`]. The read is
-/// the speed the mouse moves at now: the persisted `pointer_speed`, or the
-/// slowest speed while precision mode is on.
+/// HID++ `0x2205`. The persisted `pointer_speed`, or the slowest speed while
+/// precision mode is on.
 pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
-/// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
-/// stores the level itself, so the read is the only record.
+/// HID++ `0x8300`. The headset stores the level itself, so the read is the only
+/// record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
-/// Per-headset microphone (`0x0601`) load state. See [`Load`]. The read is
-/// whether the microphone is live, muted or detached, and whether its mute
-/// LED lights; the headset stores the LED setting itself.
+/// HID++ `0x0601`. The headset stores the mute LED setting itself.
 pub type MicrophoneLoad = Load<Arc<MicrophoneStatus>>;
-/// Per-headset playback equalizer (`0x020d`) load state. See [`Load`]. The
-/// headset stores the equalizer itself, so the read is the only record.
+/// HID++ `0x020d`. The headset stores the equalizer itself, so the read is the
+/// only record.
 pub type EqualizerLoad = Load<Arc<Equalizer>>;
-
-/// Per-headset microphone gain (`0x0611`) load state. See [`Load`]. The
-/// headset stores the gain itself, so the read is the only record.
+/// HID++ `0x0611`. The headset stores the gain itself, so the read is the only
+/// record.
 pub type MicGainLoad = Load<Arc<MicGain>>;
-
-/// Per-headset auto-sleep timeout (`0x0108`) load state. See [`Load`]. The
-/// headset stores the timeout itself, so the read is the only record.
+/// HID++ `0x0108`. The headset stores the timeout itself, so the read is the
+/// only record.
 pub type AutoSleepLoad = Load<Arc<AutoSleep>>;
-
-/// Per-headset status tones (`0x060B`) load state: whether they play. See
-/// [`Load`]. The headset stores the switch itself, so the read is the only
-/// record.
-pub type HeadsetTonesLoad = Load<Arc<bool>>;
-
-/// Per-headset eco mode (`0x0618`) load state: whether it is on. See
-/// [`Load`]. The headset stores the switch itself, so the read is the only
-/// record.
-pub type EcoModeLoad = Load<Arc<bool>>;
-/// Per-headset LOGI VOICE (`0x0900`) load state: whether it is on. See
-/// [`Load`]. The headset stores the switch itself, so the read is the only
-/// record.
-pub type LogiVoiceLoad = Load<Arc<bool>>;
-/// Per-headset LOGI VOICE effects (`0x0901`–`0x0907`) load state: which the
-/// headset has and whether each is on. See [`Load`]. The headset stores the
-/// switches itself, so the read is the only record.
+/// Whether a headset's status tones (`0x060B`) play. Wrapped so each `bool`
+/// headset setting is its own [`DeviceSetting`](crate::services::device_reads::DeviceSetting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadsetTones(pub bool);
+/// HID++ `0x060B`. The headset stores the switch itself, so the read is the
+/// only record.
+pub type HeadsetTonesLoad = Load<Arc<HeadsetTones>>;
+/// Whether a headset's eco mode (`0x0618`) is on. Wrapped so each `bool`
+/// headset setting is its own [`DeviceSetting`](crate::services::device_reads::DeviceSetting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EcoMode(pub bool);
+/// HID++ `0x0618`. The headset stores the switch itself, so the read is the
+/// only record.
+pub type EcoModeLoad = Load<Arc<EcoMode>>;
+/// Whether a headset's LOGI VOICE (`0x0900`) is on. Wrapped so each `bool`
+/// headset setting is its own [`DeviceSetting`](crate::services::device_reads::DeviceSetting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogiVoice(pub bool);
+/// HID++ `0x0900`. The headset stores the switch itself, so the read is the
+/// only record.
+pub type LogiVoiceLoad = Load<Arc<LogiVoice>>;
+/// HID++ `0x0901`–`0x0907`. The headset stores the switches itself, so the read
+/// is the only record.
 pub type LogiVoiceEffectsLoad = Load<Arc<LogiVoiceEffects>>;
-/// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
-/// the force the button clicks at now, the range the device accepts, and
-/// whether software may change it.
+/// HID++ `0x19c0`.
 pub type ForceSensingLoad = Load<Arc<ForceSensingInfo>>;
-/// Per-keyboard backlight (`0x1982`) load state. See [`Load`]. The keyboard
-/// stores its backlight itself and changes it on its own — the backlight keys,
-/// the light sensor, a low battery — so the read is the only record.
+/// HID++ `0x1982`. The keyboard stores its backlight itself and changes it on
+/// its own, so the read is the only record.
 pub type BacklightLoad = Load<Arc<BacklightState>>;
 
-/// Per-device Easy-Switch (`0x1815`) load state. See [`Load`]. The device
-/// stores each slot's host name and OS itself — the computer on the slot
-/// writes them — so the read is the only record.
+/// HID++ `0x1815`. The device stores each slot's host name and OS itself, so
+/// the read is the only record.
 pub type EasySwitchLoad = Load<Arc<EasySwitchHosts>>;
 
 /// Per-device Disable Keys capability/current-state load.

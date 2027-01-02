@@ -1,6 +1,3 @@
-//! The two report widths a HID++ channel carries, and the raw message
-//! framing shared by both protocol versions.
-
 /// The ID of the HID report that is used to transmit short HID++ messages.
 pub const SHORT_REPORT_ID: u8 = 0x10;
 
@@ -23,8 +20,6 @@ pub const VERY_LONG_REPORT_ID: u8 = 0x12;
 /// The length of very-long HID++ reports (including report ID).
 pub const VERY_LONG_REPORT_LENGTH: usize = 64;
 
-/// Whether `report_id` is one of the two HID++ report IDs.
-///
 /// A HID node can carry another protocol on the same interface — a Unifying
 /// receiver on Linux also emits Logitech DJ reports (`0x20`/`0x21`) — so an
 /// incoming report with any other ID is foreign traffic rather than a broken
@@ -40,17 +35,11 @@ pub const fn is_hidpp_report_id(report_id: u8) -> bool {
 /// Represents an unversioned HID++ message.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HidppMessage {
-    /// Represents a short HID++ message.
-    ///
-    /// Please check
-    /// [`HidppChannel::supports_short`](super::HidppChannel::supports_short)
+    /// Check [`HidppChannel::supports_short`](super::HidppChannel::supports_short)
     /// before sending this kind of message.
     Short([u8; SHORT_REPORT_LENGTH - 1]),
 
-    /// Represents a long HID++ message.
-    ///
-    /// Please check
-    /// [`HidppChannel::supports_long`](super::HidppChannel::supports_long)
+    /// Check [`HidppChannel::supports_long`](super::HidppChannel::supports_long)
     /// before sending this kind of message.
     Long([u8; LONG_REPORT_LENGTH - 1]),
 
@@ -88,8 +77,6 @@ impl HidppMessage {
     }
 
     /// Writes a HID++ message in its raw byte form into a buffer.
-    ///
-    /// Returns the amount of written bytes.
     pub fn write_raw(&self, buf: &mut [u8]) -> usize {
         match self {
             Self::Short(payload) => {
@@ -110,9 +97,8 @@ impl HidppMessage {
         }
     }
 
-    /// The HID++ addressing header `(device_index, feature_index, function)` —
-    /// the first three payload bytes, present on both report kinds. Used only
-    /// for wire tracing (OpenLogi-specific; not in upstream hidpp).
+    /// `(device_index, feature_index, function)`, at the same offsets in both
+    /// report kinds (OpenLogi-specific; not in upstream hidpp).
     pub(super) fn header(&self) -> (u8, u8, u8) {
         let payload: &[u8] = match self {
             Self::Short(payload) => payload,
@@ -139,14 +125,9 @@ impl HidppMessage {
         }
     }
 
-    /// Re-frames a short message as a long one, leaving a long one untouched.
-    ///
     /// The HID++ header bytes (device / feature / function|sw) sit at the same
     /// offsets in both widths, so the only change is the report id plus
-    /// zero-padding the trailing payload. Used to send on a channel that
-    /// exposes only the long HID++ report — see
-    /// [`HidppChannel::normalize_outgoing`](super::HidppChannel). (OpenLogi
-    /// local addition.)
+    /// zero-padding the trailing payload. (OpenLogi local addition.)
     #[must_use]
     pub(super) fn widened(self) -> Self {
         match self {

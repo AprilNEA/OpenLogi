@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use openlogi_hid::AutoSleep;
 
-use crate::cmd::diag::{exclude_agent, select_device};
+use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
 pub struct AutoSleepArgs {
@@ -21,7 +21,7 @@ pub struct AutoSleepArgs {
 }
 
 pub async fn run(args: AutoSleepArgs) -> Result<()> {
-    let _agent_lock = exclude_agent().await?;
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x0108]).await?;
     println!("device: {name} ({route})");
 

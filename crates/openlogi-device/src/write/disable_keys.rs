@@ -165,9 +165,9 @@ pub async fn set_disable_keys_on(
     .await
 }
 
-/// Replace keys in an independently owned transaction. Every submitted report,
-/// including discovery, queries and readback, drains its native write before
-/// returning. `check` runs between reports to reject cancelled or retired work.
+/// Every submitted report, including discovery, queries and readback, drains its
+/// native write before returning. `check` runs between reports to reject
+/// cancelled or retired work.
 ///
 /// Drive this future to completion even after the requester stops waiting.
 /// A stuck native driver deliberately retains the owner's guards; only the
