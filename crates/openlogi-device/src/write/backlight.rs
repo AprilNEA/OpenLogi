@@ -1,8 +1,9 @@
 use hidpp::feature::{
     CreatableFeature,
     backlight::{
-        BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
-        BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
+        BacklightConfig, BacklightEffect, BacklightEffectList, BacklightFeature, BacklightInfo,
+        BacklightMode as FirmwareMode, BacklightOptions, BacklightStatus as FirmwareStatus,
+        SetBacklightConfig,
     },
 };
 use tracing::debug;
@@ -14,6 +15,7 @@ use crate::backlight::{
     BacklightState, BacklightStatus,
 };
 use crate::channel::route::DeviceRoute;
+use openlogi_core::device::UnitId;
 
 use super::{
     HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version, with_route,
@@ -66,7 +68,25 @@ fn status_from_firmware(status: FirmwareStatus) -> BacklightStatus {
     }
 }
 
-fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> BacklightControls {
+fn controls_from(
+    mode: BacklightMode,
+    options: BacklightOptions,
+    version: u8,
+    nb_levels: u8,
+) -> BacklightControls {
+    // The K868 reports feature version 4 but answers `getConfig` in the v3
+    // layout (see `get_backlight_config_versioned`). Its capability word does
+    // not advertise the manual-mode bits, yet the level and duration bytes
+    // were measured to apply, so v4 offers exactly those two controls —
+    // automatic brightness and the power-save toggle stay unoffered.
+    if version >= 4 {
+        let manual = matches!(mode, BacklightMode::PermanentManual | BacklightMode::None);
+        let mut controls = BacklightControls::empty();
+        if manual && nb_levels > 1 {
+            controls |= BacklightControls::LEVEL;
+        }
+        return controls | BacklightControls::DURATION;
+    }
     let manual = options.contains(BacklightOptions::PERM_MANUAL_SUPPORTED);
     let mut controls = BacklightControls::empty();
     // A switch between the sensor and a held level needs both.
@@ -87,10 +107,14 @@ fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> Backl
 
 async fn read_raw(
     feature: &BacklightFeature,
+    version: u8,
 ) -> Result<(BacklightConfig, BacklightInfo), WriteError> {
-    let config = feature.get_backlight_config().await.map_err(|e| {
-        classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
-    })?;
+    let config = feature
+        .get_backlight_config_versioned(version)
+        .await
+        .map_err(|e| {
+            classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
+        })?;
     let info = feature.get_backlight_info().await.map_err(|e| {
         classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
     })?;
@@ -98,14 +122,15 @@ async fn read_raw(
 }
 
 fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> BacklightState {
+    let mode = mode_from_firmware(config.mode);
     BacklightState {
         enabled: config.enabled,
-        mode: mode_from_firmware(config.mode),
+        mode,
         status: status_from_firmware(info.status),
         current_level: BacklightLevel::new(info.current_level),
         nb_levels: info.nb_levels,
         power_save: config.options.contains(BacklightOptions::PWR_SAVE),
-        controls: controls_from(config.options, version, info.nb_levels),
+        controls: controls_from(mode, config.options, version, info.nb_levels),
         // The timer Logi Options+ shows is the hands-out fade-out. Below the
         // duration version the bytes are preserved on other writes but not
         // reported as a timer software set.
@@ -183,8 +208,13 @@ fn carries(
     config: &BacklightConfig,
     change: BacklightChange,
     held: Option<BacklightLevel>,
+    version: u8,
 ) -> bool {
     let mode = mode_from_firmware(config.mode);
+    // The K868 v4 keeps reporting `None` as its mode (options bits 3..4 stay
+    // clear), which is the state a held level lives in on that firmware.
+    let manual_held =
+        mode == BacklightMode::PermanentManual || (version >= 4 && mode == BacklightMode::None);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
         BacklightChange::Automatic(true) => {
@@ -194,8 +224,7 @@ fn carries(
             )
         }
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
-            mode == BacklightMode::PermanentManual
-                && held.is_none_or(|level| config.current_level == level.into_inner())
+            manual_held && held.is_none_or(|level| config.current_level == level.into_inner())
         }
         BacklightChange::PowerSave(on) => config.options.contains(BacklightOptions::PWR_SAVE) == on,
         BacklightChange::Duration(duration) => {
@@ -221,7 +250,7 @@ pub async fn get_backlight(
 pub async fn get_backlight_on(shared: &SharedChannel) -> Result<BacklightState, WriteError> {
     let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
+    let (config, info) = read_raw(&feature, version).await?;
     Ok(state_from(&config, &info, version))
 }
 
@@ -257,24 +286,129 @@ pub async fn update_backlight_on(
     let index = shared.device_index();
     let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
+    let (config, info) = read_raw(&feature, version).await?;
     let before = state_from(&config, &info, version);
     if !before.accepts(change) {
         return Err(WriteError::BacklightChangeUnsupported { change });
     }
     let held = held_level(change, &info, before.controls);
-    feature
-        .set_backlight_config(request_for(&config, change, held))
-        .await
-        .map_err(|e| {
-            classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
-        })?;
+    let mut request = request_for(&config, change, held);
+    if version >= 4 {
+        // Measured on the Signature Mechanical K868: its v4 firmware answers
+        // `InvalidArgument` to any `setConfig` whose options byte carries
+        // mode bits 3..4, so a level or duration write keeps the byte as read.
+        request.mode = FirmwareMode::None;
+    }
+    feature.set_backlight_config(request).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
+    })?;
     debug!(index = index.get(), %change, "wrote backlight config");
-    let (config, info) = read_raw(&feature).await?;
-    if !carries(&config, change, held) {
+    let (config, info) = read_raw(&feature, version).await?;
+    if !carries(&config, change, held, version) {
         return Err(WriteError::BacklightNotApplied { change });
     }
     Ok(state_from(&config, &info, version))
+}
+
+/// The predefined effects the cycle walks, in Logi Options+ order. `None`
+/// (v3 effect byte 1) is excluded: it is the "no effect" sentinel, not a
+/// mode. A v3 `getConfig` effect list narrower than the full set narrows the
+/// walk; a device whose `getConfig` carries no list (or a list without any
+/// known effect) walks the full measured set.
+fn effect_cycle_list(config: &BacklightConfig) -> Vec<BacklightEffect> {
+    const ALL: [BacklightEffect; 6] = [
+        BacklightEffect::Static,
+        BacklightEffect::Breathing,
+        BacklightEffect::Contrast,
+        BacklightEffect::Reaction,
+        BacklightEffect::Random,
+        BacklightEffect::Waves,
+    ];
+    const FLAGS: [BacklightEffectList; 6] = [
+        BacklightEffectList::STATIC,
+        BacklightEffectList::BREATHING,
+        BacklightEffectList::CONTRAST,
+        BacklightEffectList::REACTION,
+        BacklightEffectList::RANDOM,
+        BacklightEffectList::WAVES,
+    ];
+    if config.effect_list.is_empty() {
+        return ALL.into();
+    }
+    let listed: Vec<BacklightEffect> = ALL
+        .into_iter()
+        .zip(FLAGS)
+        .filter(|(_, flag)| config.effect_list.contains(*flag))
+        .map(|(effect, _)| effect)
+        .collect();
+    if listed.is_empty() {
+        ALL.into()
+    } else {
+        listed
+    }
+}
+
+/// Cycles the predefined backlight effect on an already-open channel: static →
+/// breathing → contrast → reaction → random → waves → static, matching what the
+/// Signature Mechanical K868's firmware does from F6 under Logi Options+. The
+/// firmware exposes no effect-cycle command of its own, so software owns the
+/// step: the current effect comes from `getBacklightInfo`, the next one is
+/// written with `setBacklightEffect` (volatile, RAM-only — a firmware-set
+/// effect never clobbers the stored config). Returns the applied effect's
+/// byte.
+///
+/// A receiver slot can be paired to another device between the key press and
+/// this queued write, and the route alone cannot tell. The write therefore
+/// reads the device's `0x0003` unit ID first and refuses a different device
+/// with [`WriteError::DeviceNotFound`]; an unknown `unit_id`, or a device that
+/// reports none, skips the comparison.
+pub async fn cycle_backlight_effect_on(
+    shared: &SharedChannel,
+    unit_id: UnitId,
+) -> Result<u8, WriteError> {
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
+    ensure_unit_id(&mut device, unit_id).await?;
+    let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
+    let (config, info) = read_raw(&feature, version).await?;
+    let list = effect_cycle_list(&config);
+    let current = u8::from(info.effect);
+    let next = list
+        .iter()
+        .copied()
+        .find(|effect| u8::from(*effect) > current)
+        .unwrap_or(list[0]);
+    feature.set_backlight_effect(next).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
+    })?;
+    debug!(
+        index = index.get(),
+        effect = u8::from(next),
+        "cycled backlight effect"
+    );
+    Ok(next.into())
+}
+
+/// The same preflight [`crate::session::host_switch`] runs before its writes:
+/// a known expected unit against a device that reports a different one fails
+/// before anything is written.
+async fn ensure_unit_id(
+    device: &mut hidpp::device::Device,
+    expected: UnitId,
+) -> Result<(), WriteError> {
+    if !expected.is_known() {
+        return Ok(());
+    }
+    let Some(reported) = crate::write::unit_id(device, HidppOperation::WriteBacklight).await?
+    else {
+        return Ok(());
+    };
+    if reported == expected {
+        Ok(())
+    } else {
+        debug!(expected = %expected, reported = %reported, "another device answers on the route; not cycling the backlight effect");
+        Err(WriteError::DeviceNotFound)
+    }
 }
 
 #[cfg(test)]
@@ -338,6 +472,23 @@ mod tests {
             self.config[2] = capability_byte(options);
             self
         }
+
+        /// The captured Signature Mechanical K868 layout: feature version 4
+        /// answers `getConfig` in the standard v3 layout — enabled, options
+        /// (`0x4525`), effect list (`0x007d`), level 5, durations 6/6/60/6
+        /// units (30 s / 30 s / 300 s / 30 s).
+        fn v4() -> Self {
+            let mut config = [0u8; 16];
+            config[..14].copy_from_slice(&[
+                0x01, 0x25, 0x45, 0x7d, 0x00, 0x05, 0x06, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x06, 0x00,
+            ]);
+            Self {
+                config,
+                version: 4,
+                short_config_reply: false,
+                ignores_level: false,
+            }
+        }
     }
 
     /// The high (capability) byte of the config's options field.
@@ -374,6 +525,9 @@ mod tests {
                     let mut current = state.lock().expect("backlight state");
                     current[0] = request[4];
                     current[1] = request[5];
+                    // Both v3 and the K868's v4 firmware take the setConfig
+                    // request in the standard layout: level at byte 3 of the
+                    // payload (report byte 7) and the four durations behind it.
                     if !keyboard.ignores_level {
                         current[5] = request[7];
                     }
@@ -381,10 +535,25 @@ mod tests {
                     true
                 }
                 (BACKLIGHT_INDEX, 0x02) => {
+                    let current = state.lock().expect("backlight state");
+                    // On the K868 the info and config level bytes stay in
+                    // step; the v3 harness models them apart, so the sensor's
+                    // shown level stays fixed there.
+                    let level = if keyboard.version >= 4 {
+                        current[5]
+                    } else {
+                        SHOWN_LEVEL
+                    };
                     payload[..4].copy_from_slice(&[
                         NB_LEVELS,
-                        SHOWN_LEVEL,
-                        u8::from(FirmwareStatus::AlsAutomatic),
+                        level,
+                        // A v4 keyboard reports a status byte the v3 vocabulary
+                        // never defined (the K868 sends 6 while an effect runs).
+                        if keyboard.version >= 4 {
+                            6
+                        } else {
+                            u8::from(FirmwareStatus::AlsAutomatic)
+                        },
                         u8::from(hidpp::feature::backlight::BacklightEffect::Static),
                     ]);
                     true
@@ -508,6 +677,76 @@ mod tests {
         assert_eq!(writes, vec![written(1, PERMANENT, 2)]);
         assert_eq!(state.mode, BacklightMode::PermanentManual);
         assert!(state.controls.contains(BacklightControls::LEVEL));
+        Ok(())
+    }
+
+    /// The captured v4 keyboard (Signature Mechanical K868) reads through the
+    /// standard layout and writes every byte back as the firmware reports it.
+    /// Each assertion dies with its reverted fix:
+    ///
+    /// - reintroduce a v4-specific config layout (durations starting two
+    ///   bytes early), and the duration reads 6400 s instead of 30 s, the
+    ///   write carries level `0x7d` and is rejected;
+    /// - revert the unknown-status fallback in `get_backlight_info`, and the
+    ///   v4 status byte fails the whole read before anything is asserted.
+    #[tokio::test]
+    async fn a_captured_v4_keyboard_reads_and_writes_through_its_layout() -> Result<(), WriteError>
+    {
+        let keyboard = Keyboard::v4();
+
+        let (raw, _handle) = stateful_backlight(keyboard);
+        let channel = scripted_channel(raw).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        );
+        let state = get_backlight_on(&shared).await?;
+        assert!(state.enabled);
+        assert_eq!(state.mode, BacklightMode::None);
+        assert_eq!(
+            state.status,
+            BacklightStatus::AlsAutomatic,
+            "the unmodelled v4 status byte degrades, never fails"
+        );
+        assert_eq!(state.current_level, BacklightLevel::new(5));
+        assert_eq!(state.nb_levels, NB_LEVELS);
+        assert_eq!(
+            state.duration,
+            Some(duration(30)),
+            "the captured 6-unit fade-out is 30 seconds, not 6400"
+        );
+        assert!(
+            !state.controls.contains(BacklightControls::AUTOMATIC),
+            "v4 offers no automatic brightness: its firmware does not advertise manual mode"
+        );
+        assert!(state.controls.contains(BacklightControls::LEVEL));
+        assert!(state.controls.contains(BacklightControls::DURATION));
+
+        let v4_written = |level: u8, out: u8, hands_in: u8| {
+            vec![1, 0x25, 0xff, level, out, 0, hands_in, 0, 0x3c, 0, 0x06, 0]
+        };
+
+        let (result, writes) = update(keyboard, BacklightChange::Duration(duration(10))).await;
+        let state = result?;
+        assert_eq!(
+            writes,
+            vec![v4_written(5, 2, 2)],
+            "the duration lands in the two inactivity fades and keeps the rest"
+        );
+        assert_eq!(state.duration, Some(duration(10)));
+
+        let (result, writes) = update(keyboard, BacklightChange::Level(2.into())).await;
+        let state = result?;
+        assert_eq!(
+            writes,
+            vec![v4_written(2, 6, 6)],
+            "the mode byte stays as read, the level still applies"
+        );
+        assert_eq!(state.mode, BacklightMode::None);
+        assert_eq!(state.current_level, BacklightLevel::new(2));
         Ok(())
     }
 
@@ -645,14 +884,16 @@ mod tests {
     #[test]
     fn a_level_needs_a_held_level_version_3_and_a_choice() {
         let manual = BacklightOptions::PERM_MANUAL_SUPPORTED;
-        assert!(controls_from(manual, 3, 2).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 2, 8).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 3, 1).contains(BacklightControls::LEVEL));
+        let permanent = BacklightMode::PermanentManual;
+        assert!(controls_from(permanent, manual, 3, 2).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(permanent, manual, 2, 8).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(permanent, manual, 3, 1).contains(BacklightControls::LEVEL));
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+            !controls_from(permanent, BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
                 .contains(BacklightControls::LEVEL)
         );
         let all = controls_from(
+            permanent,
             BacklightOptions::AUTO_MODE_SUPPORTED
                 | BacklightOptions::PERM_MANUAL_SUPPORTED
                 | BacklightOptions::PWR_SAVE_SUPPORTED,
@@ -667,20 +908,26 @@ mod tests {
                 | BacklightControls::DURATION
         );
         assert!(
-            controls_from(BacklightOptions::empty(), 3, 1).contains(BacklightControls::DURATION)
+            controls_from(permanent, BacklightOptions::empty(), 3, 1)
+                .contains(BacklightControls::DURATION)
         );
         // The automatic switch needs both the sensor and a held level.
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+            !controls_from(permanent, BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
                 .contains(BacklightControls::AUTOMATIC)
         );
-        assert!(!controls_from(manual, 3, 8).contains(BacklightControls::AUTOMATIC));
+        assert!(!controls_from(permanent, manual, 3, 8).contains(BacklightControls::AUTOMATIC));
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 3, 8),
+            controls_from(permanent, BacklightOptions::empty(), 3, 8),
             BacklightControls::DURATION
         );
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 2, 8),
+            controls_from(
+                BacklightMode::PermanentManual,
+                BacklightOptions::empty(),
+                2,
+                8
+            ),
             BacklightControls::empty()
         );
     }
@@ -727,5 +974,128 @@ mod tests {
             status_from_firmware(FirmwareStatus::AlsSaturated),
             BacklightStatus::AlsSaturated
         );
+    }
+
+    const DEVICE_INFORMATION_INDEX: u8 = 0x09;
+    const UNIT: UnitId = UnitId::new([0, 1, 0xe2, 0x40]);
+    const REPLACEMENT_UNIT: UnitId = UnitId::new([0, 9, 0x00, 0x01]);
+
+    /// The scripted keyboard for the effect cycle: it answers the `0x0003`
+    /// unit preflight with `unit`, reports `info_effect` as the current one in
+    /// `getBacklightInfo`, and records every `setBacklightEffect` write.
+    fn cycle_keyboard(
+        unit: UnitId,
+        info_effect: u8,
+    ) -> (
+        ScriptedRawHidChannel,
+        crate::replay::ReplayChannelHandle,
+        std::sync::Arc<Mutex<Vec<u8>>>,
+    ) {
+        let keyboard = Keyboard::v3();
+        let config = Mutex::new(keyboard.config);
+        let effect_writes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&effect_writes);
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                // Feature resolve for `0x0003` (DeviceInformation).
+                (0x00, 0x00) if request[4..6] == [0x00, 0x03] => {
+                    return Some(crate::channel::scripted::short_reply(
+                        request,
+                        [DEVICE_INFORMATION_INDEX, 0, 0],
+                    ));
+                }
+                // `getDeviceInfo` — what the preflight compares against.
+                (DEVICE_INFORMATION_INDEX, 0x00) => {
+                    let mut response = vec![0u8; 20];
+                    response[0] = 0x11;
+                    response[1..4].copy_from_slice(&request[1..4]);
+                    response[5..9].copy_from_slice(unit.as_bytes());
+                    return Some(response);
+                }
+                (0x00, 0x00) => {
+                    payload[0] = BACKLIGHT_INDEX;
+                    payload[2] = keyboard.version;
+                    false
+                }
+                (BACKLIGHT_INDEX, 0x00) => {
+                    payload = *config.lock().expect("backlight config");
+                    true
+                }
+                (BACKLIGHT_INDEX, 0x02) => {
+                    payload[..4].copy_from_slice(&[
+                        NB_LEVELS,
+                        SHOWN_LEVEL,
+                        u8::from(FirmwareStatus::AlsAutomatic),
+                        info_effect,
+                    ]);
+                    true
+                }
+                (BACKLIGHT_INDEX, 0x03) => {
+                    recorded.lock().expect("effect writes").push(request[4]);
+                    return Some(crate::channel::scripted::short_reply(request, [0, 0, 0]));
+                }
+                _ => return None,
+            };
+            Some(if long {
+                crate::channel::scripted::long_reply(request, payload)
+            } else {
+                crate::channel::scripted::short_reply(request, [payload[0], payload[1], payload[2]])
+            })
+        });
+        (raw, handle, effect_writes)
+    }
+
+    async fn cycle_against(unit: UnitId, reported: UnitId) -> (Result<u8, WriteError>, Vec<u8>) {
+        let (raw, _handle, effect_writes) =
+            cycle_keyboard(reported, u8::from(BacklightEffect::Static));
+        let channel = scripted_channel(raw).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Bolt {
+                receiver_uid: "AABB".into(),
+                slot: 1,
+            },
+        );
+        let result = cycle_backlight_effect_on(&shared, unit).await;
+        (result, effect_writes.lock().expect("effect writes").clone())
+    }
+
+    #[tokio::test]
+    async fn the_cycle_writes_the_next_effect() {
+        // Static (0) is the reported effect, so the walk lands on breathing.
+        let (result, writes) = cycle_against(UNIT, UNIT).await;
+        assert_eq!(
+            result.expect("the cycle applies"),
+            u8::from(BacklightEffect::Breathing)
+        );
+        assert_eq!(writes, vec![u8::from(BacklightEffect::Breathing)]);
+    }
+
+    #[tokio::test]
+    async fn a_replacement_device_on_the_route_is_not_cycled() {
+        // A receiver slot paired to another keyboard between the key press
+        // and the queued write answers on the same route; only the unit ID
+        // tells it apart, and the preflight must refuse before any write.
+        let (result, writes) = cycle_against(UNIT, REPLACEMENT_UNIT).await;
+        assert!(
+            matches!(result, Err(WriteError::DeviceNotFound)),
+            "got {result:?}"
+        );
+        assert!(writes.is_empty(), "a refused cycle writes nothing");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_unit_id_skips_the_cycle_comparison() {
+        let (result, writes) = cycle_against(UnitId::UNKNOWN, REPLACEMENT_UNIT).await;
+        assert!(result.is_ok(), "got {result:?}");
+        assert_eq!(writes, vec![u8::from(BacklightEffect::Breathing)]);
     }
 }

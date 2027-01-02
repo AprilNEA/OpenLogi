@@ -270,6 +270,10 @@ impl Action {
             | Action::SetDpiPreset(_)
             | Action::ToggleSmartShift
             | Action::TogglePrecisionMode
+            // A device-side write, not an OS effect; the common press path
+            // resolves it and hands it to the keyboard watcher, and it never
+            // reaches the injection IR.
+            | Action::CycleBacklightEffect
             | Action::EasySwitchChannel1
             | Action::EasySwitchChannel2
             | Action::EasySwitchChannel3

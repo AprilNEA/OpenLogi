@@ -272,9 +272,9 @@ impl DecodeEvent for BacklightEvent {
         if sub_id != 0 {
             return None;
         }
-        BacklightInfoUpdate::from_payload(payload)
-            .ok()
-            .map(BacklightEvent::InfoChanged)
+        Some(BacklightEvent::InfoChanged(
+            BacklightInfoUpdate::from_payload(payload),
+        ))
     }
 }
 
@@ -347,6 +347,25 @@ impl BacklightFeature {
         BacklightConfig::from_payload(&payload)
     }
 
+    /// `get_backlight_config` for the device's own reported feature version.
+    ///
+    /// The Signature Mechanical K868 reports feature version 4 but answers
+    /// `getConfig` in the version-3 layout (captured reply
+    /// `01 25 45 7d 00 05 06 00 06 00 3c 00 06 00 00 00`: enabled, options
+    /// `0x4525`, effect list `0x007d`, level 5, durations 6/6/60/6 units), so
+    /// the payload is decoded the same way for every version. The version
+    /// itself only matters where the K868 truly diverges — its
+    /// `getBacklightInfo` / `setBacklightConfig` behaviour.
+    pub async fn get_backlight_config_versioned(
+        &self,
+        _version: u8,
+    ) -> Result<BacklightConfig, Hidpp20Error> {
+        let v20::Message::Long(_, payload) = self.endpoint.call(0, [0; 3]).await? else {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        };
+        BacklightConfig::from_payload(&payload)
+    }
+
     /// Writes the backlight configuration persistently (to non-volatile memory).
     pub async fn set_backlight_config(
         &self,
@@ -364,10 +383,11 @@ impl BacklightFeature {
         Ok(BacklightInfo {
             nb_levels: payload[0],
             current_level: payload[1],
-            status: BacklightStatus::try_from(payload[2])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            effect: BacklightEffect::try_from(payload[3])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
+            // Feature v4 reports status bytes v3 never defined (the K868 sends
+            // 6 while an effect runs); an unknown value degrades to the
+            // firmware's out-of-box status instead of failing the whole read.
+            status: BacklightStatus::try_from(payload[2]).unwrap_or(BacklightStatus::AlsAutomatic),
+            effect: BacklightEffect::try_from(payload[3]).unwrap_or(BacklightEffect::Static),
             oob_duration_hands_out: u16::from_le_bytes([payload[4], payload[5]]),
             oob_duration_hands_in: u16::from_le_bytes([payload[6], payload[7]]),
             oob_duration_powered: u16::from_le_bytes([payload[8], payload[9]]),
@@ -383,23 +403,23 @@ impl BacklightFeature {
 }
 
 impl BacklightInfoUpdate {
-    fn from_payload(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
-        Ok(Self {
+    fn from_payload(payload: &[u8; 16]) -> Self {
+        Self {
             nb_levels: payload[0],
             current_level: payload[1],
-            status: BacklightStatus::try_from(payload[2])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            effect: BacklightEffect::try_from(payload[3])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-        })
+            // Same leniency as `get_backlight_info`: a v4 status byte the v3
+            // vocabulary does not model must not fail the event.
+            status: BacklightStatus::try_from(payload[2]).unwrap_or(BacklightStatus::AlsAutomatic),
+            effect: BacklightEffect::try_from(payload[3]).unwrap_or(BacklightEffect::Static),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BacklightConfig, BacklightEffect, BacklightFeature, BacklightInfoUpdate, BacklightMode,
-        BacklightOptions, BacklightStatus, SetBacklightConfig,
+        BacklightConfig, BacklightEffect, BacklightEffectList, BacklightFeature,
+        BacklightInfoUpdate, BacklightMode, BacklightOptions, BacklightStatus, SetBacklightConfig,
     };
 
     const WOW: u8 = 1 << 0;
@@ -538,6 +558,32 @@ mod tests {
         }
     }
 
+    /// The captured Signature Mechanical K868 reply (feature version 4) uses
+    /// the standard `getConfig` layout, not a reshuffled one. Decoding it
+    /// through a v4-specific layout shifted the durations by two bytes and
+    /// reported 6400 s instead of the stored 30 s.
+    #[test]
+    fn v4_config_decodes_through_the_standard_layout() {
+        let mut payload = [0u8; 16];
+        payload[..14].copy_from_slice(&[
+            0x01, 0x25, 0x45, 0x7d, 0x00, 0x05, 0x06, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x06, 0x00,
+        ]);
+
+        let config = BacklightConfig::from_payload(&payload).expect("the captured reply decodes");
+        assert!(config.enabled);
+        assert_eq!(config.options.bits(), 0x4525);
+        assert_eq!(config.mode, BacklightMode::None);
+        assert_eq!(
+            config.effect_list,
+            BacklightEffectList::from_bits_retain(0x007d)
+        );
+        assert_eq!(config.current_level, 5);
+        assert_eq!(config.duration_hands_out, 6);
+        assert_eq!(config.duration_hands_in, 6);
+        assert_eq!(config.duration_powered, 60);
+        assert_eq!(config.duration_not_powered, 6);
+    }
+
     #[test]
     fn decodes_backlight_info_event() {
         let mut payload = [0; 16];
@@ -546,7 +592,7 @@ mod tests {
         payload[2] = 5;
         payload[3] = 2;
 
-        let update = BacklightInfoUpdate::from_payload(&payload).unwrap();
+        let update = BacklightInfoUpdate::from_payload(&payload);
         assert_eq!(update.nb_levels, 8);
         assert_eq!(update.current_level, 5);
         assert_eq!(update.status, BacklightStatus::PermanentManual);

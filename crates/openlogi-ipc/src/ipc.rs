@@ -38,10 +38,15 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
+/// v50: `BacklightObservation.display` replaces the `visible`/`effect` pair —
+///      `BacklightDisplay` names what the overlay should show (hidden, the
+///      brightness level, or the predefined effect a keyboard just switched
+///      to). `Action::CycleBacklightEffect` appended — the keyboard F6
+///      binding cycles those predefined effects over the same socket.
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
 ///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -669,7 +674,21 @@ pub struct RingObservation {
     pub invocation: Option<ActionRingInvocation>,
 }
 
-/// A transient keyboard backlight level indicator.
+/// What a [`BacklightObservation`] asks the indicator to show. One field, so
+/// an effect can never be shown while the indicator is hidden: every
+/// transition names the whole state it moves to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BacklightDisplay {
+    /// Nothing to show; the indicator is closed.
+    #[default]
+    Hidden,
+    /// Show the brightness level bar, `current_level` of `levels`.
+    Level,
+    /// Show the named predefined effect card for the raw `0x1982` effect byte.
+    Effect(u8),
+}
+
+/// A transient keyboard backlight indicator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklightObservation {
     /// Generation of this observation on the backlight channel.
@@ -678,8 +697,8 @@ pub struct BacklightObservation {
     pub current_level: BacklightLevel,
     /// Includes level zero.
     pub levels: u8,
-    /// Whether the firmware reports a visible backlight state.
-    pub visible: bool,
+    /// What the indicator shows now.
+    pub display: BacklightDisplay,
 }
 
 /// Observed mute state of the default microphone.

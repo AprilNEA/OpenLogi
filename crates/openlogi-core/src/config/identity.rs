@@ -265,6 +265,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         identity,
         links,
         bindings,
+        native_buttons,
         disabled_gestures,
         per_app_bindings,
         action_ring,
@@ -319,6 +320,8 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         };
     }
     fold_map_field!(bindings);
+    // A control either entry returned to the firmware stays returned.
+    device.native_buttons.extend(native_buttons);
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
     fold_map_field!(camera_profiles);

@@ -58,14 +58,14 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight,
-    ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
-    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
-    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
-    LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
-    Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    VirtualKeyboardStatus,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightDisplay,
+    BacklightObservation, ChosenLight, ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity,
+    FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer,
+    FlowPairingPhase, FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice,
+    Identity, InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
+    NoticeObservation, Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    SecureInput, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -121,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 49);
+    assert_eq!(PROTOCOL_VERSION, 50);
 }
 
 #[test]
@@ -612,9 +612,30 @@ fn action_ring_types() {
             generation: 7,
             current_level: 3.into(),
             levels: 8,
-            visible: true,
+            display: BacklightDisplay::Level,
         },
         "07030801",
+    );
+    // Appended with the effect-cycle indicator: `BacklightDisplay` is one
+    // tag — hidden (`00`), the level bar (`01`), or a predefined effect
+    // (`02`) followed by the raw `0x1982` effect byte.
+    assert_wire(
+        &BacklightObservation {
+            generation: 7,
+            current_level: 3.into(),
+            levels: 8,
+            display: BacklightDisplay::Effect(2),
+        },
+        "0703080202",
+    );
+    assert_wire(
+        &BacklightObservation {
+            generation: 7,
+            current_level: 3.into(),
+            levels: 8,
+            display: BacklightDisplay::Hidden,
+        },
+        "07030800",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
@@ -1508,6 +1529,13 @@ fn extra_mouse_button_actions() {
     assert_wire(&Action::MouseButton7, "43");
     assert_wire(&Action::MouseButton8, "44");
     assert_wire(&Action::MouseButton9, "45");
+}
+
+#[test]
+fn cycle_backlight_effect_action() {
+    use openlogi_core::binding::Action;
+    // Appended after MouseButton9, so every earlier index is unchanged.
+    assert_wire(&Action::CycleBacklightEffect, "46");
 }
 
 /// Raw device values as varints, all of them past one byte.

@@ -610,3 +610,78 @@ fn gesture_maps_cover_every_gesture_mode_button() {
         "a promoted OS-hook button gets its own menu simultaneously"
     );
 }
+
+/// The backlit keyboard's F6 shows the software default in the editor, and
+/// choosing the native function persists an opt-out that keeps both the editor
+/// and the agent from binding or capturing the key again.
+#[test]
+fn choosing_the_native_function_for_the_backlight_cycle_persists_the_opt_out() {
+    use openlogi_core::bindings::BACKLIGHT_CYCLE_CONTROL;
+
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
+    inventory.paired[0]
+        .capabilities
+        .as_mut()
+        .expect("the fixture device has capabilities")
+        .backlight = true;
+    let (mut state, mut receiver) = state_with_inventory(Config::default(), &[inventory]);
+    let key = state.current_record().expect("device").device_key();
+    super::fn_lock::drain(&mut receiver);
+
+    assert_eq!(
+        state.button_bindings().get(&BACKLIGHT_CYCLE_CONTROL),
+        Some(&Action::CycleBacklightEffect),
+        "the editor shows the shared software default"
+    );
+
+    let _ = state.clear_binding(BACKLIGHT_CYCLE_CONTROL);
+    assert!(
+        state
+            .config
+            .device(&key)
+            .native_buttons
+            .contains(&BACKLIGHT_CYCLE_CONTROL),
+        "picking the native function records the opt-out"
+    );
+    assert!(
+        !state
+            .config
+            .device(&key)
+            .bindings
+            .contains_key(&BACKLIGHT_CYCLE_CONTROL)
+    );
+    assert!(
+        !state
+            .button_bindings()
+            .contains_key(&BACKLIGHT_CYCLE_CONTROL),
+        "the native opt-out hides the software default"
+    );
+
+    let _ = state.commit_binding(BACKLIGHT_CYCLE_CONTROL, Action::Screenshot);
+    assert!(
+        !state
+            .config
+            .device(&key)
+            .native_buttons
+            .contains(&BACKLIGHT_CYCLE_CONTROL),
+        "a real binding supersedes the opt-out"
+    );
+    assert_eq!(
+        state.button_bindings()[&BACKLIGHT_CYCLE_CONTROL],
+        Action::Screenshot
+    );
+
+    let _ = state.clear_binding(BACKLIGHT_CYCLE_CONTROL);
+    assert!(
+        state
+            .config
+            .device(&key)
+            .native_buttons
+            .contains(&BACKLIGHT_CYCLE_CONTROL)
+    );
+    assert!(
+        !state
+            .button_bindings()
+            .contains_key(&BACKLIGHT_CYCLE_CONTROL)
+    );
+}

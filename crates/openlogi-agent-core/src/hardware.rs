@@ -775,6 +775,51 @@ pub fn toggle_smartshift_in_background(op: DeviceOp) {
     );
 }
 
+/// Schedule a background write that steps the keyboard backlight to the next
+/// predefined effect (HID++ `0x1982` `setBacklightEffect`) — the software
+/// counterpart of the Signature Mechanical K868's F6 under Logi Options+.
+/// `ticket` sequences the cycle behind the route's other backlight writes in
+/// request order (see [`WriteOrder`]), and `unit_id` names the device the
+/// press came from: the write's own preflight refuses a device that replaced
+/// it on the route while the write waited. Failures (no backlight feature, no
+/// known effects, a refused write) are logged. `on_effect` runs with the
+/// applied effect's byte once the write succeeded, so the caller can surface
+/// an on-screen indicator.
+pub(crate) fn cycle_backlight_effect_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    unit_id: UnitId,
+    on_effect: impl FnOnce(u8) + Send + 'static,
+) {
+    let index = op.route.device_index();
+    op.spawn_timed_write_in_order(
+        "backlight effect cycle",
+        ticket,
+        move |op| async move {
+            timed_on_current_channel(&op, async |c| {
+                openlogi_hid::cycle_backlight_effect_on(&c, unit_id).await
+            })
+            .await
+        },
+        move |result| confirm_effect(index, result, on_effect),
+    );
+}
+
+/// Logs and publishes the confirmed effect. The applied effect is a device
+/// change and logs at `info` — this is the outcome, not the attempt the
+/// key-down already recorded — while a device that left before its turn stays
+/// a debug line and a refused write warns, like every other write.
+fn confirm_effect(
+    index: u8,
+    result: Result<Result<u8, WriteError>, Elapsed>,
+    on_effect: impl FnOnce(u8),
+) {
+    log_outcome(index, "backlight effect cycle", result, |effect| {
+        info!(index, effect, "backlight effect cycled");
+        on_effect(effect);
+    });
+}
+
 /// None of the requests is skipped: a device that leaves this computer on the
 /// first switch must not have a later request land before it.
 ///
@@ -2704,5 +2749,55 @@ mod tests {
         );
         assert_eq!(first.1.as_deref(), Some("openlogi-hw-write"));
         assert_eq!(second.1.as_deref(), Some("openlogi-hw-write"));
+    }
+
+    /// The logging boundary for the effect cycle's outcome: an applied effect
+    /// is a device change and logs at info; a device that left logs at debug;
+    /// a failed write logs at warn. Reverting the confirmed-effect message to
+    /// its old `debug!` level fails the first assertion.
+    #[test]
+    fn a_backlight_cycle_logs_its_outcome_at_the_boundary_levels() {
+        use std::io::Write;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let outcome_lines = |result| -> String {
+            let capture = Capture::default();
+            let writer = capture.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                confirm_effect(7, result, |_| {});
+            });
+            String::from_utf8(capture.0.lock().unwrap().clone()).expect("log output is utf-8")
+        };
+
+        let applied = outcome_lines(Ok(Ok(3u8)));
+        assert!(
+            applied.contains("INFO") && applied.contains("backlight effect cycled"),
+            "an applied effect is a device change logged at info: {applied}"
+        );
+        let skipped = outcome_lines(Ok(Err(WriteError::DeviceNotFound)));
+        assert!(
+            skipped.contains("DEBUG") && skipped.contains("skipped"),
+            "a device that left before the turn is nothing to warn about: {skipped}"
+        );
+        let failed = outcome_lines(Ok(Err(WriteError::EmptyDpiList)));
+        assert!(
+            failed.contains("WARN") && failed.contains("failed"),
+            "a refused write warns: {failed}"
+        );
     }
 }

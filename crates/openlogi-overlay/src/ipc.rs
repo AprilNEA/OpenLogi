@@ -20,8 +20,8 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::MicrophoneIndicatorObservation;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
-    ActionRingInvocation, ActionRingSessionId, AgentClient, BacklightObservation, ClientKind,
-    LockKeyObservation, NoticeObservation, RingObservation,
+    ActionRingInvocation, ActionRingSessionId, AgentClient, BacklightDisplay, BacklightObservation,
+    ClientKind, LockKeyObservation, NoticeObservation, RingObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -153,13 +153,13 @@ const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
     lost: Some(no_lock_key),
 };
 
-/// The generation is meaningless to the window, which only reads `visible`.
+/// The generation is meaningless to the window, which only reads `display`.
 const fn backlight_lost() -> BacklightObservation {
     BacklightObservation {
         generation: 0,
         current_level: openlogi_core::hid::BacklightLevel::OFF,
         levels: 0,
-        visible: false,
+        display: BacklightDisplay::Hidden,
     }
 }
 

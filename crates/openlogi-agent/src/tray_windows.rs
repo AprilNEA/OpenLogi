@@ -473,8 +473,32 @@ fn spawn_gui() {
         warn!(dir = %dir.display(), "no GUI binary found next to the agent");
         return;
     };
-    match std::process::Command::new(&gui).spawn() {
-        Ok(_) => info!(path = %gui.display(), "tray — launched the GUI"),
+    // Spawn the GUI directly. It must not inherit the agent's handle table:
+    // the agent holds HID device handles, the IPC pipe server, and log files,
+    // so `Stdio::null` on all three keeps std from setting `bInheritHandles`
+    // and the child starts with a clean handle table — the GUI logs to its
+    // own file, so it needs none of these. (Launching via `explorer.exe` was
+    // tried and rejected: security software flags shell-delegated process
+    // chains as injection-like and silently kills the GUI.)
+    match std::process::Command::new(&gui)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            info!(path = %gui.display(), "tray — launched the GUI");
+            // The GUI logs to its own file only after `init_tracing`, so a
+            // process that dies in the loader leaves no trace of its own —
+            // record the exit code from here (a missing-DLL load failure shows
+            // up as 0xC0000135, a bad entry point as 0xC0000142).
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) => {
+                    info!(code = ?status.code(), "tray — spawned GUI exited");
+                }
+                Err(e) => warn!(error = %e, "tray — could not wait for the GUI"),
+            });
+        }
         Err(e) => warn!(error = %e, path = %gui.display(), "tray — could not launch the GUI"),
     }
 }

@@ -166,5 +166,50 @@ fn main() -> Result<()> {
 }
 
 fn init_tracing() {
-    openlogi_core::logging::init_stderr();
+    // stderr alone is not enough: when the agent's tray spawns the GUI, the
+    // child inherits the agent's (often invisible or missing) stderr handles,
+    // and every diagnostic from a tray-launched session was lost. Mirror the
+    // agent: a daily-rotated file next to the agent's own logs, plus stderr
+    // for the dev-console case.
+    use tracing_appender::rolling::{RollingFileAppender, Rotation};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    const MAX_LOG_FILES: usize = 7;
+    let filter = openlogi_core::logging::env_filter();
+    let (file_layer, file_error) = match openlogi_core::paths::state_dir() {
+        Ok(dir) => {
+            let result = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    RollingFileAppender::builder()
+                        .rotation(Rotation::DAILY)
+                        .filename_prefix("desktop")
+                        .filename_suffix("log")
+                        .max_log_files(MAX_LOG_FILES)
+                        .build(dir)
+                        .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(appender) => (
+                    Some(
+                        tracing_subscriber::fmt::layer()
+                            .with_ansi(false)
+                            .with_writer(appender),
+                    ),
+                    None,
+                ),
+                Err(e) => (None, Some(e)),
+            }
+        }
+        Err(e) => (None, Some(e.to_string())),
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(file_layer)
+        .init();
+    if let Some(e) = file_error {
+        warn!(error = %e, "desktop log file unavailable — logging to stderr only");
+    }
 }

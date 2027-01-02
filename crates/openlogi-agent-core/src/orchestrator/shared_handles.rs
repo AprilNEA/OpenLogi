@@ -20,6 +20,7 @@ use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_
 use crate::observable::ObservableState;
 use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
+use crate::runtime::CycleBacklightSink;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollPreferences;
 use crate::watchers::host_switch::{HostSwitchLinks, LinkedHostSwitch};
@@ -85,6 +86,10 @@ pub struct SharedHandles {
     pub watched_lights: WatchedLights,
     pub(super) pointer_speeds: Arc<PointerSpeeds>,
     pub(super) write_orders: WriteOrders,
+    /// Resolved effect cycles travel to the keyboard watcher through this
+    /// sink; each watcher run registers its forwarder, so a restart replaces
+    /// the registration wholesale.
+    backlight_cycles: Arc<CycleBacklightSink>,
     /// `None` while no watcher runs.
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
@@ -157,6 +162,7 @@ impl SharedHandles {
             watched_lights: publications.watched_lights.subscribe(),
             pointer_speeds: Arc::default(),
             write_orders: WriteOrders::default(),
+            backlight_cycles: Arc::default(),
             inventory_refresh: Arc::default(),
             reaching: None,
         }
@@ -182,6 +188,21 @@ impl SharedHandles {
     #[must_use]
     pub fn keyboard_access(&self) -> DeviceAccess {
         self.access_through(&self.keyboard_channel)
+    }
+
+    /// The shared backlight write order, for the keyboard watcher's
+    /// effect-cycle writes: each cycle takes a ticket and lands in the route's
+    /// backlight sequence next to the settings writes.
+    #[must_use]
+    pub fn backlight_order(&self) -> crate::watchers::keyboard::BacklightOrder {
+        crate::watchers::keyboard::BacklightOrder(self.write_orders.backlight.clone())
+    }
+
+    /// Where the action executor hands resolved effect cycles; each keyboard
+    /// watcher spawn registers its own forwarder.
+    #[must_use]
+    pub fn backlight_cycles(&self) -> Arc<CycleBacklightSink> {
+        Arc::clone(&self.backlight_cycles)
     }
 
     fn access_through(&self, channel: &CaptureChannelSlot) -> DeviceAccess {

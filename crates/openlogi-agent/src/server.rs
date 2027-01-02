@@ -680,7 +680,7 @@ pub(crate) fn run_ring_activation(
     session_id: ActionRingSessionId,
     activation: ActionRingActivation,
 ) {
-    dispatcher.dispatch(&activation.action, Some(&activation.device_key));
+    dispatcher.dispatch_activation(&activation);
     haptics.play(activation.haptic_route, RingFeedback::Activation);
     // After the confirmation buzz, so it plays before the engine is handed
     // back.

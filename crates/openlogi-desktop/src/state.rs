@@ -307,10 +307,14 @@ impl AppState {
             config.edit(|config| inventory::persist_identities(config, &device_list));
         let current_device = pick_initial_device(&device_list, config.selected_device());
         let current_record = device_list.get(current_device);
+        let software_backlight = current_record
+            .and_then(|record| record.capabilities)
+            .is_some_and(|capabilities| capabilities.backlight);
         let bindings = BindingState::new(
             &config,
             current_record.and_then(DeviceRecord::persistent_config_key),
             current_record.and_then(|record| GamingLayout::for_model_key(&record.model_key)),
+            software_backlight,
         );
         let receivers = receivers::build_receivers(inventories, &device_list);
         let mut state = Self {
@@ -512,6 +516,15 @@ impl AppState {
     #[must_use]
     pub fn current_record(&self) -> Option<&DeviceRecord> {
         self.devices.current()
+    }
+
+    /// Whether the selected device's backlight is HID++ `0x1982`: the shared
+    /// software default then binds its F6 key to the effect cycle, unless the
+    /// user returned that key to the firmware.
+    pub(super) fn software_backlight(&self) -> bool {
+        self.current_record()
+            .and_then(|record| record.capabilities)
+            .is_some_and(|capabilities| capabilities.backlight)
     }
 
     /// A transient probe — one with no stable unit id — cannot carry saved

@@ -137,6 +137,7 @@ impl InputServices {
             shared.pointer_speeds(),
             shared.device_access(),
             sender,
+            shared.backlight_cycles(),
         ) {
             Ok(runtime) => runtime,
             Err(e) => {
@@ -196,7 +197,14 @@ impl HidppWatcherHandles {
 pub(crate) fn spawn_hidpp_watchers(
     shared: &SharedHandles,
     inputs: &InputServices,
+    backlight_overlay: BacklightOverlayManager,
 ) -> HidppWatcherHandles {
+    let (backlight_effects, mut effect_events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(effect) = effect_events.recv().await {
+            backlight_overlay.show_effect(effect);
+        }
+    });
     let gesture = watchers::gesture::spawn(
         &shared.capture_plans,
         shared.device_access(),
@@ -218,6 +226,9 @@ pub(crate) fn spawn_hidpp_watchers(
         &shared.keyboard_specs,
         shared.keyboard_access(),
         inputs.dispatcher.clone(),
+        shared.backlight_order(),
+        &shared.backlight_cycles(),
+        backlight_effects,
     );
     // Keypad LCD tiles go through the keyboard session's channel, like
     // Fn-lock: the keypad is the keyboard plane's device.

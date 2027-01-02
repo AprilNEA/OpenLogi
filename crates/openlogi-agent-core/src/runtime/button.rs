@@ -40,8 +40,13 @@ use worker::{emit_canceled, emit_selected_long_presses, process_input, settle_du
 
 /// The config namespace can hot-swap while the epoch remains the task's stable
 /// input identity.
+///
+/// Opaque identity of one HID++ capture session, carried beyond the press that
+/// created it when a background action must still prove it is acting for the
+/// session that pressed (for example an Actions Ring slot selected after the
+/// opening key was released).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct HidppSessionId {
+pub struct HidppSessionId {
     device_key: Arc<ConfigKey>,
     epoch: CaptureEpoch,
 }
@@ -162,6 +167,19 @@ impl PressToken {
             id: PressId(id),
             key: PressKey::new(ButtonSource::current_hook(), button),
             generation: 0,
+        }
+    }
+}
+
+impl PressToken {
+    /// The HID++ capture session that produced this press, when one did.
+    /// Actions that write back to the pressing keyboard carry it so the
+    /// keyboard watcher can reject a queued action once that session no
+    /// longer owns its slot.
+    pub(crate) fn hidpp_session(&self) -> Option<&HidppSessionId> {
+        match &self.key.source {
+            ButtonSource::Hidpp(session) => Some(session),
+            ButtonSource::OsHook(..) => None,
         }
     }
 }

@@ -765,6 +765,7 @@ auto_on_with_camera = "Автоувімкнення разом із камеро
 camera_light_auto_description = "Вмикати це світло, поки використовується будь-яка камера, і вимикати, коли камери зупиняються."
 keyboard_lighting_description = "Застосовується OpenLogi, поки він працює, і не зберігається в клавіатурі."
 custom_color = "Власний колір"
+cycle_backlight_effect = "Переключити ефект підсвітки"
 
 [action_ring]
 actions_ring = "Кільце дій"
@@ -1100,3 +1101,10 @@ actions_ring_window_title = "OpenLogi Кільце дій"
 backlight_window_title = "OpenLogi Підсвічування"
 lock_keys_window_title = "OpenLogi Клавіші блокування"
 notice_window_title = "OpenLogi Сповіщення"
+backlight_effect = "Ефект підсвітки"
+backlight_effect_static = "Статичний"
+backlight_effect_breathing = "Дихання"
+backlight_effect_contrast = "Контраст"
+backlight_effect_reaction = "Реакція"
+backlight_effect_random = "Випадковий"
+backlight_effect_waves = "Хвилі"

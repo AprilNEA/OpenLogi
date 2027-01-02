@@ -237,6 +237,13 @@ pub enum Action {
     MouseButton8,
     /// Extra mouse button 9; see [`Action::MouseButton6`].
     MouseButton9,
+    /// Cycle the keyboard's predefined backlight effect (HID++ `0x1982`
+    /// `setBacklightEffect`): static → breathing → contrast → reaction →
+    /// random → waves → static. The Signature Mechanical K868's firmware
+    /// cycles its effects natively and does this under Logi Options+ too;
+    /// OpenLogi diverts F6 to the software cycle so the switch is the same on
+    /// every keyboard and the on-screen indicator can name the new effect.
+    CycleBacklightEffect,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -334,6 +341,7 @@ macro_rules! for_each_unit_action {
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
             DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
             ToggleSmartShift "Toggle SmartShift" "pointer.toggle_smartshift" Dpi Refresh,
+            CycleBacklightEffect "Cycle Backlight Effect" "lighting.cycle_backlight_effect" System Refresh,
             TogglePrecisionMode "Precision Mode" "pointer.precision_mode" Dpi Gauge,
             ScrollUp "Scroll Up" "actions.scroll_up" Scroll ArrowUp,
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
@@ -464,17 +472,20 @@ impl Action {
 
     /// A trigger that cannot name its device — a global function-key binding,
     /// which any keyboard may send — must not bind such an action: the selected
-    /// device would stand in for the keyboard that was pressed.
+    /// device would stand in for the keyboard that was pressed. The action
+    /// itself would then act on nothing, or act on the wrong device, while the
+    /// hook still swallows the key.
     #[must_use]
     pub fn needs_firing_device(&self) -> bool {
         Self::NEEDS_FIRING_DEVICE.contains(self)
     }
 
     /// Every action [`Self::needs_firing_device`] holds for.
-    pub const NEEDS_FIRING_DEVICE: [Self; 3] = [
+    pub const NEEDS_FIRING_DEVICE: [Self; 4] = [
         Self::EasySwitchChannel1,
         Self::EasySwitchChannel2,
         Self::EasySwitchChannel3,
+        Self::CycleBacklightEffect,
     ];
 
     /// The chord whose output must remain down until the originating press ends.

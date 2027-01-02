@@ -765,6 +765,7 @@ auto_on_with_camera = "Αυτόματη ενεργοποίηση με την κ�
 camera_light_auto_description = "Ανάβει το φως όταν χρησιμοποιείται κάποια κάμερα και το σβήνει όταν καμία δεν είναι ενεργή."
 keyboard_lighting_description = "Εφαρμόζεται από το OpenLogi όσο εκτελείται και δεν αποθηκεύεται στο πληκτρολόγιο."
 custom_color = "Προσαρμοσμένο χρώμα"
+cycle_backlight_effect = "Εναλλαγή εφέ φωτισμού"
 
 [action_ring]
 actions_ring = "Δακτύλιος ενεργειών"
@@ -1100,3 +1101,10 @@ actions_ring_window_title = "OpenLogi Δακτύλιος ενεργειών"
 backlight_window_title = "OpenLogi Οπίσθιος φωτισμός"
 lock_keys_window_title = "OpenLogi Πλήκτρα κλειδώματος"
 notice_window_title = "OpenLogi Ειδοποίηση"
+backlight_effect = "Εφέ φωτισμού"
+backlight_effect_static = "Στατικό"
+backlight_effect_breathing = "Αναπνοή"
+backlight_effect_contrast = "Αντίθεση"
+backlight_effect_reaction = "Αντίδραση"
+backlight_effect_random = "Τυχαίο"
+backlight_effect_waves = "Κύματα"

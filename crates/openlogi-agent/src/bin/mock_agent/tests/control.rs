@@ -526,9 +526,9 @@ async fn a_backlight_level_reaches_the_overlay() {
         (
             observed.current_level.into_inner(),
             observed.levels,
-            observed.visible
+            observed.display
         ),
-        (2, 4, true)
+        (2, 4, openlogi_ipc::BacklightDisplay::Level)
     );
 }
 

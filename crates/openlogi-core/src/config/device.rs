@@ -229,6 +229,12 @@ pub struct DeviceConfig {
     /// Every rebindable button's binding.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// Controls the user returned to the device firmware instead of one of
+    /// OpenLogi's software defaults (the backlit keyboard's F6 effect cycle).
+    /// A listed control gets no software default binding and the capture
+    /// session stops diverting it, so the firmware handles the key itself.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub native_buttons: BTreeSet<ButtonId>,
     /// Direction maps of buttons whose gesture mode is currently OFF — pure UX
     /// memory so re-enabling restores the user's customized arms exactly. Never
     /// dispatched: the runtime reads only `bindings`, where a demoted button is a
@@ -451,6 +457,7 @@ impl Default for DeviceConfig {
             identity: None,
             links: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            native_buttons: BTreeSet::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
@@ -565,6 +572,8 @@ struct RawDeviceConfig {
     /// v2 shape — present on already-migrated files; wins on any key collision.
     #[serde(default, deserialize_with = "deserialize_button_map")]
     bindings: BTreeMap<ButtonId, Binding>,
+    #[serde(default)]
+    native_buttons: BTreeSet<ButtonId>,
     /// v4 stash of turned-off gesture maps.
     #[serde(default, deserialize_with = "deserialize_button_map")]
     disabled_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
@@ -674,6 +683,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             identity: raw.identity.map(DeviceIdentity::without_unit_identifiers),
             links: raw.links,
             bindings,
+            native_buttons: raw.native_buttons,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
             action_ring: raw.action_ring,

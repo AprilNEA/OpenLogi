@@ -22,6 +22,8 @@ use openlogi_ipc::{
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use crate::runtime::HidppSessionId;
+
 /// The two clocks do not start together: a session is stamped in `begin`,
 /// while the overlay's timer starts only once the long poll has delivered the
 /// invocation and the window is up. Giving them equal durations expired the
@@ -46,6 +48,10 @@ pub const HOLD_TO_CHOOSE: Duration = Duration::from_millis(250);
 pub struct ActionRingSessionSpec {
     /// Config key of the device whose control opened the ring.
     pub device_key: ConfigKey,
+    /// HID++ capture session of the keyboard that opened the ring, when a
+    /// HID++ press did; kept so a slot selected after the trigger was released
+    /// still writes for the session that opened the ring.
+    pub session: Option<HidppSessionId>,
     /// `None` when config or capabilities do not allow feedback.
     pub haptic_route: Option<DeviceRoute>,
     /// Exact layout the agent will execute for this session.
@@ -60,6 +66,9 @@ pub struct ActionRingSessionSpec {
 pub struct ActionRingActivation {
     /// Config key of the device whose control opened the ring.
     pub device_key: ConfigKey,
+    /// HID++ capture session of the keyboard that opened the ring, when a
+    /// HID++ press did; the slot acts for this session, not for a replacement.
+    pub session: Option<HidppSessionId>,
     /// Action snapshotted when the ring opened.
     pub action: Action,
     /// Route of the triggering device when activation feedback is available.
@@ -95,6 +104,7 @@ pub enum ActionRingRelease {
 struct Session {
     invocation: ActionRingInvocation,
     device_key: ConfigKey,
+    origin: Option<HidppSessionId>,
     haptic_route: Option<DeviceRoute>,
     actions: BTreeMap<ActionRingSlot, Action>,
     hovered: Option<ActionRingSlot>,
@@ -107,6 +117,7 @@ impl Session {
         let action = self.actions.remove(&slot)?;
         Some(ActionRingActivation {
             device_key: self.device_key,
+            session: self.origin,
             action,
             haptic_route: self.haptic_route,
         })
@@ -200,6 +211,7 @@ impl ActionRingManager {
         state.active = Some(Session {
             invocation: invocation.clone(),
             device_key: spec.device_key,
+            origin: spec.session,
             haptic_route: spec.haptic_route,
             actions,
             hovered: None,
@@ -378,6 +390,7 @@ mod tests {
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
             device_key: ConfigKey::legacy_model("mouse-a"),
+            session: None,
             haptic_route: None,
             layout: ActionRingConfig::default().default,
             language: None,
