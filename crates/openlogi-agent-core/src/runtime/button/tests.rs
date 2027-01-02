@@ -979,6 +979,44 @@ fn the_worker_waits_only_for_the_earliest_pending_long_press_threshold() {
     assert_eq!(state.next_deadline(), None);
 }
 
+#[test]
+fn a_held_volume_press_repeats_until_release() {
+    let pressed_at = Instant::now();
+    let press = ActivePress {
+        token: PressToken::hook_for_test(1, ButtonId::WheelTiltLeft),
+        behavior: PressBehavior::new(Some(&Binding::Single(Action::VolumeDown)), pressed_at),
+        target: ActionDispatchTarget::Keyboard,
+    };
+    assert_eq!(press.start_action(), Some(&Action::VolumeDown));
+    assert_eq!(press.release_action(), None);
+    let mut state = ButtonState::default();
+    state.press(press.clone());
+
+    let first = pressed_at + REPEAT_DELAY;
+    let stalled = first + REPEAT_INTERVAL * 5;
+    let mut events = Vec::new();
+    for (now, fired) in [
+        (pressed_at, 0),
+        (first, 1),
+        (first, 1),
+        (first + REPEAT_INTERVAL, 2),
+        (stalled, 3),
+        (stalled, 3),
+    ] {
+        emit_due_long_presses(&mut state, now, &mut |event| events.push(event));
+        assert_eq!(triggered(&events), vec![&Action::VolumeDown; fired]);
+    }
+
+    assert!(state.release(&press.token.key).is_some());
+    assert_eq!(state.next_deadline(), None);
+}
+
+#[test]
+fn a_quick_volume_press_fires_once() {
+    let events = events_after_press(&Binding::Single(Action::VolumeUp), |press| vec![up(press)]);
+    assert!(triggered(&events).is_empty(), "only the start fires");
+}
+
 /// Scheduling slack for a wake-up the worker owes at a known instant.
 const WAKE_SLACK: Duration = Duration::from_millis(250);
 

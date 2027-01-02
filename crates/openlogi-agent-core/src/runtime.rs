@@ -561,6 +561,12 @@ fn log_bound_action(control: &PressControl, action: &Action) {
     }
 }
 
+/// Whether `action` repeats while its button is held and with thumb-wheel
+/// distance: only the volume steps do.
+pub(crate) fn is_repeatable(action: &Action) -> bool {
+    matches!(action, Action::VolumeUp | Action::VolumeDown)
+}
+
 /// Releasing the last held shift returns to the DPI config or an action last
 /// set, so a preset picked during the hold stays. When OpenLogi never set one,
 /// it returns to the DPI read from the mouse before the shift.

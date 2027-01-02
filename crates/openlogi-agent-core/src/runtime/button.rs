@@ -19,10 +19,14 @@ use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
-use super::{ActionDispatchTarget, SHUTDOWN_TIMEOUT, ShutdownRequest, stop_worker};
+use super::{ActionDispatchTarget, SHUTDOWN_TIMEOUT, ShutdownRequest, is_repeatable, stop_worker};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
+/// How long a volume press is held before it starts repeating.
+const REPEAT_DELAY: Duration = Duration::from_millis(400);
+/// Time between the repeats of a held volume press.
+const REPEAT_INTERVAL: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct CaptureEpoch(u64);
@@ -178,6 +182,11 @@ enum PressBehavior {
     /// Gesture lifecycles dispatch their semantic action separately.
     LifecycleOnly,
     Immediate(Action),
+    /// Fire when the press starts, then again at each `next` until it ends.
+    Repeating {
+        action: Action,
+        next: Instant,
+    },
     LongPressPending {
         short: Action,
         long: Action,
@@ -198,6 +207,10 @@ impl PressBehavior {
     fn new(binding: Option<&Binding>, pressed_at: Instant) -> Self {
         match binding {
             None => Self::LifecycleOnly,
+            Some(Binding::Single(action)) if is_repeatable(action) => Self::Repeating {
+                action: action.clone(),
+                next: pressed_at + REPEAT_DELAY,
+            },
             Some(Binding::Single(action)) => Self::Immediate(action.clone()),
             Some(binding @ Binding::Gesture(_)) => Self::Immediate(binding.click_action()),
             Some(Binding::LongPress(binding)) => Self::LongPressPending {
@@ -217,6 +230,7 @@ impl PressBehavior {
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::LongPressPending { deadline, .. } => Some(*deadline),
+            Self::Repeating { next, .. } => Some(*next),
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
@@ -227,7 +241,7 @@ impl PressBehavior {
 
     fn start_action(&self) -> Option<&Action> {
         match self {
-            Self::Immediate(action) => Some(action),
+            Self::Immediate(action) | Self::Repeating { action, .. } => Some(action),
             Self::LifecycleOnly
             | Self::LongPressPending { .. }
             | Self::LongPressFired
@@ -240,9 +254,11 @@ impl PressBehavior {
         match self {
             Self::LongPressPending { short, .. } => Some(short),
             Self::HoldPending { click } => Some(click),
-            Self::LifecycleOnly | Self::Immediate(_) | Self::LongPressFired | Self::HoldUsed => {
-                None
-            }
+            Self::LifecycleOnly
+            | Self::Immediate(_)
+            | Self::Repeating { .. }
+            | Self::LongPressFired
+            | Self::HoldUsed => None,
         }
     }
 
@@ -252,7 +268,16 @@ impl PressBehavior {
         }
     }
 
-    fn fire_long(&mut self, now: Instant) -> Option<Action> {
+    /// The action owed at `now`: a repeat, or the long action.
+    fn fire_due(&mut self, now: Instant) -> Option<Action> {
+        if let Self::Repeating { action, next } = self {
+            if now < *next {
+                return None;
+            }
+            // From `now`, so a stalled worker does not catch up in a burst.
+            *next = now + REPEAT_INTERVAL;
+            return Some(action.clone());
+        }
         let Self::LongPressPending { long, deadline, .. } = self else {
             return None;
         };
@@ -294,8 +319,8 @@ impl ActivePress {
         self.behavior.release_action()
     }
 
-    fn fire_long(&mut self, now: Instant) -> Option<Action> {
-        self.behavior.fire_long(now)
+    fn fire_due(&mut self, now: Instant) -> Option<Action> {
+        self.behavior.fire_due(now)
     }
 }
 
@@ -442,7 +467,7 @@ impl ButtonState {
                 if press.token != *token {
                     return None;
                 }
-                press.fire_long(now).map(|action| (press.clone(), action))
+                press.fire_due(now).map(|action| (press.clone(), action))
             })
             .collect()
     }

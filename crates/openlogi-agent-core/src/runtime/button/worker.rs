@@ -23,7 +23,7 @@ pub(super) fn run_worker(
             return;
         }
         // Shutdown and invalidation arrive with a `Wake`, so only a pending
-        // long-press threshold is a reason to stop waiting without a command.
+        // long-press threshold or repeat is a reason to stop waiting without a command.
         let command = match receive_command(events, state.next_deadline()) {
             Ok(command) => command,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -275,7 +275,7 @@ pub(super) fn process_input(
         }
         ButtonInput::Up { key, released_at } => {
             if let Some(mut press) = state.release(&key) {
-                if let Some(action) = press.fire_long(released_at) {
+                if let Some(action) = press.fire_due(released_at) {
                     emit(ButtonRuntimeEvent::Triggered {
                         press: press.clone(),
                         action,
