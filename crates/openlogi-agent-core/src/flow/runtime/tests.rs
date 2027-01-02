@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use super::{Binding, FlowRuntime, FlowStart, hello};
 use crate::flow::devices::InventoryDevice;
-use crate::flow::runtime::clipboard::Clipboard;
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::clipboard::test_support::FakeClipboard;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
@@ -114,7 +114,7 @@ impl Host {
         remote_key: PublicKey,
         peer_address: Option<SocketAddr>,
         online: bool,
-        clipboard: Option<Arc<dyn Clipboard>>,
+        clipboard: ClipboardSync,
     ) -> Self {
         let mut parts = config_with_key(
             FlowPublicKey::from_bytes(*remote_key.as_bytes()),
@@ -188,11 +188,11 @@ struct Rig {
 }
 
 async fn rig(online: bool) -> Rig {
-    rig_syncing(online, None).await
+    rig_syncing(online, ClipboardSync::default()).await
 }
 
 /// [`rig`] with the clipboard the generation syncs.
-async fn rig_syncing(online: bool, clipboard: Option<Arc<dyn Clipboard>>) -> Rig {
+async fn rig_syncing(online: bool, clipboard: ClipboardSync) -> Rig {
     let local = MachineIdentity::generate().expect("local identity");
     let remote = MachineIdentity::generate().expect("peer identity");
     let local_key = local.public_key();
@@ -325,7 +325,13 @@ async fn the_first_state_of_a_replacement_connection_takes_no_device() {
     let remote_key = remote.public_key();
     let peer = bind_peer(remote, local_key);
     let address = peer.local_addr().expect("a bound endpoint has an address");
-    let host = Host::start(local, remote_key, Some(address), true, None);
+    let host = Host::start(
+        local,
+        remote_key,
+        Some(address),
+        true,
+        ClipboardSync::default(),
+    );
     let dialed = tokio::time::timeout(WAIT, peer.accept())
         .await
         .expect("the runtime dials in time")
@@ -388,7 +394,7 @@ async fn a_generation_that_cannot_start_leaves_nothing_behind() {
             address: loopback(),
             mdns: false,
             probe: false,
-            clipboard: Some(Arc::clone(&clipboard) as _),
+            clipboard: clipboard.sync(),
         },
     );
     assert!(

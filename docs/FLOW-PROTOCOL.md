@@ -50,7 +50,7 @@ bottom.
 |---|---|
 | `Hello`, `HelloReject` | control stream |
 | `PairStart→Prompted`, `PairReveal→Revealed`, `PairConfirm→Outcome`, `GetPeerInfo→PeerInfo`, `HandoffRequest→Accept/Reject`, `ClipboardFetch`/`FileFetch`→`ClipboardData`+`Chunk`*+`ChunkEnd` | one bi-stream per request |
-| `PairAbort`, `AnnounceDevices`, `PeerState`, `HandoffResult`, `HandoffCancel`, `ClipboardAnnounce` | one uni-stream each |
+| `PairAbort`, `AnnounceDevices`, `PeerState`, `HandoffResult`, `HandoffCancel`, `ClipboardAnnounce`, `ClipboardSettled` | one uni-stream each |
 | `Ping`, `Pong` | datagrams |
 | `Error` | response position on any bi-stream |
 
@@ -363,8 +363,8 @@ A peer can wait for a paste and fetch then, through the delayed rendering every
 target OS supports (NSPasteboard promises, Windows delayed rendering,
 X11/Wayland by construction). OpenLogi does not wait, which needs no rendering
 hooks. It announces its clipboard to a peer as soon as that peer accepts a
-handoff that a crossing started, and the peer fetches the text at once, ahead of
-the keyboard that pastes it.
+handoff that a crossing started, and the peer fetches it at once. Text is there
+ahead of the keyboard that pastes it; files can take longer.
 
 - `ClipboardAnnounce{sequence, formats}` goes only to a connected trusted peer
   that listed `CLIPBOARD_TEXT`. `sequence` is a monotonic per-peer generation,
@@ -373,23 +373,40 @@ the keyboard that pastes it.
 - `ClipboardFetch{sequence, mime, offset}` → `ClipboardData` + `Chunk`* +
   `ChunkEnd`. `offset` resumes an interrupted transfer; `ChunkEnd.sha256` (when
   present) covers the assembled bytes from the requested offset. OpenLogi
-  answers only the peer it announced the text to, and any other with
+  answers only the peer it announced the contents to, and any other with
   `Error INVALID`.
 - Text is `text/plain;charset=utf-8`. OpenLogi neither offers nor fetches more
   than 1 MiB of it; larger text is skipped whole, never truncated. It always
   announces `sha256`. A receiver that already holds the text can skip the fetch,
   but the holder then does not learn that both have it. OpenLogi therefore
   fetches it and leaves its clipboard as it is.
-- A holder must not announce text its program marked as private, as password
-  managers do. On Windows that is text placed with the clipboard format
+- A holder must not announce contents their program marked as private, as password
+  managers do. On Windows those are contents placed with the clipboard format
   `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore`,
   or with `CanUploadToCloudClipboard` set to 0.
 - Files (`CLIPBOARD_FILES`): the announce lists mime
   `application/x-openlogi-files`; its fetched payload decodes as `FileList`;
   each file then streams via `FileFetch{sequence, file_index, offset}` with
-  the identical bulk shape. `relative_path` must be relative, `/`-separated,
-  free of `..` — the receiver rejects violations and places files under its
-  own download directory.
+  the identical bulk shape. A `relative_path` that ends in `/` is a folder, which
+  comes before what is in it and is not fetched. `relative_path` must be
+  relative, `/`-separated, free of `..` — the receiver rejects violations and
+  places files under its own download directory.
+- A list holds at most 100 MiB of files, 1000 files and folders, and 1 MiB once
+  encoded. Every name in it must be one that Windows, macOS, and Linux can
+  create, and no two paths may differ in case only. OpenLogi checks this on both
+  ends and skips a copy that breaks a rule as a whole. It leaves out links.
+- `ClipboardSettled{sequence}` tells the holder that the receiver is done with the
+  files of that generation: they are on its clipboard, or it keeps what was copied
+  there since. The holder then does not announce that copy to it again. A fetch
+  does not count, because what was fetched can still fail to reach the disk or the
+  clipboard. A peer that lists `CLIPBOARD_FILES` must send it. It sends the
+  newest one again on every new connection, because a notification can be lost
+  with its connection, but only to the same `Hello.endpoint_instance`: another one
+  counts its generations from the start. Text has no such report: there the fetch
+  counts.
+- OpenLogi announces either files or text, never both. It announces files again
+  on a later crossing until the peer reports them as settled. A newer announce or
+  a copy made at the receiver ends a fetch of files.
 
 ## Robustness rules
 

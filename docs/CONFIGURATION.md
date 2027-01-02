@@ -576,9 +576,9 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
-- `clipboard` (default `true`): text copied here goes with the pointer to the
-  computer it crosses to, and text that comes with it from there replaces this
-  computer's clipboard. See [Copied text](#copied-text).
+- `clipboard` (default `true`): text and files copied here go with the pointer to
+  the computer it crosses to, and what comes with it from there replaces this
+  computer's clipboard. See [Copied text and files](#copied-text-and-files).
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried
@@ -657,18 +657,29 @@ After a Flow handoff to Windows, the first wheel notch can scroll in the opposit
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
-#### Copied text
+#### Copied text and files
 
-Text you copied goes with the pointer when both computers run Windows and have
-`clipboard` on. macOS and Linux do not send or receive it yet. Only plain text
-goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
+Text and files you copied go with the pointer when both computers run Windows and
+have `clipboard` on. macOS and Linux do not send or receive them yet. Of text,
+only plain text goes, up to 1 MiB of UTF-8; formatting and images stay.
 
-It goes over the same encrypted connection as the handoff, and only to the
+Files and folders go when together they hold at most 100 MiB and 1000 files and
+folders. A larger copy stays as a whole, and so does one with two items of the
+same name, or with a name that Windows, macOS, or Linux cannot create. Links stay
+behind. Files you cut are copied; the originals stay where they are.
+
+The files start to move when you cross. Until all of them have arrived, pasting
+on the other computer gives what its clipboard held before. They arrive in
+`%USERPROFILE%\.local\share\openlogi\flow-files`, and pasting copies them from
+there. OpenLogi keeps the last two transfers and deletes older ones when new files
+arrive.
+
+Everything goes over the same encrypted connection as the handoff, and only to the
 computer the pointer crosses to. What a password manager marks as private never
 goes. A password you select and copy yourself carries no such mark, so it does.
 
-Text you copy here while text from the other computer is on its way stays. On
-Windows, text that came through Flow can be sent back on the next crossing.
+What you copy here while something from the other computer is on its way stays.
+On Windows, text that came through Flow can be sent back on the next crossing.
 
 Changing `clipboard` reconnects the computers.
 

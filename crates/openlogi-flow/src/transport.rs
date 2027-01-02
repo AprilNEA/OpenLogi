@@ -40,6 +40,10 @@ const CLOSE_PROTOCOL: VarInt = VarInt::from_u32(1);
 const STOP_OVERSIZED: VarInt = VarInt::from_u32(2);
 const CLOSE_PAIRING_BUSY: VarInt = VarInt::from_u32(3);
 const STOP_TIMEOUT: VarInt = VarInt::from_u32(4);
+/// How much of one stream may be on its way here. All of it can wait in a slow
+/// link's queue, in front of a handoff, so copied files must not take more than a
+/// fast link needs: this is 200 Mbit/s at a round trip of 10 ms.
+const STREAM_WINDOW: VarInt = VarInt::from_u32(256 * 1024);
 
 /// Deadlines that keep one slow or silent peer from holding local resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -868,23 +872,35 @@ impl IncomingRpc {
         Ok(())
     }
 
-    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`. Returns
-    /// once the peer has received all of it.
-    pub async fn respond_bulk(
-        mut self,
-        head: Envelope,
-        chunks: impl IntoIterator<Item = Envelope>,
-        end: Envelope,
-    ) -> Result<(), TransportError> {
+    /// Starts a bulk response with its `ClipboardData` head.
+    pub async fn start_bulk(mut self, head: Envelope) -> Result<BulkWriter, TransportError> {
         if !is_bulk_request(self.request.kind) {
             return Err(TransportError::InvalidRequestKind(self.request.kind));
         }
         validate_sequence_frame(&head, FrameKind::ClipboardData)?;
         head.write_to(&mut self.send).await?;
-        for chunk in chunks {
-            validate_sequence_frame(&chunk, FrameKind::Chunk)?;
-            chunk.write_to(&mut self.send).await?;
-        }
+        Ok(BulkWriter { send: self.send })
+    }
+}
+
+/// The rest of a bulk response, sent as it is produced. Dropped before
+/// [`Self::finish`], it ends the stream without a `ChunkEnd`, which fails the
+/// peer's fetch.
+#[derive(Debug)]
+pub struct BulkWriter {
+    send: SendStream,
+}
+
+impl BulkWriter {
+    /// Sends one `Chunk`. Waits while the peer takes no more.
+    pub async fn chunk(&mut self, chunk: Envelope) -> Result<(), TransportError> {
+        validate_sequence_frame(&chunk, FrameKind::Chunk)?;
+        chunk.write_to(&mut self.send).await?;
+        Ok(())
+    }
+
+    /// Sends the `ChunkEnd`. Returns once the peer has received all of it.
+    pub async fn finish(mut self, end: Envelope) -> Result<(), TransportError> {
         validate_sequence_frame(&end, FrameKind::ChunkEnd)?;
         end.write_to(&mut self.send).await?;
         self.send.finish()?;
@@ -1074,7 +1090,8 @@ fn quic_configs(
     let mut transport = quinn::TransportConfig::default();
     transport
         .max_idle_timeout(Some(idle_timeout))
-        .keep_alive_interval(Some(limits.idle_timeout / 3));
+        .keep_alive_interval(Some(limits.idle_timeout / 3))
+        .stream_receive_window(STREAM_WINDOW);
     let transport = Arc::new(transport);
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -1231,6 +1248,7 @@ fn is_notification_kind(kind: FrameKind) -> bool {
             | FrameKind::HandoffResult
             | FrameKind::HandoffCancel
             | FrameKind::ClipboardAnnounce
+            | FrameKind::ClipboardSettled
     )
 }
 
@@ -1292,6 +1310,7 @@ fn payload_decodes(envelope: &Envelope) -> bool {
         FrameKind::Chunk => decodes!(proto::Chunk),
         FrameKind::ChunkEnd => decodes!(proto::ChunkEnd),
         FrameKind::FileFetch => decodes!(proto::FileFetch),
+        FrameKind::ClipboardSettled => decodes!(proto::ClipboardSettled),
         FrameKind::Unspecified | FrameKind::Unknown(_) => false,
     }
 }

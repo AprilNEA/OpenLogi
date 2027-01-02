@@ -1,18 +1,23 @@
 //! A clipboard for tests.
 
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
-use openlogi_clipboard::{ClipboardError, ClipboardText};
+use openlogi_clipboard::{ClipboardError, ClipboardFiles, ClipboardText};
+use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-use super::Clipboard;
+use super::{Clipboard, ClipboardSync};
 
 /// An in-memory clipboard. A first read advances the counter to exercise
 /// conservative handling of changes that need not be a user copy.
 pub(in crate::flow::runtime) struct FakeClipboard {
     state: Mutex<State>,
     pause: Mutex<Option<Pause>>,
+    /// Where its sync puts files from peers.
+    received: TempDir,
 }
 
 struct Pause {
@@ -26,28 +31,54 @@ enum PauseAt {
     AfterReplacement,
 }
 
+#[derive(Clone, PartialEq)]
+enum Content {
+    Text(ClipboardText),
+    Files(Vec<PathBuf>),
+}
+
 struct State {
-    content: ClipboardText,
+    content: Content,
     rendered: bool,
     changes: u32,
     writes: usize,
     busy: bool,
+    broken: bool,
     refusals: usize,
+}
+
+impl State {
+    fn render(&mut self) {
+        if !self.rendered {
+            self.rendered = true;
+            self.changes += 1;
+        }
+    }
 }
 
 impl FakeClipboard {
     pub(in crate::flow::runtime) fn holding(content: ClipboardText) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
-                content,
+                content: Content::Text(content),
                 rendered: false,
                 changes: 1,
                 writes: 0,
                 busy: false,
+                broken: false,
                 refusals: 0,
             }),
             pause: Mutex::default(),
+            received: TempDir::new().unwrap(),
         })
+    }
+
+    pub(in crate::flow::runtime) fn sync(self: &Arc<Self>) -> ClipboardSync {
+        ClipboardSync::new(Arc::clone(self) as _, self.received())
+    }
+
+    pub(super) fn received(&self) -> &Path {
+        self.received.path()
     }
 
     pub(in crate::flow::runtime) fn holding_text(text: &str) -> Arc<Self> {
@@ -59,6 +90,14 @@ impl FakeClipboard {
     }
 
     pub(in crate::flow::runtime) fn copy(&self, content: ClipboardText) {
+        self.set(Content::Text(content));
+    }
+
+    pub(in crate::flow::runtime) fn copy_files(&self, paths: &[PathBuf]) {
+        self.set(Content::Files(paths.to_vec()));
+    }
+
+    fn set(&self, content: Content) {
         let mut state = self.state();
         state.content = content;
         state.rendered = false;
@@ -70,8 +109,17 @@ impl FakeClipboard {
     }
 
     pub(in crate::flow::runtime) async fn wait_for(&self, text: &str) {
-        let expected = ClipboardText::Text(text.to_owned());
+        let expected = Content::Text(ClipboardText::Text(text.to_owned()));
         self.wait_until(|state| state.content == expected).await;
+    }
+
+    /// Until it holds files that came after `writes` replacements.
+    pub(in crate::flow::runtime) async fn wait_for_files(&self, writes: usize) -> Vec<PathBuf> {
+        self.wait_until(|state| state.writes > writes).await;
+        match &self.state().content {
+            Content::Files(paths) => paths.clone(),
+            Content::Text(text) => panic!("expected files, got {text:?}"),
+        }
     }
 
     /// Until what was copied last is read, also just to compare it.
@@ -92,6 +140,11 @@ impl FakeClipboard {
     /// While `busy`, another program holds it open and replacements fail.
     pub(super) fn set_busy(&self, busy: bool) {
         self.state().busy = busy;
+    }
+
+    /// Replacements fail for good.
+    pub(super) fn break_writes(&self) {
+        self.state().broken = true;
     }
 
     pub(super) async fn wait_for_refusal(&self) {
@@ -121,22 +174,10 @@ impl FakeClipboard {
     }
 }
 
-impl Clipboard for FakeClipboard {
-    fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
-        let mut state = self.state();
-        if !state.rendered {
-            state.rendered = true;
-            state.changes += 1;
-        }
-        Ok(match &state.content {
-            ClipboardText::Text(text) if text.len() > max_bytes => ClipboardText::TooLarge,
-            content => content.clone(),
-        })
-    }
-
-    fn replace_text(
+impl FakeClipboard {
+    fn replace(
         &self,
-        text: &str,
+        content: Content,
         unchanged_since: u32,
         still_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<u32>, ClipboardError> {
@@ -158,19 +199,22 @@ impl Clipboard for FakeClipboard {
             state.refusals += 1;
             return Err(ClipboardError::Busy);
         }
+        if state.broken {
+            state.refusals += 1;
+            return Err(ClipboardError::Os {
+                operation: "write",
+                source: io::Error::other("broken"),
+            });
+        }
         if state.changes != unchanged_since {
             return Ok(None);
         }
-        if !state.rendered {
-            state.rendered = true;
-            state.changes += 1;
-        }
-        let text = ClipboardText::Text(text.to_owned());
-        if state.content != text {
+        state.render();
+        if state.content != content {
             if !still_wanted() {
                 return Ok(None);
             }
-            state.content = text;
+            state.content = content;
             state.changes += 1;
             state.writes += 1;
         }
@@ -184,6 +228,54 @@ impl Clipboard for FakeClipboard {
             resume.recv().unwrap();
         }
         Ok(Some(after))
+    }
+}
+
+impl Clipboard for FakeClipboard {
+    fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
+        let mut state = self.state();
+        state.render();
+        Ok(match &state.content {
+            Content::Text(ClipboardText::Text(text)) if text.len() > max_bytes => {
+                ClipboardText::TooLarge
+            }
+            Content::Text(text) => text.clone(),
+            Content::Files(_) => ClipboardText::Absent,
+        })
+    }
+
+    /// Finding out that there are none renders nothing.
+    fn read_files(&self) -> Result<ClipboardFiles, ClipboardError> {
+        let mut state = self.state();
+        let Content::Files(paths) = &state.content else {
+            return Ok(ClipboardFiles::Absent);
+        };
+        let paths = paths.clone();
+        state.render();
+        Ok(ClipboardFiles::Files(paths))
+    }
+
+    fn replace_text(
+        &self,
+        text: &str,
+        unchanged_since: u32,
+        still_wanted: &dyn Fn() -> bool,
+    ) -> Result<Option<u32>, ClipboardError> {
+        let content = Content::Text(ClipboardText::Text(text.to_owned()));
+        self.replace(content, unchanged_since, still_wanted)
+    }
+
+    fn replace_files(
+        &self,
+        paths: &[PathBuf],
+        unchanged_since: u32,
+        still_wanted: &dyn Fn() -> bool,
+    ) -> Result<Option<u32>, ClipboardError> {
+        self.replace(
+            Content::Files(paths.to_vec()),
+            unchanged_since,
+            still_wanted,
+        )
     }
 
     fn change_count(&self) -> u32 {

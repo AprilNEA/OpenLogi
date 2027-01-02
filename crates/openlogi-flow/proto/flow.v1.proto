@@ -62,6 +62,7 @@ enum FrameKind {
   FRAME_KIND_CHUNK = 0x0043;
   FRAME_KIND_CHUNK_END = 0x0044;
   FRAME_KIND_FILE_FETCH = 0x0045;
+  FRAME_KIND_CLIPBOARD_SETTLED = 0x0046;
 }
 
 // First frame on the control stream, both directions. Its encoding is frozen:
@@ -470,7 +471,7 @@ enum HandoffCancelReason {
 // Pull model: an announce names what is available, and bytes move only when
 // the peer fetches them. When to announce and when to fetch is each side's own
 // policy. CLIPBOARD_TEXT gates text mimes; CLIPBOARD_FILES additionally gates
-// the file-list mime and FileFetch.
+// the file-list mime, FileFetch, and ClipboardSettled.
 
 // Notification: these representations of my clipboard are available to you.
 message ClipboardAnnounce {
@@ -527,7 +528,8 @@ message FileList {
 
 message FileEntry {
   // Relative path using '/' separators; no absolute paths, no "..". The
-  // receiver places files under its own download location.
+  // receiver places files under its own download location. A path that ends in
+  // '/' is a folder, listed before what is in it.
   string relative_path = 1;
   uint64 size_bytes = 2;
   // Unix milliseconds; 0 when unknown.
@@ -542,4 +544,13 @@ message FileFetch {
   // Index into the FileList of that sequence.
   uint32 file_index = 2;
   uint64 offset = 3;
+}
+
+// Notification: I am done with the files of your clipboard generation
+// `sequence`. They are on my clipboard, or I keep what was copied here since.
+// Do not announce that copy to me again. Without this, announce it again on a
+// later crossing. Sent again on every new connection to the endpoint_instance that
+// announced it.
+message ClipboardSettled {
+  uint64 sequence = 1;
 }

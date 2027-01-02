@@ -1,4 +1,5 @@
-//! Text transfer over the capability-gated clipboard family.
+//! Text transfer over the capability-gated clipboard family. Copied files are in
+//! [`files`].
 //!
 //! The holder of a clipboard generation announces it ([`TextOffer::announce`]);
 //! a peer that wants the text fetches it ([`fetch_text`]), and the holder
@@ -10,19 +11,21 @@
 //! and sequences only.
 
 use std::fmt;
+use std::io;
+use std::time::Duration;
 
 use buffa::EnumValue;
 use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::{
     frame::{Envelope, FrameKind, InboundRole, MAX_CHUNK_LEN},
     generated as proto,
     negotiation::Capability,
-    transport::{
-        BulkRpcResponse, FlowConnection, IncomingRpc, TransportError, error_envelope,
-        message_envelope,
-    },
+    transport::{BulkRpcResponse, FlowConnection, IncomingRpc, TransportError, message_envelope},
 };
+
+pub mod files;
 
 /// Media type of the UTF-8 text representation.
 pub const TEXT_MIME: &str = "text/plain;charset=utf-8";
@@ -31,9 +34,13 @@ pub const TEXT_MIME: &str = "text/plain;charset=utf-8";
 /// skipped whole, never truncated.
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
-/// Text bytes per `Chunk`: the frame cap minus the protobuf key (1 byte) and
+/// Content bytes per `Chunk`: the frame cap minus the protobuf key (1 byte) and
 /// length prefix (3 bytes below 2^21) that frame `Chunk.data`.
-const CHUNK_TEXT_LEN: usize = MAX_CHUNK_LEN - 4;
+const CHUNK_DATA_LEN: usize = MAX_CHUNK_LEN - 4;
+/// Longest wait for the next part of a transfer, from the peer or the disk. A
+/// large one can take long, but a peer that went away or a network drive that
+/// hangs must not hold up what comes after it.
+const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Whether `connection` negotiated text clipboard sync: both peers listed
 /// `CAPABILITY_CLIPBOARD_TEXT` in their `Hello`. Without it no clipboard frame
@@ -46,23 +53,19 @@ pub fn text_sync_enabled(connection: &FlowConnection) -> bool {
         .contains(&Capability::ClipboardText)
 }
 
-/// SHA-256 of a text's UTF-8 bytes.
+/// SHA-256 of what was copied: a text's UTF-8 bytes, or an encoded list of files.
 ///
 /// Announces and transfers carry it so a receiver can verify what it
-/// assembled and skip text it already holds. `Debug` redacts the bytes: the
+/// assembled and skip what it already holds. `Debug` redacts the bytes: the
 /// digest of a short secret is as good as the secret.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub struct TextDigest([u8; 32]);
+pub struct ContentDigest([u8; 32]);
 
-impl TextDigest {
-    /// Digests `text`.
+impl ContentDigest {
+    /// Digests `contents`.
     #[must_use]
-    pub fn of(text: &str) -> Self {
-        Self::of_bytes(text.as_bytes())
-    }
-
-    fn of_bytes(bytes: &[u8]) -> Self {
-        Self(Sha256::digest(bytes).into())
+    pub fn of(contents: impl AsRef<[u8]>) -> Self {
+        Self(Sha256::digest(contents).into())
     }
 
     fn from_wire(bytes: &[u8]) -> Option<Self> {
@@ -70,9 +73,9 @@ impl TextDigest {
     }
 }
 
-impl fmt::Debug for TextDigest {
+impl fmt::Debug for ContentDigest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("TextDigest(..)")
+        formatter.write_str("ContentDigest(..)")
     }
 }
 
@@ -91,7 +94,7 @@ pub enum OfferError {
 pub struct TextOffer {
     sequence: u64,
     text: String,
-    digest: TextDigest,
+    digest: ContentDigest,
 }
 
 impl TextOffer {
@@ -107,7 +110,7 @@ impl TextOffer {
         if text.len() > MAX_TEXT_BYTES {
             return Err(OfferError::TooLarge);
         }
-        let digest = TextDigest::of(&text);
+        let digest = ContentDigest::of(&text);
         Ok(Self {
             sequence,
             text,
@@ -123,7 +126,7 @@ impl TextOffer {
 
     /// The digest of the offered text.
     #[must_use]
-    pub const fn digest(&self) -> TextDigest {
+    pub const fn digest(&self) -> ContentDigest {
         self.digest
     }
 
@@ -136,16 +139,25 @@ impl TextOffer {
     /// The notification that tells a peer this generation can be fetched.
     #[must_use]
     pub fn announce(&self) -> proto::ClipboardAnnounce {
-        proto::ClipboardAnnounce {
-            sequence: self.sequence,
-            formats: vec![proto::ClipboardFormat {
-                mime: TEXT_MIME.to_owned(),
-                size_bytes: wire_size(self.text.len()),
-                sha256: Some(self.digest.0.to_vec()),
-                ..Default::default()
-            }],
+        announce(self.sequence, TEXT_MIME, self.text.len(), &self.digest)
+    }
+}
+
+fn announce(
+    sequence: u64,
+    mime: &str,
+    size: usize,
+    digest: &ContentDigest,
+) -> proto::ClipboardAnnounce {
+    proto::ClipboardAnnounce {
+        sequence,
+        formats: vec![proto::ClipboardFormat {
+            mime: mime.to_owned(),
+            size_bytes: wire_size(size),
+            sha256: Some(digest.0.to_vec()),
             ..Default::default()
-        }
+        }],
+        ..Default::default()
     }
 }
 
@@ -183,7 +195,7 @@ impl Announced {
         else {
             return Self::NoText;
         };
-        let digest = match format.sha256.as_deref().map(TextDigest::from_wire) {
+        let digest = match format.sha256.as_deref().map(ContentDigest::from_wire) {
             Some(None) => return Self::NoText,
             digest => digest.flatten(),
         };
@@ -204,7 +216,7 @@ impl Announced {
 pub struct AnnouncedText {
     sequence: u64,
     size: usize,
-    digest: Option<TextDigest>,
+    digest: Option<ContentDigest>,
 }
 
 impl AnnouncedText {
@@ -222,12 +234,12 @@ impl AnnouncedText {
 
     /// The announced digest, when the peer sent one.
     #[must_use]
-    pub const fn digest(&self) -> Option<TextDigest> {
+    pub const fn digest(&self) -> Option<ContentDigest> {
         self.digest
     }
 }
 
-/// Why fetching announced text failed.
+/// Why fetching what a peer announced failed.
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     /// The stream or connection failed, or negotiation gates the fetch.
@@ -239,6 +251,12 @@ pub enum FetchError {
     /// The peer's response contradicts the announce or the frame contract.
     #[error("peer sent an invalid clipboard transfer: {0}")]
     Invalid(&'static str),
+    /// The peer's list of copied files is not one this computer takes.
+    #[error(transparent)]
+    List(#[from] files::InvalidFileList),
+    /// What arrived could not be stored here.
+    #[error("storing a clipboard transfer failed: {0}")]
+    Store(#[source] io::Error),
 }
 
 /// Fetches an announced text representation and verifies it against the
@@ -256,7 +274,33 @@ pub async fn fetch_text(
             ..Default::default()
         },
     )?;
-    let mut response = match connection.call_bulk(request).await? {
+    let head = bulk_head(announced.sequence, TEXT_MIME, wire_size(announced.size));
+    let mut bytes = Vec::with_capacity(announced.size);
+    let digest = receive(connection, request, &head, &mut bytes).await?;
+    if announced.digest.is_some_and(|expected| expected != digest) {
+        return Err(FetchError::Invalid("text digest mismatch"));
+    }
+    String::from_utf8(bytes).map_err(|_| FetchError::Invalid("text is not UTF-8"))
+}
+
+fn bulk_head(sequence: u64, mime: &str, total_size: u64) -> proto::ClipboardData {
+    proto::ClipboardData {
+        sequence,
+        mime: mime.to_owned(),
+        total_size,
+        ..Default::default()
+    }
+}
+
+/// Writes the answer to `request` into `sink`. It must have the head `expected`,
+/// that many bytes, and a matching digest at its end.
+async fn receive(
+    connection: &FlowConnection,
+    request: Envelope,
+    expected: &proto::ClipboardData,
+    sink: &mut (impl AsyncWrite + Unpin),
+) -> Result<ContentDigest, FetchError> {
+    let mut response = match in_time(connection.call_bulk(request)).await? {
         BulkRpcResponse::Error(error) => {
             let error = decode::<proto::Error>(&error)?;
             return Err(FetchError::Refused(error.code));
@@ -264,51 +308,89 @@ pub async fn fetch_text(
         BulkRpcResponse::Data(response) => response,
     };
     let head = decode::<proto::ClipboardData>(response.head())?;
-    if head.sequence != announced.sequence || !is_text_mime(&head.mime) {
+    if head.sequence != expected.sequence || !is_mime(&head.mime, &expected.mime) {
         return Err(FetchError::Invalid(
             "response names another clipboard generation or representation",
         ));
     }
-    if usize::try_from(head.total_size).ok() != Some(announced.size) {
+    if head.total_size != expected.total_size {
         return Err(FetchError::Invalid(
             "response size differs from the announce",
         ));
     }
 
-    let mut bytes = Vec::with_capacity(announced.size);
+    let mut left = expected.total_size;
+    let mut hash = Sha256::new();
     let end = loop {
-        let Some(frame) = response.next_frame().await? else {
+        let Some(frame) = in_time(response.next_frame()).await? else {
             return Err(FetchError::Invalid("response ended without ChunkEnd"));
         };
         if frame.kind == FrameKind::ChunkEnd {
             break decode::<proto::ChunkEnd>(&frame)?;
         }
         let chunk = decode::<proto::Chunk>(&frame)?;
-        if chunk.data.len() > announced.size - bytes.len() {
-            return Err(FetchError::Invalid(
-                "response carries more text than announced",
-            ));
+        left = left
+            .checked_sub(wire_size(chunk.data.len()))
+            .ok_or(FetchError::Invalid("response carries more than announced"))?;
+        hash.update(&chunk.data);
+        store(sink.write_all(&chunk.data)).await?;
+    };
+    if left != 0 {
+        return Err(FetchError::Invalid("response carries less than announced"));
+    }
+    store(sink.flush()).await?;
+    let digest = ContentDigest(hash.finalize().into());
+    match end.sha256.as_deref().map(ContentDigest::from_wire) {
+        Some(None) => Err(FetchError::Invalid("ChunkEnd digest is not SHA-256")),
+        Some(Some(sent)) if sent != digest => Err(FetchError::Invalid("digest mismatch")),
+        _ => Ok(digest),
+    }
+}
+
+/// Answers a fetch with `head` and everything in `source`, and waits until the
+/// peer has received it.
+async fn send(
+    rpc: IncomingRpc,
+    head: &proto::ClipboardData,
+    source: &mut (impl AsyncRead + Unpin),
+) -> Result<(), TransportError> {
+    let head = message_envelope(FrameKind::ClipboardData, head)?;
+    let mut response = in_time(rpc.start_bulk(head)).await?;
+    let mut hash = Sha256::new();
+    loop {
+        let mut data = Vec::with_capacity(CHUNK_DATA_LEN);
+        let mut next = (&mut *source).take(wire_size(CHUNK_DATA_LEN));
+        in_time(async { Ok(next.read_to_end(&mut data).await?) }).await?;
+        if data.is_empty() {
+            break;
         }
-        bytes.extend_from_slice(&chunk.data);
-    };
-    if bytes.len() != announced.size {
-        return Err(FetchError::Invalid(
-            "response carries less text than announced",
-        ));
+        hash.update(&data);
+        let chunk = proto::Chunk {
+            data,
+            ..Default::default()
+        };
+        in_time(response.chunk(message_envelope(FrameKind::Chunk, &chunk)?)).await?;
     }
-    let digest = TextDigest::of_bytes(&bytes);
-    let end_digest = match end.sha256.as_deref().map(TextDigest::from_wire) {
-        Some(None) => return Err(FetchError::Invalid("ChunkEnd digest is not SHA-256")),
-        end_digest => end_digest.flatten(),
+    let end = proto::ChunkEnd {
+        sha256: Some(hash.finalize().to_vec()),
+        ..Default::default()
     };
-    if [end_digest, announced.digest]
-        .into_iter()
-        .flatten()
-        .any(|expected| expected != digest)
-    {
-        return Err(FetchError::Invalid("text digest mismatch"));
-    }
-    String::from_utf8(bytes).map_err(|_| FetchError::Invalid("text is not UTF-8"))
+    in_time(response.finish(message_envelope(FrameKind::ChunkEnd, &end)?)).await
+}
+
+async fn in_time<T>(
+    step: impl Future<Output = Result<T, TransportError>>,
+) -> Result<T, TransportError> {
+    tokio::time::timeout(STALL_TIMEOUT, step)
+        .await
+        .unwrap_or(Err(TransportError::StreamTimeout))
+}
+
+async fn store(step: impl Future<Output = io::Result<()>>) -> Result<(), FetchError> {
+    tokio::time::timeout(STALL_TIMEOUT, step)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        .map_err(FetchError::Store)
 }
 
 /// How [`serve_fetch`] answered.
@@ -347,64 +429,33 @@ pub async fn serve_fetch(
         .zip(usize::try_from(fetch.offset).ok())
         .filter(|(offer, start)| *start <= offer.text.len())
     else {
-        rpc.respond(error_envelope(
-            proto::ErrorCode::Invalid,
-            "clipboard generation or representation is not offered",
-        )?)
-        .await?;
-        return Ok(Served::Refused);
+        return files::refuse(rpc).await;
     };
 
-    let bytes = &offer.text.as_bytes()[start..];
-    let head = message_envelope(
-        FrameKind::ClipboardData,
-        &proto::ClipboardData {
-            sequence: offer.sequence,
-            mime: TEXT_MIME.to_owned(),
-            total_size: wire_size(offer.text.len()),
-            ..Default::default()
-        },
-    )?;
-    let chunks = bytes
-        .chunks(CHUNK_TEXT_LEN)
-        .map(|data| {
-            message_envelope(
-                FrameKind::Chunk,
-                &proto::Chunk {
-                    data: data.to_vec(),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let end = message_envelope(
-        FrameKind::ChunkEnd,
-        &proto::ChunkEnd {
-            sha256: Some(TextDigest::of_bytes(bytes).0.to_vec()),
-            ..Default::default()
-        },
-    )?;
-    rpc.respond_bulk(head, chunks, end).await?;
+    let head = bulk_head(offer.sequence, TEXT_MIME, wire_size(offer.text.len()));
+    send(rpc, &head, &mut &offer.text.as_bytes()[start..]).await?;
     Ok(Served::Sent {
         sequence: offer.sequence,
     })
 }
 
-/// Media-type match for [`TEXT_MIME`]: case-insensitive, ignoring the
-/// optional whitespace around parameters.
 fn is_text_mime(mime: &str) -> bool {
-    let mut normalized = mime
-        .chars()
-        .filter(|character| !character.is_ascii_whitespace())
-        .map(|character| character.to_ascii_lowercase());
-    TEXT_MIME
-        .chars()
-        .all(|expected| normalized.next() == Some(expected))
-        && normalized.next().is_none()
+    is_mime(mime, TEXT_MIME)
+}
+
+/// Case-insensitive, ignoring the optional whitespace around parameters.
+fn is_mime(mime: &str, expected: &str) -> bool {
+    let normalized = |mime: &str| -> String {
+        mime.chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .map(|character| character.to_ascii_lowercase())
+            .collect()
+    };
+    normalized(mime) == normalized(expected)
 }
 
 fn wire_size(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or_else(|_| unreachable!("text is bounded by MAX_TEXT_BYTES"))
+    u64::try_from(len).unwrap_or_else(|_| unreachable!("no usize is wider than 64 bits"))
 }
 
 fn decode<M: buffa::Message>(envelope: &Envelope) -> Result<M, FetchError> {
@@ -448,7 +499,7 @@ mod tests {
             Announced::Text(AnnouncedText {
                 sequence: 3,
                 size: 6,
-                digest: Some(TextDigest::of("héllo")),
+                digest: Some(ContentDigest::of("héllo")),
             })
         );
     }
@@ -526,7 +577,7 @@ mod tests {
         let chunk = message_envelope(
             FrameKind::Chunk,
             &proto::Chunk {
-                data: vec![0xa5; CHUNK_TEXT_LEN],
+                data: vec![0xa5; CHUNK_DATA_LEN],
                 ..Default::default()
             },
         )
@@ -536,7 +587,7 @@ mod tests {
             message_envelope(
                 FrameKind::Chunk,
                 &proto::Chunk {
-                    data: vec![0xa5; CHUNK_TEXT_LEN + 1],
+                    data: vec![0xa5; CHUNK_DATA_LEN + 1],
                     ..Default::default()
                 },
             )
@@ -551,6 +602,6 @@ mod tests {
         let printed = format!("{offer:?} {:?}", offer.digest());
         assert!(!printed.contains("hunter2"));
         assert!(printed.contains("size_bytes: 7"));
-        assert!(printed.contains("TextDigest(..)"));
+        assert!(printed.contains("ContentDigest(..)"));
     }
 }

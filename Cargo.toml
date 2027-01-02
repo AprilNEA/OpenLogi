@@ -65,6 +65,7 @@ toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 sha2 = "0.10"
 tempfile = "3.27.0"
+walkdir = "2.5.0"
 backon = { version = "1.6", default-features = false, features = ["std", "std-blocking-sleep"] }
 clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"

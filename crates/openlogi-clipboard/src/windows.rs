@@ -1,10 +1,11 @@
-//! Windows clipboard text through `CF_UNICODETEXT`.
+//! Windows clipboard text through `CF_UNICODETEXT`, and copied files through
+//! `CF_HDROP`.
 //!
 //! Windows synthesizes `CF_TEXT` and `CF_OEMTEXT` from the Unicode text for
 //! readers that want them.
 //!
-//! A program marks text it does not want clipboard tools to keep or pass on by
-//! placing [further formats][formats] beside it.
+//! A program marks contents it does not want clipboard tools to keep or pass on
+//! by placing [further formats][formats] beside them.
 //!
 //! [formats]: https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
 #![expect(
@@ -12,8 +13,11 @@
     reason = "the Win32 clipboard is only reachable through FFI"
 )]
 
+use std::ffi::OsString;
 use std::io;
 use std::marker::PhantomData;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::path::PathBuf;
 use std::ptr;
 use std::thread;
 use std::time::Duration;
@@ -26,11 +30,12 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows_sys::Win32::UI::Shell::DragQueryFileW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
 use windows_sys::core::{PCWSTR, w};
 
-use crate::{ClipboardError, ClipboardText};
+use crate::{ClipboardError, ClipboardFiles, ClipboardText};
 
 pub(crate) const AVAILABLE: bool = true;
 
@@ -39,14 +44,14 @@ pub(crate) const AVAILABLE: bool = true;
 const OPEN_ATTEMPTS: u32 = 10;
 const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
 
-/// Formats whose mere presence keeps the text private: the one Windows defines,
+/// Formats whose mere presence keeps the contents private: the one Windows defines,
 /// and the older convention among clipboard tools that some password managers
 /// follow instead.
 const PRIVATE_MARKERS: [PCWSTR; 2] = [
     w!("ExcludeClipboardContentFromMonitorProcessing"),
     w!("Clipboard Viewer Ignore"),
 ];
-/// The format that says, as a `DWORD`, whether the text may go to the user's
+/// The format that says, as a `DWORD`, whether the contents may go to the user's
 /// other devices.
 const MAY_UPLOAD: PCWSTR = w!("CanUploadToCloudClipboard");
 
@@ -67,6 +72,23 @@ pub(crate) fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardErro
     )
 }
 
+pub(crate) fn read_files() -> Result<ClipboardFiles, ClipboardError> {
+    let format = u32::from(CF_HDROP);
+    if !is_available(format) {
+        return Ok(ClipboardFiles::Absent);
+    }
+    let open = OpenClipboardGuard::open(ptr::null_mut())?;
+    if is_private(&open)? {
+        return Ok(ClipboardFiles::Private);
+    }
+    let paths = dropped_paths(&open);
+    Ok(if paths.is_empty() {
+        ClipboardFiles::Absent
+    } else {
+        ClipboardFiles::Files(paths)
+    })
+}
+
 pub(crate) fn change_count() -> u32 {
     // SAFETY: a plain query with no preconditions.
     unsafe { GetClipboardSequenceNumber() }
@@ -77,20 +99,46 @@ pub(crate) fn replace_text(
     unchanged_since: u32,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<Option<u32>, ClipboardError> {
-    let units = encode_units(text);
+    replace(
+        u32::from(CF_UNICODETEXT),
+        &encode_units(text),
+        unchanged_since,
+        still_wanted,
+    )
+}
+
+pub(crate) fn replace_files(
+    paths: &[PathBuf],
+    unchanged_since: u32,
+    still_wanted: &dyn Fn() -> bool,
+) -> Result<Option<u32>, ClipboardError> {
+    replace(
+        u32::from(CF_HDROP),
+        &encode_drop_files(paths),
+        unchanged_since,
+        still_wanted,
+    )
+}
+
+/// Puts `units` on the clipboard as its only data, in `format`.
+fn replace(
+    format: u32,
+    units: &[u16],
+    unchanged_since: u32,
+    still_wanted: &dyn Fn() -> bool,
+) -> Result<Option<u32>, ClipboardError> {
     // Filled before the clipboard is taken, so it is held open only for the
     // swap itself.
-    let memory = GlobalMemory::alloc(size_of_val(units.as_slice()))?;
-    Locked::new(memory.0)?.units_mut()[..units.len()].copy_from_slice(&units);
+    let memory = GlobalMemory::alloc(size_of_val(units))?;
+    Locked::new(memory.0)?.units_mut()[..units.len()].copy_from_slice(units);
 
-    let format = u32::from(CF_UNICODETEXT);
     let owner = OwnerWindow::create()?;
     let open = OpenClipboardGuard::open(owner.0)?;
     // Only now: opening waits for a program that is just placing a copy.
     if change_count() != unchanged_since {
         return Ok(None);
     }
-    let held = clipboard_data(&open, format)?.is_some_and(|held| held.units().starts_with(&units));
+    let held = clipboard_data(&open, format)?.is_some_and(|held| held.units().starts_with(units));
     if !held {
         if !still_wanted() {
             return Ok(None);
@@ -141,6 +189,48 @@ fn encode_units(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// A `DROPFILES` structure and the paths after it: each ends with a NUL, and the
+/// list ends with one more.
+fn encode_drop_files(paths: &[PathBuf]) -> Vec<u16> {
+    /// As the structure's little-endian fields: the offset of the paths in bytes,
+    /// an unused drop point and its flag, and that the paths are UTF-16.
+    const HEADER: [u16; 10] = [20, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+    let mut units = HEADER.to_vec();
+    for path in paths {
+        units.extend(path.as_os_str().encode_wide());
+        units.push(0);
+    }
+    units.push(0);
+    units
+}
+
+/// The paths in the `CF_HDROP` of the clipboard `_open` holds open. None when
+/// that was emptied before it was opened.
+fn dropped_paths(_open: &OpenClipboardGuard) -> Vec<PathBuf> {
+    /// Asks for the number of paths.
+    const COUNT: u32 = u32::MAX;
+    // SAFETY: this thread holds the clipboard open; the handle stays the
+    // clipboard's and is not used past this function.
+    let list = unsafe { GetClipboardData(u32::from(CF_HDROP)) };
+    if list.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `list` is a live `HDROP`; a null buffer asks for a number only.
+    let count = unsafe { DragQueryFileW(list, COUNT, ptr::null_mut(), 0) };
+    (0..count)
+        .map(|index| {
+            // SAFETY: as above; `index` is below the count.
+            let len = unsafe { DragQueryFileW(list, index, ptr::null_mut(), 0) };
+            // The length leaves out the NUL, the size of the buffer includes it.
+            let mut path = vec![0_u16; len as usize + 1];
+            // SAFETY: as above; `path` has room for `len + 1` units.
+            unsafe { DragQueryFileW(list, index, path.as_mut_ptr(), len + 1) };
+            path.pop();
+            PathBuf::from(OsString::from_wide(&path))
+        })
+        .collect()
+}
+
 /// The data in `format`, which must be plain memory, of the clipboard `_open`
 /// holds open.
 fn clipboard_data(
@@ -156,7 +246,7 @@ fn clipboard_data(
     Locked::new(handle).map(Some)
 }
 
-/// Whether the program that placed the text asked to keep it off other
+/// Whether the program that placed the contents asked to keep them off other
 /// devices.
 fn is_private(open: &OpenClipboardGuard) -> Result<bool, ClipboardError> {
     for marker in PRIVATE_MARKERS {
@@ -186,7 +276,7 @@ fn registered_format(name: PCWSTR) -> Result<u32, ClipboardError> {
 }
 
 /// Whether [`MAY_UPLOAD`]'s data, a little-endian `DWORD`, forbids sending
-/// the text to another device. Data too short to be one is not a permission.
+/// the contents to another device. Data too short to be one is not a permission.
 fn forbids_upload(units: &[u16]) -> bool {
     matches!(units, [] | [_] | [0, 0, ..])
 }
@@ -229,7 +319,7 @@ impl Drop for OpenClipboardGuard {
 
 /// An invisible window of this thread to own what is placed on the clipboard.
 /// Without an owner, Windows [refuses data][empty] once the clipboard was
-/// emptied. Text already placed outlives the window.
+/// emptied. Data already placed outlives the window.
 ///
 /// [empty]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-emptyclipboard#remarks
 struct OwnerWindow(HWND);
@@ -400,6 +490,20 @@ mod tests {
             decode_units(&[u16::from(b'a'), 0xd800, u16::from(b'b')], 64),
             ClipboardText::Text("a\u{fffd}b".to_owned())
         );
+    }
+
+    #[test]
+    fn a_drop_list_is_laid_out_as_windows_defines_it() {
+        let paths = ["a", "bc"].map(PathBuf::from);
+        let [a, b, c] = b"abc".map(u16::from);
+        assert_eq!(
+            encode_drop_files(&paths),
+            [
+                20, 0, 0, 0, 0, 0, 0, 0, 1, 0, // DROPFILES
+                a, 0, b, c, 0, 0
+            ]
+        );
+        assert_eq!(size_of::<windows_sys::Win32::UI::Shell::DROPFILES>(), 20);
     }
 
     #[test]

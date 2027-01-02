@@ -6389,6 +6389,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "walkdir",
 ]
 
 [[package]]
@@ -6601,6 +6602,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls",
+ "sanitize-filename",
  "sha2 0.10.9",
  "socket2",
  "subtle",
@@ -8358,6 +8360,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "sanitize-filename"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12a6ebd73ed70d5308e19b371a2581cb424e0de118b87f988d71152a3cb2f79f"
+dependencies = [
+ "regex",
 ]
 
 [[package]]

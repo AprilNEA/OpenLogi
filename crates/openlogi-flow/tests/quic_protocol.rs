@@ -12,8 +12,12 @@ use std::{
 
 use openlogi_flow::{
     clipboard::{
-        Announced, FetchError, Served, TEXT_MIME, TextOffer, fetch_text, serve_fetch,
-        text_sync_enabled,
+        Announced, FetchError, Served, TEXT_MIME, TextOffer, fetch_text,
+        files::{
+            AnnouncedFiles, Entry, FileList, FileRequest, FilesOffer, fetch_file, fetch_list,
+            refuse, serve_file, serve_list,
+        },
+        serve_fetch, text_sync_enabled,
     },
     frame::{Envelope, FrameKind, MAX_PAYLOAD_LEN},
     generated as proto,
@@ -24,7 +28,7 @@ use openlogi_flow::{
         NotificationEvent, PeerTrust, RpcEvent, SessionTrust, TransportError, message_envelope,
     },
 };
-use tokio::task::JoinSet;
+use tokio::{io::AsyncWriteExt as _, task::JoinSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn StdError + Send + Sync>>;
 
@@ -61,6 +65,15 @@ impl ConnectedPair {
             EndpointLimits::default(),
         )
         .await
+    }
+
+    async fn trusted_files() -> TestResult<Self> {
+        let files = &[
+            proto::Capability::ClipboardText,
+            proto::Capability::ClipboardFiles,
+        ];
+        let limits = EndpointLimits::default();
+        Self::connect((1, 1), (1, 1), false, (files, files), limits).await
     }
 
     /// Only `first` lists clipboard text, as against a peer that predates it.
@@ -708,6 +721,14 @@ async fn trusted_get_peer_info_rpc_round_trips() -> TestResult {
     Ok(())
 }
 
+fn chunk(data: &[u8]) -> TestResult<Envelope> {
+    let chunk = proto::Chunk {
+        data: data.to_vec(),
+        ..Default::default()
+    };
+    Ok(message_envelope(FrameKind::Chunk, &chunk)?)
+}
+
 #[tokio::test]
 async fn bulk_rpc_streams_head_chunks_and_terminal_frame() -> TestResult {
     let pair = ConnectedPair::trusted_clipboard().await?;
@@ -723,35 +744,24 @@ async fn bulk_rpc_streams_head_chunks_and_terminal_frame() -> TestResult {
         let RpcEvent::Request(request) = pair.second.accept_rpc().await? else {
             return Err("ClipboardFetch was rejected".into());
         };
-        request
-            .respond_bulk(
-                message_envelope(
-                    FrameKind::ClipboardData,
-                    &proto::ClipboardData {
-                        sequence: 7,
-                        mime: "text/plain".to_owned(),
-                        total_size: 6,
-                        ..Default::default()
-                    },
-                )?,
-                [
-                    message_envelope(
-                        FrameKind::Chunk,
-                        &proto::Chunk {
-                            data: b"abc".to_vec(),
-                            ..Default::default()
-                        },
-                    )?,
-                    message_envelope(
-                        FrameKind::Chunk,
-                        &proto::Chunk {
-                            data: b"def".to_vec(),
-                            ..Default::default()
-                        },
-                    )?,
-                ],
-                message_envelope(FrameKind::ChunkEnd, &proto::ChunkEnd::default())?,
-            )
+        let mut response = request
+            .start_bulk(message_envelope(
+                FrameKind::ClipboardData,
+                &proto::ClipboardData {
+                    sequence: 7,
+                    mime: "text/plain".to_owned(),
+                    total_size: 6,
+                    ..Default::default()
+                },
+            )?)
+            .await?;
+        response.chunk(chunk(b"abc")?).await?;
+        response.chunk(chunk(b"def")?).await?;
+        response
+            .finish(message_envelope(
+                FrameKind::ChunkEnd,
+                &proto::ChunkEnd::default(),
+            )?)
             .await?;
         TestResult::Ok(())
     };
@@ -933,8 +943,8 @@ async fn a_transfer_longer_than_its_announce_is_rejected() -> TestResult {
         let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
             return Err("ClipboardFetch was rejected".into());
         };
-        rpc.respond_bulk(
-            message_envelope(
+        let mut response = rpc
+            .start_bulk(message_envelope(
                 FrameKind::ClipboardData,
                 &proto::ClipboardData {
                     sequence: 4,
@@ -942,17 +952,15 @@ async fn a_transfer_longer_than_its_announce_is_rejected() -> TestResult {
                     total_size: 3,
                     ..Default::default()
                 },
-            )?,
-            [message_envelope(
-                FrameKind::Chunk,
-                &proto::Chunk {
-                    data: b"abcdef".to_vec(),
-                    ..Default::default()
-                },
-            )?],
-            message_envelope(FrameKind::ChunkEnd, &proto::ChunkEnd::default())?,
-        )
-        .await?;
+            )?)
+            .await?;
+        response.chunk(chunk(b"abcdef")?).await?;
+        response
+            .finish(message_envelope(
+                FrameKind::ChunkEnd,
+                &proto::ChunkEnd::default(),
+            )?)
+            .await?;
         TestResult::Ok(())
     };
     // The fetcher stops reading at the first excess byte, so the serving side
@@ -963,6 +971,165 @@ async fn a_transfer_longer_than_its_announce_is_rejected() -> TestResult {
         matches!(fetched, Err(FetchError::Invalid(_))),
         "excess text must fail the fetch, got {fetched:?}"
     );
+    Ok(())
+}
+
+fn copied(name: &str, size: u64) -> TestResult<Entry> {
+    Ok(Entry::File {
+        path: name.to_owned().try_into()?,
+        size,
+        modified: None,
+    })
+}
+
+fn announced_files(offer: &FilesOffer) -> TestResult<AnnouncedFiles> {
+    AnnouncedFiles::from_announce(&offer.announce()).ok_or_else(|| "no list was announced".into())
+}
+
+/// Answers one `FileFetch` with `contents`, whatever `offer` says about them.
+async fn serve_one_file(
+    connection: &FlowConnection,
+    offer: &FilesOffer,
+    contents: &[u8],
+) -> TestResult<FileRequest> {
+    let RpcEvent::Request(rpc) = connection.accept_rpc().await? else {
+        return Err("FileFetch was rejected".into());
+    };
+    let request = FileRequest::read(&rpc, Some(offer))?.ok_or("the file is not offered")?;
+    serve_file(rpc, request, &mut &contents[..]).await?;
+    Ok(request)
+}
+
+#[tokio::test]
+async fn copied_files_round_trip_through_list_and_contents() -> TestResult {
+    let pair = ConnectedPair::trusted_files().await?;
+    // Several chunks, and no multiple of one.
+    let contents: Vec<u8> = (0..200_003_u32).map(|byte| byte.to_le_bytes()[0]).collect();
+    let size = u64::try_from(contents.len())?;
+    let list = FileList::new(vec![
+        Entry::Folder("folder".to_owned().try_into()?),
+        copied("folder/file", size)?,
+    ])?;
+    let offer = FilesOffer::new(3, list.clone())?;
+    let announced = announced_files(&offer)?;
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("ClipboardFetch was rejected".into());
+        };
+        TestResult::Ok(serve_list(rpc, Some(&offer)).await?)
+    };
+    let (served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_list(&pair.second, &announced)) }).await?;
+    assert_eq!(served?, Served::Sent { sequence: 3 });
+    assert_eq!(fetched?, (list, offer.digest()));
+
+    let mut received = Vec::new();
+    let (served, fetched) = in_time(async {
+        tokio::join!(
+            serve_one_file(&pair.first, &offer, &contents),
+            fetch_file(&pair.second, &announced, 1, size, &mut received)
+        )
+    })
+    .await?;
+    assert_eq!(served?.index, 1);
+    fetched?;
+    assert_eq!(received, contents);
+    Ok(())
+}
+
+/// A file can change between the copy and the crossing.
+#[tokio::test]
+async fn a_file_that_is_not_as_long_as_listed_fails_the_fetch() -> TestResult {
+    let pair = ConnectedPair::trusted_files().await?;
+    let offer = FilesOffer::new(1, FileList::new(vec![copied("file", 6)?])?)?;
+    let announced = announced_files(&offer)?;
+    for contents in [&b"short"[..], b"too long"] {
+        let mut received = Vec::new();
+        let (_served, fetched) = in_time(async {
+            tokio::join!(
+                serve_one_file(&pair.first, &offer, contents),
+                fetch_file(&pair.second, &announced, 0, 6, &mut received)
+            )
+        })
+        .await?;
+        assert!(
+            matches!(fetched, Err(FetchError::Invalid(_))),
+            "{contents:?} is not 6 bytes long, got {fetched:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A network drive can stop answering in the middle of a file.
+#[tokio::test]
+async fn a_file_that_cannot_be_read_on_ends_its_transfer() -> TestResult {
+    let pair = ConnectedPair::trusted_files().await?;
+    let offer = FilesOffer::new(1, FileList::new(vec![copied("file", 6)?])?)?;
+    let announced = announced_files(&offer)?;
+    let (mut drive, mut file) = tokio::io::duplex(6);
+    drive.write_all(b"123").await?;
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("FileFetch was rejected".into());
+        };
+        let request = FileRequest::read(&rpc, Some(&offer))?.ok_or("the file is not offered")?;
+        // Only a deadline can end the wait from here on. Jump to it.
+        tokio::time::pause();
+        TestResult::Ok(serve_file(rpc, request, &mut file).await)
+    };
+    let mut received = Vec::new();
+    let fetch = fetch_file(&pair.second, &announced, 0, 6, &mut received);
+    let (served, fetched) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(serve, fetch)
+    })
+    .await?;
+    assert!(
+        matches!(served?, Err(TransportError::StreamTimeout)),
+        "the holder gives up"
+    );
+    assert!(fetched.is_err(), "the peer gets no whole file");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_offered_files_can_be_requested() -> TestResult {
+    let pair = ConnectedPair::trusted_files().await?;
+    let offer = FilesOffer::new(
+        2,
+        FileList::new(vec![
+            Entry::Folder("folder".to_owned().try_into()?),
+            copied("file", 6)?,
+        ])?,
+    )?;
+    for (sequence, file_index, offset, offered) in [
+        (2, 1, 0, true),
+        (2, 1, 6, true),
+        (2, 1, 7, false),
+        (2, 0, 0, false),
+        (2, 2, 0, false),
+        (1, 1, 0, false),
+    ] {
+        let fetch = proto::FileFetch {
+            sequence,
+            file_index,
+            offset,
+            ..Default::default()
+        };
+        let request = message_envelope(FrameKind::FileFetch, &fetch)?;
+        let read = async {
+            let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+                return Err("FileFetch was rejected".into());
+            };
+            let read = FileRequest::read(&rpc, Some(&offer))?;
+            refuse(rpc).await?;
+            TestResult::Ok(read)
+        };
+        let (read, _refused) =
+            in_time(async { tokio::join!(read, pair.second.call_bulk(request)) }).await?;
+        assert_eq!(read?.is_some(), offered, "{sequence} {file_index} {offset}");
+    }
     Ok(())
 }
 

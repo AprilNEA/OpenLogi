@@ -22,7 +22,7 @@ use crate::flow::devices::InventoryDevice;
 use crate::flow::edge::{EdgeCrossing, Velocity};
 use crate::flow::handoff::ARM_TIMEOUT;
 use crate::flow::runtime::Event;
-use crate::flow::runtime::clipboard::Clipboard;
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config_with_key, key, no_hardware, peer, record, slot, unit_identity,
 };
@@ -107,7 +107,7 @@ async fn bolt_host(
     here: u8,
     keyboard: bool,
     radio: Radio,
-    clipboard: Option<Arc<dyn Clipboard>>,
+    clipboard: ClipboardSync,
 ) -> Host {
     let devices = [MOUSE, KEYBOARD]
         .map(|name| {
@@ -179,12 +179,12 @@ pub(super) struct Pair {
 
 impl Pair {
     async fn start() -> Self {
-        Self::start_syncing([None, None]).await
+        Self::start_syncing(Default::default()).await
     }
 
     /// [`Self::start`] with the clipboards the left and the right host sync.
     pub(super) async fn start_syncing(
-        [left_clipboard, right_clipboard]: [Option<Arc<dyn Clipboard>>; 2],
+        [left_clipboard, right_clipboard]: [ClipboardSync; 2],
     ) -> Self {
         let (writes, switches) = mpsc::unbounded_channel();
         let radio = Radio {
@@ -510,7 +510,7 @@ async fn a_keyboard_in_use_stays_when_the_peer_comes_back() {
         RIGHT,
         false,
         pair.radio.clone(),
-        None,
+        ClipboardSync::default(),
     )
     .await;
     wait_for_link(&pair.left.observable, FlowLinkState::Connected).await;

@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use openlogi_flow::clipboard::{TextDigest, TextOffer};
+use openlogi_flow::clipboard::ContentDigest;
 use openlogi_flow::sas::PublicKey;
+
+use super::offer::{Contents, Offer};
 
 /// A peer's announce: its place in the order all of them arrived, and this
 /// clipboard's change count at that moment.
@@ -15,18 +17,26 @@ pub(super) struct Ticket {
     change: u32,
 }
 
-/// One text on this clipboard. The same text copied again is another one.
+/// One copy on this clipboard. The same contents copied again are another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Copied {
-    digest: TextDigest,
+    digest: ContentDigest,
     change: u32,
 }
 
 struct Offered {
     /// No other peer may fetch it.
     to: PublicKey,
-    text: Arc<TextOffer>,
+    offer: Arc<Offer>,
     copied: Copied,
+}
+
+/// Files of a peer that this machine is done with.
+struct Settled {
+    /// The `endpoint_instance` of the peer that sent them. A peer that starts
+    /// again draws a new one and counts its generations from 1.
+    instance: Vec<u8>,
+    sequence: u64,
 }
 
 #[derive(Default)]
@@ -34,67 +44,85 @@ pub(super) struct Ledger {
     /// The last generation this machine announced; the first is 1.
     sequence: u64,
     offered: Option<Offered>,
-    /// What this clipboard held when it last had the same text as each peer's.
+    /// What this clipboard held when each peer was last done with it. Most often
+    /// both had the same contents then.
     shared: HashMap<PublicKey, Copied>,
+    /// The newest files of each peer that this machine is done with.
+    settled: HashMap<PublicKey, Settled>,
     /// The newest generation each peer announced on its current connection.
     announced: HashMap<PublicKey, u64>,
     /// The order of the newest announce of any peer.
     newest: u64,
-    /// The change counts the last text received from a peer went through as it
-    /// was put on this clipboard.
+    /// The change counts that what a peer sent last went through as it was put on
+    /// this clipboard.
     received: Option<RangeInclusive<u32>>,
 }
 
 impl Ledger {
-    /// The generation to announce to `to` for `text`, read off this clipboard
+    /// The generation to announce to `to` for `contents`, read off this clipboard
     /// at `change`. `None` when the peer had this very copy already. Sending it
     /// again would put it back over whatever the user copied there since, such
     /// as an image, which this sync cannot carry.
     pub(super) fn offer(
         &mut self,
         to: PublicKey,
-        text: String,
+        contents: Contents,
         change: u32,
-    ) -> Option<Arc<TextOffer>> {
-        let text = Arc::new(TextOffer::new(self.sequence + 1, text).ok()?);
+    ) -> Option<Arc<Offer>> {
+        let offer = Arc::new(Offer::new(self.sequence + 1, contents)?);
         let copied = Copied {
-            digest: text.digest(),
+            digest: offer.digest(),
             change,
         };
         if self.shared.get(&to) == Some(&copied) {
             return None;
         }
-        self.sequence = text.sequence();
+        self.sequence = offer.sequence();
         self.offered = Some(Offered {
             to,
-            text: Arc::clone(&text),
+            offer: Arc::clone(&offer),
             copied,
         });
-        Some(text)
+        Some(offer)
     }
 
-    pub(super) fn offered_to(&self, peer: PublicKey) -> Option<Arc<TextOffer>> {
+    pub(super) fn offered_to(&self, peer: PublicKey) -> Option<Arc<Offer>> {
         self.offered
             .as_ref()
             .filter(|offered| offered.to == peer)
-            .map(|offered| Arc::clone(&offered.text))
+            .map(|offered| Arc::clone(&offered.offer))
     }
 
-    pub(super) fn served(&mut self, peer: PublicKey, sequence: u64) {
+    /// `peer` is done with generation `sequence`: it received the text, or it
+    /// reported the files as settled.
+    pub(super) fn settled_by(&mut self, peer: PublicKey, sequence: u64) {
         if let Some(offered) = &self.offered
             && offered.to == peer
-            && offered.text.sequence() == sequence
+            && offered.offer.sequence() == sequence
         {
             self.shared.insert(peer, offered.copied);
         }
     }
 
-    /// The text `peer` announced is on this clipboard. Its change count went
-    /// from the start of `changes` to the end on the way.
+    /// This machine is done with the files of generation `sequence`, which
+    /// `instance` of `peer` announced.
+    pub(super) fn settle(&mut self, peer: PublicKey, instance: &[u8], sequence: u64) {
+        let instance = instance.to_vec();
+        self.settled.insert(peer, Settled { instance, sequence });
+    }
+
+    /// The generation to report to `instance` of `peer` as settled.
+    pub(super) fn to_report(&self, peer: PublicKey, instance: &[u8]) -> Option<u64> {
+        let settled = self.settled.get(&peer)?;
+        (settled.instance == instance).then_some(settled.sequence)
+    }
+
+    /// What `peer` announced is on this clipboard. Its change count went from the
+    /// start of `changes` to the end on the way.
     pub(super) fn received(
         &mut self,
         peer: PublicKey,
-        digest: TextDigest,
+        digest: ContentDigest,
         changes: RangeInclusive<u32>,
     ) {
         let change = *changes.end();
@@ -131,12 +159,12 @@ impl Ledger {
 
     /// The change count this clipboard still has unless something was copied
     /// here after the announce of `ticket` arrived. `None` when a peer announced
-    /// something after it, which makes its text too old to write.
+    /// something after it, which makes its contents too old to write.
     pub(super) fn unchanged_since(&self, ticket: Ticket) -> Option<u32> {
         if ticket.order != self.newest {
             return None;
         }
-        // The text of the announce before this one can land after this one
+        // What the announce before this one brought can land after this one
         // arrived. That is not a copy by the user.
         Some(match &self.received {
             Some(changes) if changes.contains(&ticket.change) => *changes.end(),
@@ -154,7 +182,7 @@ mod tests {
 
     fn offer(ledger: &mut Ledger, to: PublicKey, text: &str, change: u32) -> Option<u64> {
         ledger
-            .offer(to, text.to_owned(), change)
+            .offer(to, Contents::Text(text.to_owned()), change)
             .map(|offer| offer.sequence())
     }
 
@@ -167,7 +195,7 @@ mod tests {
         assert_eq!(ledger.offered_to(ONE).unwrap().sequence(), 2);
         assert!(ledger.offered_to(TWO).is_none());
         // Nor does a fetch by another peer count as sharing it.
-        ledger.served(TWO, 2);
+        ledger.settled_by(TWO, 2);
         assert_eq!(offer(&mut ledger, TWO, "newer", 2), Some(3));
     }
 
@@ -175,7 +203,7 @@ mod tests {
     fn text_a_peer_had_is_offered_again_only_after_another_copy_here() {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "copied", 4);
-        ledger.served(ONE, 1);
+        ledger.settled_by(ONE, 1);
 
         assert_eq!(offer(&mut ledger, ONE, "copied", 4), None);
         // The user copied the same text again because they want it over there.
@@ -186,11 +214,11 @@ mod tests {
     fn what_one_peer_got_says_nothing_about_another() {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "copied", 4);
-        ledger.served(ONE, 1);
+        ledger.settled_by(ONE, 1);
 
         // Copied again, and taken to the second peer first.
         assert_eq!(offer(&mut ledger, TWO, "copied", 5), Some(2));
-        ledger.served(TWO, 2);
+        ledger.settled_by(TWO, 2);
         assert_eq!(offer(&mut ledger, ONE, "copied", 5), Some(3));
         assert_eq!(offer(&mut ledger, TWO, "copied", 5), None);
     }
@@ -198,7 +226,7 @@ mod tests {
     #[test]
     fn text_taken_from_a_peer_is_not_sent_back() {
         let mut ledger = Ledger::default();
-        ledger.received(ONE, TextDigest::of("from the peer"), 5..=7);
+        ledger.received(ONE, ContentDigest::of("from the peer"), 5..=7);
 
         assert_eq!(offer(&mut ledger, ONE, "from the peer", 7), None);
         assert_eq!(offer(&mut ledger, ONE, "copied here", 8), Some(1));
@@ -209,7 +237,7 @@ mod tests {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "older", 1);
         offer(&mut ledger, ONE, "newer", 2);
-        ledger.served(ONE, 1);
+        ledger.settled_by(ONE, 1);
 
         assert_eq!(offer(&mut ledger, ONE, "older", 1), Some(3));
     }
@@ -244,7 +272,7 @@ mod tests {
         for (arrived_at, expected) in [(4, 4), (5, 7), (6, 7), (7, 7), (8, 8)] {
             let mut ledger = Ledger::default();
             let next = ledger.announced(ONE, 2, arrived_at).unwrap();
-            ledger.received(ONE, TextDigest::of("the text before"), 5..=7);
+            ledger.received(ONE, ContentDigest::of("the text before"), 5..=7);
             assert_eq!(ledger.unchanged_since(next), Some(expected));
         }
     }

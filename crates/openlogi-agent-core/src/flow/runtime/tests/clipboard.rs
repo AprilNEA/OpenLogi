@@ -1,7 +1,8 @@
-//! Copied text goes with the pointer between two running generations.
+//! Copied text and files go with the pointer between two running generations.
 
+use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use openlogi_clipboard::ClipboardText;
 use openlogi_flow::clipboard::{Served, TextOffer, serve_fetch};
@@ -12,14 +13,12 @@ use super::bolt_round_trip::{
     KEYBOARD_UNIT, LEFT, MOUSE_UNIT, NOWHERE, Pair, RIGHT, cross, listed, wait_for_local_hold,
 };
 use super::{WAIT, call, rig_syncing};
-use crate::flow::runtime::clipboard::Clipboard;
 use crate::flow::runtime::clipboard::test_support::FakeClipboard;
 
 /// Two hosts with a clipboard each. The keyboard sleeps on the left one, so
 /// that only the mouse crosses.
 async fn start(left: &Arc<FakeClipboard>, right: &Arc<FakeClipboard>) -> Pair {
-    let clipboards =
-        [left, right].map(|clipboard| Some(Arc::clone(clipboard) as Arc<dyn Clipboard>));
+    let clipboards = [left, right].map(FakeClipboard::sync);
     let pair = Pair::start_syncing(clipboards).await;
     pair.radio.place(KEYBOARD_UNIT, NOWHERE);
     pair.left.inventory.send_replace(listed(false));
@@ -62,6 +61,50 @@ async fn copied_text_goes_with_the_pointer_both_ways() {
     right.copy(ClipboardText::Text("copied on the right".to_owned()));
     cross_with_the_mouse(&mut pair, RIGHT).await;
     left.wait_for("copied on the right").await;
+    assert_eq!((left.writes(), right.writes()), (1, 1));
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn copied_files_go_with_the_pointer_once() {
+    let here = tempfile::tempdir().unwrap();
+    let folder = here.path().join("folder");
+    let (inner, file) = (folder.join("inner"), here.path().join("file.txt"));
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    // More than one chunk.
+    let contents: Vec<u8> = (0..100_003_u32).map(|n| n.to_le_bytes()[0]).collect();
+    fs::write(&inner, &contents).unwrap();
+    fs::write(&file, "").unwrap();
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(1_790_000_000_123);
+    let handle = fs::File::options().write(true).open(&file).unwrap();
+    handle.set_modified(modified).unwrap();
+
+    let left = FakeClipboard::holding(ClipboardText::Absent);
+    let right = FakeClipboard::holding_text("older text on the right");
+    left.copy_files(&[folder, file]);
+    let mut pair = start(&left, &right).await;
+    cross_with_the_mouse(&mut pair, LEFT).await;
+    let received = right.wait_for_files(0).await;
+    let [folder, file] = &received[..] else {
+        panic!("only what was copied itself can be pasted: {received:?}");
+    };
+    assert!(folder.ends_with("folder") && folder.join("empty").is_dir());
+    assert_eq!(fs::read(folder.join("inner")).unwrap(), contents);
+    assert!(file.ends_with("file.txt"));
+    let metadata = fs::metadata(file).unwrap();
+    assert_eq!(
+        (metadata.len(), metadata.modified().unwrap()),
+        (0, modified)
+    );
+
+    // Windows can count a change after the files were put there.
+    right.copy_files(&received);
+    cross_with_the_mouse(&mut pair, RIGHT).await;
+    cross_with_the_mouse(&mut pair, LEFT).await;
+    // Whatever those crossings brought would be there before the next text.
+    right.copy(ClipboardText::Text("copied later".to_owned()));
+    cross_with_the_mouse(&mut pair, RIGHT).await;
+    left.wait_for("copied later").await;
     assert_eq!((left.writes(), right.writes()), (1, 1));
     pair.stop().await;
 }
@@ -139,7 +182,7 @@ async fn a_keyboard_that_follows_brings_no_text() {
 #[tokio::test]
 async fn a_handoff_does_not_wait_for_the_clipboard() {
     let clipboard = FakeClipboard::holding_text("older");
-    let rig = rig_syncing(false, Some(Arc::clone(&clipboard) as _)).await;
+    let rig = rig_syncing(false, clipboard.sync()).await;
     let offer = |sequence| TextOffer::new(sequence, format!("text {sequence}")).unwrap();
     let announce = |sequence| {
         message_envelope(FrameKind::ClipboardAnnounce, &offer(sequence).announce()).unwrap()
