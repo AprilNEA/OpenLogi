@@ -857,6 +857,10 @@ Print Screen, such as ShareX or Greenshot, receives it. On Windows and macOS,
 the `Screenshot` and `CaptureRegion` actions press the system's own screenshot
 shortcuts instead.
 
+`EmojiPicker` opens the emoji picker on Windows (Win+.), macOS (Ctrl+Cmd+Space)
+and KDE (Meta+.). `QuickSettings` opens quick settings on Windows (Win+A, the
+Action Center on Windows 10) and GNOME (Super+S). Elsewhere they do nothing.
+
 Keypad keys have their own names, since `+` separates chord tokens and a keypad
 digit is a different key from the top-row one: `Numpad0`–`Numpad9`,
 `NumpadPlus`, `NumpadMinus`, `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal`,

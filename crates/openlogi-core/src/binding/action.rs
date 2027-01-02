@@ -237,6 +237,16 @@ pub enum Action {
     MouseButton8,
     /// Extra mouse button 9; see [`Action::MouseButton6`].
     MouseButton9,
+    /// Open the system's emoji picker: Win+. on Windows, the Character Viewer
+    /// (⌃⌘Space) on macOS, and KDE's emoji selector (Meta+.) on Linux. Other
+    /// Linux desktops have no shared shortcut for one, so it is skipped there.
+    /// Appended — variant order is wire format.
+    EmojiPicker,
+    /// Open the system's quick settings: Win+A on Windows, which is the Action
+    /// Center on Windows 10, and Super+S on GNOME. macOS and other Linux
+    /// desktops have no shortcut for theirs, so it is skipped there.
+    /// Appended — variant order is wire format.
+    QuickSettings,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -316,6 +326,8 @@ macro_rules! for_each_unit_action {
             Screenshot "Screenshot" "actions.screenshot" System Camera,
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
+            EmojiPicker "Emoji Picker" "actions.emoji_picker" System Keyboard,
+            QuickSettings "Quick Settings" "actions.quick_settings" System Settings,
             ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
             PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
             NextKeypadPage "Next Keypad Page" "actions.next_keypad_page" System NextTab,

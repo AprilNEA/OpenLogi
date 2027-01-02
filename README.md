@@ -177,6 +177,8 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Microphone mute indicator | ✓ | — | — |
 | Copied text goes along with [Flow](docs/CONFIGURATION.md#copied-text) | — | Between Windows computers | — |
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
+| Emoji picker action | ✓ | ✓ | KDE only |
+| Quick settings action | — | ✓ | GNOME only |
 | Menu-bar / tray icon | ✓ | ✓ | — |
 | Device controls in the menu-bar / tray menu | ✓ | — | — |
 | In-app updates | Sparkle | Built-in | Built-in |

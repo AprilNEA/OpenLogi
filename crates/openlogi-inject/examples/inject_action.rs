@@ -178,7 +178,7 @@ fn print_usage() {
                   NextTab PrevTab ReloadPage\n\
                   MissionControl AppExpose PreviousDesktop NextDesktop\n\
                   ShowDesktop LaunchpadShow\n\
-                  LockScreen Screenshot\n\
+                  LockScreen Screenshot EmojiPicker QuickSettings\n\
                   PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume\n\
                   CycleDpiPresets ToggleSmartShift\n\
                   ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight\n\

@@ -380,6 +380,10 @@ fn persisted_name(action: Action) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the expected list has one line per persisted action name"
+)]
 fn persisted_action_variant_names_are_stable() {
     let mut actions = Action::catalog();
     actions.extend([
@@ -426,6 +430,7 @@ fn persisted_action_variant_names_are_stable() {
         "EasySwitchChannel1",
         "EasySwitchChannel2",
         "EasySwitchChannel3",
+        "EmojiPicker",
         "Find",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
@@ -455,6 +460,7 @@ fn persisted_action_variant_names_are_stable() {
         "PreviousDesktop",
         "PreviousDpiPreset",
         "PreviousKeypadPage",
+        "QuickSettings",
         "Redo",
         "ReloadPage",
         "ReopenTab",
@@ -647,6 +653,8 @@ fn category_navigation_variants() {
 fn category_system_variants() {
     assert_eq!(Action::LockScreen.category(), Category::System);
     assert_eq!(Action::Screenshot.category(), Category::System);
+    assert_eq!(Action::EmojiPicker.category(), Category::System);
+    assert_eq!(Action::QuickSettings.category(), Category::System);
 }
 
 #[test]

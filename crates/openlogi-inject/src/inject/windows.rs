@@ -19,11 +19,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_D, VK_DELETE, VK_DIVIDE,
+    SendInput, VK_A, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_D, VK_DELETE, VK_DIVIDE,
     VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_L, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR,
-    VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-    VK_VOLUME_UP,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_PERIOD,
+    VK_PRIOR, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_TAB, VK_UP, VK_VOLUME_DOWN,
+    VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
@@ -237,6 +237,9 @@ fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
         // hibernates instead when hibernation is enabled — no clean win from
         // a background agent, so the action is skipped on Windows for now.
         NativeAction::Sleep => None,
+        NativeAction::EmojiPicker => Some((VK_OEM_PERIOD, &[VK_LWIN])),
+        // Quick settings on Windows 11, the Action Center on Windows 10.
+        NativeAction::QuickSettings => Some((VK_A, &[VK_LWIN])),
     }
 }
 
@@ -627,13 +630,13 @@ mod tests {
 
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, KeysDown, ShortcutKeys,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, KeysDown, ShortcutKeys, VK_A,
         VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
         VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_RWIN,
-        VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
-        chord_inputs, combo, combo_inputs, combo_modifiers, held_key, is_extended_key, key_input,
-        modifier_down_with, native_chord, send_inputs, shell_command,
+        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR,
+        VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
+        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, combo_modifiers, held_key,
+        is_extended_key, key_input, modifier_down_with, native_chord, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -773,6 +776,24 @@ mod tests {
                 key.scan, expected_scan,
                 "{label} must carry its hardware scan code"
             );
+        }
+    }
+
+    /// The check is the inverse lookup because the layout decides where `.` and
+    /// `A` sit.
+    #[test]
+    fn system_panel_keys_carry_the_layouts_scan_code() {
+        let layout = ForegroundLayout::current();
+        for action in [NativeAction::EmojiPicker, NativeAction::QuickSettings] {
+            let (vk, _) = native_chord(action).expect("both panels have a Windows chord");
+            let key = Key::for_vk(vk, layout);
+            assert_ne!(key.scan, 0, "{action:?} must carry a scan code");
+            assert_eq!(
+                layout.virtual_key(key.scan),
+                vk,
+                "{action:?} must carry the scan code of its own key"
+            );
+            assert!(!key.extended, "{action:?} must not use an extended key");
         }
     }
 
@@ -1009,6 +1030,14 @@ mod tests {
         assert_eq!(
             native_chord(NativeAction::CaptureRegion),
             Some((VK_S, &[VK_LWIN, VK_LSHIFT][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::EmojiPicker),
+            Some((VK_OEM_PERIOD, &[VK_LWIN][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::QuickSettings),
+            Some((VK_A, &[VK_LWIN][..]))
         );
 
         let layout = ForegroundLayout::current();

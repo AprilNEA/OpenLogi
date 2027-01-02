@@ -121,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 49);
+    assert_eq!(PROTOCOL_VERSION, 50);
 }
 
 #[test]
@@ -546,6 +546,15 @@ fn easy_switch_channel_actions() {
 #[test]
 fn microphone_mute_action() {
     assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
+}
+
+/// The system panel actions are unit variants appended after
+/// `MouseButton9`, so every earlier index is unchanged.
+#[test]
+fn system_panel_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::EmojiPicker, "46");
+    assert_wire(&Action::QuickSettings, "47");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so

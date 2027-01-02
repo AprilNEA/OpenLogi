@@ -233,6 +233,9 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 /// like any shortcut.
 const LOCK_SCREEN_CHORD: &str = "Cmd+Ctrl+Q";
 
+/// The Edit menu's Emoji & Symbols chord, which opens the Character Viewer.
+const EMOJI_PICKER_CHORD: &str = "Cmd+Ctrl+Space";
+
 /// Lock Screen is an Apple menu item, reachable only by its chord.
 fn dispatch_native(native: NativeAction) {
     match native {
@@ -249,6 +252,10 @@ fn dispatch_native(native: NativeAction) {
         // synthesised power key), so ask powermanagement directly. `pmset
         // sleepnow` works for the console user without privileges.
         NativeAction::Sleep => sleep_system(),
+        NativeAction::EmojiPicker => press_combo(&super::parse_shortcut(EMOJI_PICKER_CHORD)),
+        NativeAction::QuickSettings => {
+            tracing::debug!("Control Center has no shortcut — action skipped");
+        }
     }
 }
 

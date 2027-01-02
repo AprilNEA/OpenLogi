@@ -194,6 +194,10 @@ pub enum NativeAction {
     CaptureRegion,
     /// Put the computer to sleep.
     Sleep,
+    /// Open the system's emoji picker.
+    EmojiPicker,
+    /// Open the system's quick settings panel.
+    QuickSettings,
 }
 
 /// A power-user scripting escape hatch, borrowed from its [`Action`].
@@ -253,6 +257,8 @@ impl Action {
             Action::Screenshot => Effect::Native(NativeAction::Screenshot),
             Action::CaptureRegion => Effect::Native(NativeAction::CaptureRegion),
             Action::Sleep => Effect::Native(NativeAction::Sleep),
+            Action::EmojiPicker => Effect::Native(NativeAction::EmojiPicker),
+            Action::QuickSettings => Effect::Native(NativeAction::QuickSettings),
 
             Action::PlayPause => Effect::Media(MediaKey::PlayPause),
             Action::NextTrack => Effect::Media(MediaKey::NextTrack),
