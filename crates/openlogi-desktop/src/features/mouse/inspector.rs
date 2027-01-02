@@ -12,7 +12,8 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, HeldDrag, default_binding, default_binding_on,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, HeldDrag, default_binding,
+    default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -23,7 +24,7 @@ use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, WorkflowScope, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon, workflow_button,
 };
-use crate::state::AppState;
+use crate::state::{AppState, BindingLayer};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
@@ -53,7 +54,10 @@ pub(super) struct BindingInspectorData<'a> {
     /// from the global profile.
     pub drag_hold: &'a BTreeMap<ButtonId, HeldDrag>,
     pub editing_app: Option<&'a str>,
-    pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    /// Gesture maps are edited in the normal layer only: the G-Shift layer
+    /// holds single actions.
+    pub layer: BindingLayer,
+    pub overridden: Option<&'a BTreeMap<ButtonId, Binding>>,
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
@@ -184,16 +188,15 @@ fn button_inspector(
     let overridden = data
         .overridden
         .is_some_and(|overrides| overrides.contains_key(&button));
-    if data.editing_app.is_none()
-        && let Some(gesture_map) = gesture_map
-    {
-        return gesture_inspector(button, gesture_map, direction, data, picker, pal, cx);
-    }
-    if let Some(app) = data.editing_app
-        && !overridden
-        && gesture_map.is_some()
-    {
-        return inherited_gesture_inspector(button, app, data, picker, pal, cx);
+    match (data.layer, gesture_map) {
+        (BindingLayer::Normal, Some(gesture_map)) => {
+            return gesture_inspector(button, gesture_map, direction, data, picker, pal, cx);
+        }
+        (BindingLayer::GShift, Some(_)) if !overridden => {
+            let layer = data.editing_app.unwrap_or_default();
+            return inherited_gesture_inspector(button, layer, data, picker, pal, cx);
+        }
+        _ => {}
     }
 
     let action = data
@@ -201,7 +204,7 @@ fn button_inspector(
         .get(&button)
         .cloned()
         .unwrap_or_else(|| default_binding_on(data.layout, button));
-    // Drag-hold mode, like gesture mode, lives in the global profile only.
+    // Drag-hold mode, like wheel-hold, lives in the global profile only.
     let drag = data
         .editing_app
         .is_none()
@@ -237,23 +240,12 @@ fn button_inspector(
         .children(wheel_hold_app_note(button, data, overridden, pal))
         .children(drag_hold_app_note(button, data, overridden, pal))
         .when(overridden, |panel| {
-            let observer = picker.view.clone();
-            panel.child(
-                control_button("inspector-use-default")
-                    .w_full()
-                    .icon(IconName::Undo)
-                    .label(tr!("profiles.use_the_default_profile"))
-                    .on_click(move |_, _, cx| {
-                        AppState::apply(cx, |state| state.clear_app_binding(button));
-                        observer.update(cx, |view, cx| {
-                            view.close_action_picker();
-                            cx.notify();
-                        });
-                    }),
-            )
+            panel.child(use_default_button(button, picker.view))
         })
         .when(
-            data.editing_app.is_none() && button == ButtonId::DpiToggle && !data.dpi_gestures,
+            data.layer == BindingLayer::Normal
+                && button == ButtonId::DpiToggle
+                && !data.dpi_gestures,
             |panel| {
                 panel.child(
                     div()
@@ -282,6 +274,23 @@ fn button_inspector(
                 pal,
                 cx,
             ))
+        })
+}
+
+/// Drops the open profile's override, stashed gesture map included.
+fn use_default_button(button: ButtonId, view: &Entity<MouseModelView>) -> impl IntoElement {
+    let observer = view.clone();
+    control_button("inspector-use-default")
+        .debug_selector(|| "inspector-use-default".into())
+        .w_full()
+        .icon(IconName::Undo)
+        .label(tr!("profiles.use_the_default_profile"))
+        .on_click(move |_, _, cx| {
+            AppState::apply(cx, |state| state.clear_app_binding(button));
+            observer.update(cx, |view, cx| {
+                view.close_action_picker();
+                cx.notify();
+            });
         })
 }
 
@@ -430,6 +439,14 @@ fn gesture_inspector(
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
     let current = gesture_action(gesture_map, button, direction);
+    let overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&button));
+    let status = match data.editing_app {
+        Some(app) if overridden => tr!("actions.overridden_in_app", app => app.to_string()),
+        Some(_) => tr!("profiles.inherited_from_default"),
+        None => tr!("actions.five_directions"),
+    };
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| {
@@ -445,7 +462,7 @@ fn gesture_inspector(
         .gap_3()
         .child(inspector_heading(
             tr!(button.translation_key()),
-            Some(tr!("actions.five_directions")),
+            Some(status),
             pal,
         ))
         .children(modes::mode_list(button, data, picker.view, pal))
@@ -457,6 +474,9 @@ fn gesture_inspector(
             pal,
         ))
         .child(current_action_card(&current, picker, pal))
+        .when(overridden, |panel| {
+            panel.child(use_default_button(button, picker.view))
+        })
         .children(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
@@ -516,6 +536,7 @@ fn gesture_directions(
                                     .child(localized_action_label(&action)),
                             ),
                     )
+                    .debug_selector(move || format!("inspector-direction-{direction:?}"))
                     .selected(selected)
                     .role(Role::Button)
                     .aria_label(aria_label)
@@ -527,12 +548,6 @@ fn gesture_directions(
                     })
                 }),
         )
-}
-
-/// Per-app bindings are single-action overrides, so they cannot carry a
-/// direction map.
-fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
-    editing_app.is_none() && button.supports_gesture_mode()
 }
 
 fn thumbwheel_body(
@@ -1177,7 +1192,7 @@ mod tests {
     fn default_profile_offers_gestures_for_every_supported_button() {
         let supported: Vec<_> = ButtonId::ALL
             .into_iter()
-            .filter(|button| can_enable_gestures(*button, None))
+            .filter(|button| button.supports_gesture_mode())
             .collect();
 
         assert_eq!(
@@ -1193,12 +1208,20 @@ mod tests {
         );
     }
 
+    /// Wheel hold and drag hold are device-wide, so an app profile leaves them out.
     #[test]
-    fn per_app_profile_does_not_offer_forward_gesture_mode() {
-        assert!(!can_enable_gestures(
-            ButtonId::Forward,
-            Some("com.apple.Safari")
-        ));
+    fn an_app_profile_offers_only_a_single_action_and_gestures() {
+        use super::modes::{ButtonMode, offered_modes};
+
+        let (bindings, gesture_maps) = (BTreeMap::new(), BTreeMap::new());
+        let held = BTreeSet::from([ButtonId::Forward]);
+        let mut data = global_profile(&bindings, &gesture_maps, &held, &NO_DRAG_HOLD);
+        data.editing_app = Some("Safari");
+        assert_eq!(ButtonMode::of(ButtonId::Forward, &data), ButtonMode::Single);
+        assert_eq!(
+            offered_modes(ButtonId::Forward, &data),
+            vec![ButtonMode::Single, ButtonMode::Gestures]
+        );
     }
 
     static NO_DRAG_HOLD: BTreeMap<ButtonId, HeldDrag> = BTreeMap::new();
@@ -1222,6 +1245,7 @@ mod tests {
             wheel_hold,
             drag_hold,
             editing_app: None,
+            layer: BindingLayer::Normal,
             overridden: None,
             press_force: None,
         }

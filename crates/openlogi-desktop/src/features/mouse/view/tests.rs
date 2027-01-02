@@ -565,6 +565,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 wheel_hold: &BTreeSet::new(),
                 drag_hold: &BTreeMap::new(),
                 editing_app: None,
+                layer: BindingLayer::Normal,
                 overridden: None,
                 press_force: None,
                 extra_actions: &[],
@@ -1040,8 +1041,9 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        cx.debug_bounds("inspector-mode-list").is_none(),
-        "modes are device-wide, so an app profile does not list them"
+        cx.debug_bounds("inspector-mode-gestures").is_some()
+            && cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
+        "an app profile lists gestures, but not the device-wide held modes"
     );
     assert!(
         cx.debug_bounds("inspector-wheel-hold-app-note").is_some(),
@@ -1239,41 +1241,98 @@ fn the_mode_list_moves_between_hold_and_drag_and_sideways_scrolling(cx: &mut Tes
     cx.run_until_parked();
 }
 
-/// An app profile replaces a gesture button's gestures with a button binding,
-/// which gets a release.
+/// An app profile edits the gesture map it inherits in place: a direction
+/// edit gives the app its own map, a single action stashes that map, gestures
+/// bring it back, and the default profile's map never changes.
 #[gpui::test]
-fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
+fn an_app_profile_edits_its_own_gestures_without_changing_the_default(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let key = ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY);
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.set_gesture_mode(ButtonId::Back, true);
+        device.set_gesture_direction(ButtonId::Back, GestureDirection::Up, Action::Copy);
+    });
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    let map = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .unwrap()
+                .gesture_bindings()
+                .get(&ButtonId::Back)
+                .cloned()
+        })
+    };
+    let up = |cx: &mut VisualTestContext| map(cx).map(|map| map[&GestureDirection::Up].clone());
+    let edit = |cx: &mut VisualTestContext, app: Option<&str>| {
+        let app = app.map(Into::into);
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| state.set_editing_app(app));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let original = map(cx);
+    // Tall enough that the action rows below the directions need no scrolling.
+    cx.simulate_resize(size(px(1200.), px(2600.)));
+    edit(cx, Some("com.apple.Safari"));
+
+    // Inherited: the gesture editor shows, with nothing to reset.
+    assert!(cx.debug_bounds("inspector-direction-Up").is_some());
+    assert!(cx.debug_bounds("inspector-use-default").is_none());
+    assert_eq!(up(cx), Some(Action::Copy));
+
+    click_picker_control(cx, "inspector-mode-single");
+    assert_eq!(up(cx), None);
+    click_picker_control(cx, "inspector-mode-gestures");
+    assert_eq!(up(cx), Some(Action::Copy));
+
+    let mut expected = map(cx).expect("the app gestures again");
+    click_picker_control(cx, "inspector-direction-Up");
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-gesture-action-Paste");
+    expected.insert(GestureDirection::Up, Action::Paste);
+    assert_eq!(map(cx), Some(expected), "only Up changes in the app");
+    edit(cx, None);
+    assert_eq!(map(cx), original, "Default keeps its map");
+
+    edit(cx, Some("com.apple.Safari"));
+    click_picker_control(cx, "inspector-use-default");
+    assert_eq!(up(cx), Some(Action::Copy));
+    assert!(cx.debug_bounds("inspector-use-default").is_none());
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The G-Shift layer shows a gesturing button as inherited from the normal
+/// layer and offers no gesture controls, which would edit Default.
+#[gpui::test]
+fn the_gshift_layer_offers_no_gesture_controls(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
     config.edit_device(
         &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
-        |device| {
-            device.set_gesture_mode(ButtonId::Back, true);
-        },
+        |device| device.set_gesture_mode(ButtonId::Back, true),
     );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     cx.update(|_, cx| {
-        AppState::apply(cx, |state| {
-            state.set_editing_app(Some("com.apple.Safari".into()))
-        });
+        AppState::apply(cx, |state| state.set_binding_layer(BindingLayer::GShift));
     });
     view.update(cx, |view, _| {
         view.mode = mem::take(&mut view.mode).open_picker();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
+    assert!(cx.debug_bounds("inspector-mode-list").is_none());
+    assert!(cx.debug_bounds("inspector-direction-Up").is_none());
     assert!(cx.debug_bounds("inspector-gesture-override-Copy").is_some());
-    assert!(
-        cx.debug_bounds("inspector-gesture-override-DpiShift")
-            .is_some()
-    );
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
 
-/// The card chrome and line height are what the default rem size gives.
 fn values(widest: f32) -> ValueMetrics {
     ValueMetrics {
         fit_w: [widest, widest / 2., widest / 3.],
@@ -1603,7 +1662,7 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
             .expect("the app profile is open");
         assert_eq!(
             overrides.get(&ButtonId::ThumbwheelScrollUp),
-            Some(&Action::Copy)
+            Some(&Binding::Single(Action::Copy))
         );
         assert!(
             !overrides.contains_key(&ButtonId::ThumbwheelScrollDown),
@@ -1733,13 +1792,19 @@ fn drag_hold_callout_app_override() {
         (ButtonId::Forward, HeldDrag::TwoFingerSwipe),
     ]);
     // The app maps Back to Copy and leaves Forward to the global profile.
-    let overrides = BTreeMap::from([(ButtonId::Back, Action::Copy)]);
+    let app_bindings = BTreeMap::from([(ButtonId::Back, Action::Copy)]);
+    let overrides = BTreeMap::from([(ButtonId::Back, Binding::Single(Action::Copy))]);
     let label = |button, editing_app| {
-        let (gestures, shown) =
-            super::labels::callout_held_modes(&no_gestures, &drags, editing_app, Some(&overrides));
+        let (gestures, shown) = super::labels::callout_held_modes(
+            &no_gestures,
+            &drags,
+            editing_app,
+            BindingLayer::Normal,
+            Some(&overrides),
+        );
         super::labels::binding_label_for_control(
             MouseControlId::Button(button),
-            &overrides,
+            &app_bindings,
             &gestures,
             &shown,
         )

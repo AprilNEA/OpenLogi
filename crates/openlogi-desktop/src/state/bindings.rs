@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::app::{AppContext, AppId, AppProfileKey};
@@ -35,8 +36,8 @@ pub(super) struct BindingState {
     active_button: Option<ButtonId>,
     button_bindings: BTreeMap<ButtonId, Action>,
     gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// Device-global like the gesture maps: a per-app entry holds one `Action`, so
-    /// wheel-hold lives only in the global profile.
+    /// Wheel-hold lives only in the global profile; an app-specific single action or
+    /// gesture map replaces it for that application.
     wheel_hold_buttons: BTreeSet<ButtonId>,
     /// Device-global for the same reason as `wheel_hold_buttons`.
     drag_hold_buttons: BTreeMap<ButtonId, HeldDrag>,
@@ -118,11 +119,10 @@ impl BindingState {
             button_bindings.extend(layer.clone());
         }
         self.button_bindings = button_bindings;
-        self.gesture_bindings = persistent_key.map_or_else(BTreeMap::new, |key| {
-            let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
-            maps.extend(oshook_gestures_for(config, Some(key), None));
-            maps
-        });
+        let context = self.editing_app(persistent_key).map(AppContext::Profile);
+        let mut gesture_bindings = hidpp_gesture_maps_for(config, persistent_key, context);
+        gesture_bindings.extend(oshook_gestures_for(config, persistent_key, context));
+        self.gesture_bindings = gesture_bindings;
         self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
             ButtonId::ALL
                 .into_iter()
@@ -267,14 +267,13 @@ impl AppState {
         &self.bindings.button_bindings
     }
 
-    /// Device-global gesture direction maps for the selected device.
+    /// Effective gesture direction maps for the selected device and editor profile.
     #[must_use]
     pub fn gesture_bindings(&self) -> &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
         &self.bindings.gesture_bindings
     }
 
-    /// Device-level like [`Self::gesture_bindings`], so it does not vary with the
-    /// profile this window has open.
+    /// Device-level, so it does not vary with the profile this window has open.
     #[must_use]
     pub fn wheel_hold_buttons(&self) -> &BTreeSet<ButtonId> {
         &self.bindings.wheel_hold_buttons
@@ -400,9 +399,8 @@ impl AppState {
         let app = self.editing_app().cloned();
         let gshift = self.binding_layer() == BindingLayer::GShift;
         self.config.edit(|config| {
-            // A per-app entry is `Action`-valued, so an override always
-            // replaces the whole button — which is exactly what picking one
-            // action means, and why gesture mode is not offered in this scope.
+            // Picking one action stashes the app's direction map without
+            // changing the global gestures.
             if let Some(app) = app {
                 config.edit_device(&key, |device| {
                     device.set_per_app_binding(&app, button, Some(action));
@@ -429,6 +427,7 @@ impl AppState {
                 });
             }
         });
+        self.refresh_binding_projections();
         // The agent owns the hook; have it rebuild its live map from config.
         self.persist_and_reload("binding");
         events
@@ -512,7 +511,7 @@ impl AppState {
             let Some(device) = config.devices.get_mut(key.as_str()) else {
                 return false;
             };
-            let buttons = device.per_app_bindings.remove(app).is_some();
+            let buttons = device.remove_app_profile(app);
             let ring = device.action_ring.per_app.remove(app).is_some();
             buttons || ring
         });
@@ -542,13 +541,16 @@ impl AppState {
     }
 
     fn clear_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
-        if !self.config.device(key).per_app_bindings.contains_key(app) {
+        let device = self.config.device(key);
+        if !device.per_app_bindings.contains_key(app)
+            && !device.per_app_disabled_gestures.contains_key(app)
+        {
             // An application selected but never edited is window-local only.
             return true;
         }
         self.config.edit(|config| {
             config.edit_device(key, |device| {
-                device.per_app_bindings.remove(app);
+                device.remove_app_profile(app);
             });
         });
         let saved = self.persist_and_reload("per-app profile");
@@ -560,15 +562,23 @@ impl AppState {
     /// global profile. `None` in the global profile, where there is nothing to
     /// distinguish.
     #[must_use]
-    pub fn editing_app_overrides(&self) -> Option<&BTreeMap<ButtonId, Action>> {
+    pub fn editing_app_overrides(&self) -> Option<Cow<'_, BTreeMap<ButtonId, Binding>>> {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         if self.binding_layer() == BindingLayer::GShift {
-            return self.config.device(key).gshift_overrides();
+            return self.config.device(key).gshift_overrides().map(|layer| {
+                Cow::Owned(
+                    layer
+                        .iter()
+                        .map(|(button, action)| (*button, Binding::Single(action.clone())))
+                        .collect(),
+                )
+            });
         }
         self.editing_app()
             .and_then(|app| self.config.device(key).per_app_overrides(app))
+            .map(Cow::Borrowed)
     }
 
     /// Apply one paired thumb-wheel preset atomically. Both directional
@@ -648,20 +658,21 @@ impl AppState {
         else {
             return events;
         };
-        // Gesture mode is a property of the device's global bindings — a
-        // per-app entry holds one `Action` and has no per-direction shape to
-        // promote into. The picker hides the entry point in a per-app profile;
-        // this is the backstop, because writing it here would silently change
-        // every app instead of the one on screen.
-        if self.editing_app().is_some() {
-            debug!(?button, "gesture mode is not editable in a per-app profile");
+        // The G-Shift layer holds single actions; gesture maps belong to the
+        // normal layer, so an edit arriving there must not reach Default.
+        if self.binding_layer() == BindingLayer::GShift {
+            debug!(?button, "gesture mode is not editable in the G-Shift layer");
             return events;
         }
-        if self.config.device(&key).is_gesture_mode(button) == enabled {
+        self.refresh_binding_projections();
+        if self.gesture_bindings().contains_key(&button) == enabled {
             return events;
         }
-        self.config.edit(|config| {
-            config.edit_device(&key, |device| device.set_gesture_mode(button, enabled));
+        let app = self.editing_app().cloned();
+        self.config.edit(|config| match app {
+            Some(app) if enabled => config.enable_per_app_gestures(&key, &app, button),
+            Some(app) => config.disable_per_app_gestures(&key, &app, button),
+            None => config.edit_device(&key, |device| device.set_gesture_mode(button, enabled)),
         });
         // The mode change shuffles bindings between the single + gesture maps.
         self.refresh_binding_projections();
@@ -697,7 +708,8 @@ impl AppState {
         else {
             return events;
         };
-        // Same backstop as `commit_gesture_mode`.
+        // Wheel-hold stays device-global, so writing here would change every
+        // app instead of the one on screen.
         if self.editing_app().is_some() {
             debug!(?button, "wheel-hold is not editable in a per-app profile");
             return events;
@@ -743,8 +755,7 @@ impl AppState {
         else {
             return events;
         };
-        // Same backstop as `commit_wheel_hold`: a per-app entry holds one
-        // `Action`, so writing here would change every app.
+        // Same backstop as `commit_wheel_hold`.
         if self.editing_app().is_some() {
             debug!(?button, "drag-hold is not editable in a per-app profile");
             return events;
@@ -781,25 +792,23 @@ impl AppState {
             );
             return events;
         };
-        let is_gesture_mode = self.config.device(&key).is_gesture_mode(button);
         if !button.supports_gesture_mode() {
             debug!(?button, "gestures are not supported for this control");
             return events;
         }
-        // Same backstop as `commit_gesture_mode`: direction maps live only in the
-        // global profile.
-        if self.editing_app().is_some() {
+        if self.binding_layer() == BindingLayer::GShift {
             debug!(
                 ?button,
                 ?direction,
-                "gestures are not editable in a per-app profile"
+                "gestures are not editable in the G-Shift layer"
             );
             return events;
         }
         // A stray edit on a button not in gesture mode must NOT silently
         // promote it (the gesture editor shouldn't be reachable in that
         // state): no-op instead.
-        if !is_gesture_mode {
+        self.refresh_binding_projections();
+        if !self.gesture_bindings().contains_key(&button) {
             debug!(
                 ?button,
                 ?direction,
@@ -807,16 +816,16 @@ impl AppState {
             );
             return events;
         }
-        self.bindings
-            .gesture_bindings
-            .entry(button)
-            .or_default()
-            .insert(direction, action.clone());
-        self.config.edit(|config| {
-            config.edit_device(&key, |device| {
+        let app = self.editing_app().cloned();
+        self.config.edit(|config| match app {
+            Some(app) => {
+                config.set_per_app_gesture_direction(&key, &app, button, direction, action);
+            }
+            None => config.edit_device(&key, |device| {
                 device.set_gesture_direction(button, direction, action);
-            });
+            }),
         });
+        self.refresh_binding_projections();
         // The agent owns the gesture watcher; have it rebuild from config.
         self.persist_and_reload("gesture binding");
         events

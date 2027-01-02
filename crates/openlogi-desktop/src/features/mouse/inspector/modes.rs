@@ -3,8 +3,8 @@
 //! A button's binding has one shape at a time (a single action, gestures,
 //! holding to scroll sideways, or hold and drag), so the inspector offers
 //! them as one choice. Picking a row converts the binding and keeps its
-//! click action. The modes live in the global profile only, as the bindings
-//! they write do.
+//! click action. An app profile offers the first two only: holding to scroll
+//! sideways and hold and drag live in the global profile.
 
 use gpui::{
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -13,12 +13,12 @@ use gpui::{
 use gpui_kit::component::{Icon, Selectable as _, v_flex};
 use openlogi_core::binding::{ButtonId, GestureDirection, HeldDrag};
 
-use super::{BindingInspectorData, can_enable_gestures, offers_drag_hold};
+use super::{BindingInspectorData, offers_drag_hold};
 use crate::features::binding_editor::{GESTURE_BUTTON_ICON, editor_section};
 use crate::features::mouse::view::{
     MouseModelView, drag_hold_fingers, drag_hold_icon, drag_hold_text,
 };
-use crate::state::{AppState, StateEvents};
+use crate::state::{AppState, BindingLayer, StateEvents};
 use crate::ui::components::MenuRow;
 use crate::ui::theme::{Palette, Typography as _};
 
@@ -42,10 +42,12 @@ impl ButtonMode {
         Self::HoldAndDrag,
     ];
 
-    /// The mode `button` is in, read from the global profile's maps.
+    /// The mode `button` is in, in the open profile.
     pub(super) fn of(button: ButtonId, data: &BindingInspectorData<'_>) -> Self {
         if data.gesture_maps.contains_key(&button) {
             Self::Gestures
+        } else if data.editing_app.is_some() {
+            Self::Single
         } else if data.drag_hold.contains_key(&button) {
             Self::HoldAndDrag
         } else if data.wheel_hold.contains(&button) {
@@ -102,11 +104,15 @@ impl ButtonMode {
         match self {
             Self::Single => true,
             Self::Gestures => {
-                can_enable_gestures(button, None)
+                button.supports_gesture_mode()
                     && (button != ButtonId::DpiToggle || data.dpi_gestures)
             }
-            Self::ScrollSideways => button.supports_wheel_hold() && data.virtual_thumbwheel,
-            Self::HoldAndDrag => offers_drag_hold(button, data),
+            Self::ScrollSideways => {
+                data.editing_app.is_none()
+                    && button.supports_wheel_hold()
+                    && data.virtual_thumbwheel
+            }
+            Self::HoldAndDrag => data.editing_app.is_none() && offers_drag_hold(button, data),
         }
     }
 }
@@ -152,14 +158,14 @@ fn commit_mode(
 }
 
 /// The Mode list, or `None` where the button has only one mode or the
-/// inspector edits an app profile.
+/// inspector edits the G-Shift layer.
 pub(super) fn mode_list(
     button: ButtonId,
     data: &BindingInspectorData<'_>,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> Option<gpui::AnyElement> {
-    if data.editing_app.is_some() {
+    if data.layer == BindingLayer::GShift {
         return None;
     }
     let modes = offered_modes(button, data);

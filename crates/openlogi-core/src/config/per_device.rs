@@ -148,7 +148,7 @@ impl DeviceConfig {
                 .per_app_bindings
                 .values()
                 .flat_map(BTreeMap::values)
-                .any(|action| *action == Action::GShift)
+                .any(Binding::is_gshift)
     }
 
     /// The stored choice, else host mode when a setting needs it.
@@ -173,7 +173,7 @@ impl DeviceConfig {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(button, action)| customized(button, &Binding::Single(action.clone())));
+                .any(|(button, binding)| customized(button, binding));
         needs_host.then_some(OnboardMemory::Off)
     }
 
@@ -187,6 +187,11 @@ impl DeviceConfig {
         for overlay in self.per_app_bindings.values_mut() {
             overlay.retain(|button, _| kept(button));
         }
+        for stash in self.per_app_disabled_gestures.values_mut() {
+            stash.retain(|button, _| kept(button));
+        }
+        self.per_app_disabled_gestures
+            .retain(|_, stash| !stash.is_empty());
     }
 
     /// Whether shrinking past `page` would drop a binding.
@@ -200,7 +205,9 @@ impl DeviceConfig {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(button, action)| on_page(button) && *action != Action::None)
+                .any(|(button, binding)| {
+                    on_page(button) && *binding != Binding::Single(Action::None)
+                })
     }
 }
 

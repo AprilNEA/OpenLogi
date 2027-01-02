@@ -254,7 +254,7 @@ fn keyboard_native_removes_the_whole_compound_binding_but_not_other_settings() {
             .device(&ConfigKey::legacy_model(KEY))
             .per_app_overrides(&"com.example.Editor".into())
             .unwrap()[&CALCULATOR],
-        Action::Paste
+        Binding::Single(Action::Paste)
     );
     assert_eq!(
         saved.device(&ConfigKey::legacy_model(KEY)).fn_lock,
@@ -324,7 +324,7 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
                 .device(&ConfigKey::legacy_model(KEY))
                 .per_app_overrides(&"com.example.Browser".into())
                 .unwrap()[&CALCULATOR],
-            Action::Undo
+            Binding::Single(Action::Undo)
         );
         assert_eq!(
             events,

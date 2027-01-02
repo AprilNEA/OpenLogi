@@ -285,9 +285,8 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 
 /// The device-wide profile is read with the defaults the session dispatches, so
 /// a keypad with more than one page captures its paging keys even with nothing
-/// else bound. A per-app override replaces the whole button with a single
-/// action, so its presence captures the key exactly as the same device-wide
-/// binding does.
+/// else bound. A per-app override replaces the whole button, so its
+/// presence captures the key exactly as the same device-wide binding does.
 fn binds_keys_in_some_profile(config: &Config, config_key: &ConfigKey) -> bool {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
     !keyboard_divert_set(&device_wide).captures_nothing()
@@ -296,11 +295,5 @@ fn binds_keys_in_some_profile(config: &Config, config_key: &ConfigKey) -> bool {
             .per_app_bindings
             .keys()
             .filter_map(|app| config.device(config_key).per_app_overrides(app))
-            .any(|overrides| {
-                let overrides = overrides
-                    .iter()
-                    .map(|(button, action)| (*button, Binding::Single(action.clone())))
-                    .collect();
-                !keyboard_divert_set(&overrides).captures_nothing()
-            })
+            .any(|overrides| !keyboard_divert_set(overrides).captures_nothing())
 }
