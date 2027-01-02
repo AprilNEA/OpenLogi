@@ -19,8 +19,6 @@ bitflags::bitflags! {
     }
 }
 
-/// A single touch point in a raw-data report.
-///
 /// The finger ID is the touch point's position (`0..4`) in the report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -41,9 +39,7 @@ pub struct TouchMousePoint {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum TouchMouseRawEvent {
-    /// Raw data for up to four touch points; a lifted finger is `None`.
-    ///
-    /// Only reported in a raw mode (see
+    /// A lifted finger is `None`. Only reported in a raw mode (see
     /// [`set_raw_mode`](super::TouchMouseRawFeature::set_raw_mode)).
     RawData {
         /// Touch points indexed by finger ID (`0..4`).
@@ -53,23 +49,19 @@ pub enum TouchMouseRawEvent {
     StatusChanged(TouchMouseStatus),
 }
 
-/// Decodes one touch point's four bytes, or `None` when the finger is lifted.
 fn decode_touch(bytes: &[u8]) -> Option<TouchMousePoint> {
     let [x_high, y_high, low_nibbles, widths] = [bytes[0], bytes[1], bytes[2], bytes[3]];
     if x_high == LIFTED {
         return None;
     }
     Some(TouchMousePoint {
-        // X takes the high 8 bits from `x_high` and the low 4 from the low nibble.
         x: (u16::from(x_high) << 4) | u16::from(low_nibbles & 0x0f),
-        // Y takes the high 8 bits from `y_high` and the low 4 from the high nibble.
         y: (u16::from(y_high) << 4) | u16::from(low_nibbles >> 4),
         width_x: widths & 0x0f,
         width_y: widths >> 4,
     })
 }
 
-/// Decodes the `0x6110` event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<TouchMouseRawEvent> {
     match sub_id {
         0 => {

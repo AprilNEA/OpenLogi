@@ -27,7 +27,7 @@ rule:
                 stopBy: end
                 has:
                   field: name
-                  regex: '^(reapply_targets|plan_reapply|refresh_inventory_inner)$'
+                  regex: '^(reapply_targets|plan_reapply|refresh_inventory|settings_moved|os_layout_appeared)$'
     - not:
         inside:
           kind: function_item

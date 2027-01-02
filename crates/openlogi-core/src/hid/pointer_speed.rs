@@ -1,7 +1,4 @@
-//! Pointer speed of a mouse that scales its own motion — pure data, no I/O.
-//!
-//! The HID++ reads and writes that carry a [`PointerSpeed`] live in
-//! `openlogi_device::write::pointer_scaling`.
+//! Pointer speed of a mouse that scales its own motion.
 
 use az::SaturatingAs;
 use nutype::nutype;
@@ -40,8 +37,7 @@ const RAW_MAX: u16 = 0x0300;
 pub struct PointerSpeed(u16);
 
 impl PointerSpeed {
-    /// The slowest speed, 0.125×. Precision mode moves the pointer at this
-    /// speed, as in Logi Options+.
+    /// The slowest speed, 0.125×.
     pub const MIN: Self = match Self::try_new(RAW_MIN) {
         Ok(speed) => speed,
         Err(_) => panic!("valid minimum pointer speed"),
@@ -75,11 +71,9 @@ impl PointerSpeed {
         f32::from(self.into_inner()) / f32::from(RAW_DEFAULT)
     }
 
-    /// The speed at `position` on a `0..=100` slider. The slider is
-    /// geometric on each side of its midpoint, as in Logi Options+: `0` is
-    /// [`Self::MIN`], `50` is [`Self::DEFAULT`], `100` is [`Self::MAX`], and
-    /// equal steps change the speed by equal ratios. A position outside
-    /// `0..=100` counts as the nearer end, and `NaN` as the midpoint.
+    /// The speed at `position` on a `0..=100` slider, geometric on each side of
+    /// its midpoint as in Logi Options+: equal steps change the speed by equal
+    /// ratios. `50` is [`Self::DEFAULT`], and `NaN` counts as the midpoint.
     #[must_use]
     pub fn from_slider(position: f32) -> Self {
         let position = if position.is_nan() {
@@ -97,8 +91,7 @@ impl PointerSpeed {
         )
     }
 
-    /// Where this speed sits on the `0..=100` slider of
-    /// [`Self::from_slider`].
+    /// Where this speed sits on the `0..=100` slider of [`Self::from_slider`].
     #[must_use]
     pub fn slider_position(self) -> f32 {
         let multiplier = self.multiplier();
@@ -112,8 +105,7 @@ impl PointerSpeed {
         SLIDER_MID + offset * SLIDER_MID
     }
 
-    /// [`Self::slider_position`] rounded to a whole percent, the way Logi
-    /// Options+ labels its slider.
+    /// Rounded to a whole percent, the way Logi Options+ labels its slider.
     #[must_use]
     pub fn slider_percent(self) -> u8 {
         self.slider_position()

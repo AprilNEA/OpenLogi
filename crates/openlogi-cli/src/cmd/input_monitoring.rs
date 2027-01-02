@@ -1,21 +1,13 @@
-//! The macOS Input Monitoring gate for commands that open devices directly
-//! instead of reading them through the agent.
-
 use anyhow::{Result, anyhow};
 
-/// Raise the macOS Input Monitoring consent dialog before a command opens a
-/// device directly, mirroring the agent's own gate
-/// (`openlogi_agent::lifecycle::request_input_monitoring`).
-///
-/// Without this, `IOHIDDeviceOpen` is silently denied and this binary's own
-/// Input Monitoring row never appears in System Settings at all for a user
-/// to grant — `has_access()` only ever answers `false`, forever, for a
-/// process that never once called the prompting API. Confirmed live on
-/// `diag controls` (#1213): a device already granted to the packaged
-/// `OpenLogi Agent` helper still failed to open here, because a grant to the
-/// agent does nothing for this separate process. Run from a shell, macOS
-/// judges the app that launched the command (the terminal), so that is the
-/// row the dialog adds.
+/// Without the consent dialog, `IOHIDDeviceOpen` is silently denied and this
+/// binary's own Input Monitoring row never appears in System Settings at all
+/// for a user to grant — `has_access()` only ever answers `false`, forever, for
+/// a process that never once called the prompting API. Confirmed live on `diag
+/// controls` (#1213): a device already granted to the packaged `OpenLogi Agent`
+/// helper still failed to open here, because a grant to the agent does nothing
+/// for this separate process. Run from a shell, macOS judges the app that
+/// launched the command (the terminal), so that is the row the dialog adds.
 pub(crate) async fn request() -> Result<()> {
     if openlogi_hid::permissions::has_access() {
         return Ok(());

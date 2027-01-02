@@ -11,14 +11,14 @@ keywords = ["logitech", "hidpp", "hid", "mouse", "cli"]
 categories = ["command-line-utilities", "hardware-support"]
 
 [dependencies]
-openlogi-core = { path = "../openlogi-core", version = "0.9.0", features = ["logging", "worker"] }
-openlogi-device = { path = "../openlogi-device", version = "0.9.0" }
+openlogi-core = { path = "../openlogi-core", version = "0.9.1", features = ["logging", "worker"] }
+openlogi-device = { path = "../openlogi-device", version = "0.9.1" }
+openlogi-device-registry.workspace = true
 openlogi-fixture = { workspace = true, features = ["fs"] }
-openlogi-hid = { path = "../openlogi-hid", version = "0.9.0" }
-openlogi-camera = { path = "../openlogi-camera", version = "0.9.0" }
-openlogi-assets = { path = "../openlogi-assets", version = "0.9.0" }
-openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.0" }
-atomic-write-file = { workspace = true }
+openlogi-hid = { path = "../openlogi-hid", version = "0.9.1" }
+openlogi-camera = { path = "../openlogi-camera", version = "0.9.1" }
+openlogi-assets = { path = "../openlogi-assets", version = "0.9.1" }
+openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.1" }
 tarpc = { workspace = true }
 png = "0.17"
 clap = { workspace = true }
@@ -30,8 +30,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 futures = "0.3"
-openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.0", features = ["test-support"] }
-tempfile = "3"
+openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.1", features = ["test-support"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

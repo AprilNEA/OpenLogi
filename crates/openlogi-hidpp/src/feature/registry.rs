@@ -1,5 +1,4 @@
-//! Maintains a registry of well-known HID++2.0 features and their default
-//! implementations.
+//! Well-known HID++2.0 features and their default implementations.
 
 use std::{
     any::TypeId,
@@ -66,15 +65,17 @@ use crate::{
         vertical_scrolling::VerticalScrollingFeature,
         wireless_device_status::WirelessDeviceStatusFeature,
     },
+    protocol::{DeviceIndex, v20::FeatureIndex},
 };
 
-/// Represents a function that creates a new dynamically sized feature
-/// implementation.
-pub type FeatureImplProducer =
-    fn(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> (TypeId, Arc<dyn Feature>);
+/// Creates a new dynamically sized feature implementation.
+pub type FeatureImplProducer = fn(
+    chan: Arc<HidppChannel>,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
+) -> (TypeId, Arc<dyn Feature>);
 
-/// Represents a known feature implementation starting from a specific feature
-/// version.
+/// A feature implementation starting from a specific feature version.
 #[derive(Clone, Copy, Debug, Hash)]
 pub struct FeatureVersion {
     /// The minimum feature version the implementation supports.
@@ -87,13 +88,11 @@ pub struct FeatureVersion {
 /// Represents a known HID++2.0 device feature.
 #[derive(Clone, Copy, Debug, Hash)]
 pub struct KnownFeature {
-    /// The name of the feature.
-    /// This is usually a slightly modified version of the name found in
-    /// Logitech's documentation.
+    /// Usually a slightly modified version of the name found in Logitech's
+    /// documentation.
     pub name: &'static str,
 
-    /// A list of concrete implementations of the feature, each supporting the
-    /// feature starting from a specific version.
+    /// Concrete implementations, each starting from a specific version.
     pub versions: &'static [FeatureVersion],
 }
 
@@ -102,8 +101,7 @@ pub fn lookup(feature_id: u16) -> Option<KnownFeature> {
     KNOWN_FEATURES.get(&feature_id).copied()
 }
 
-/// Looks up all implementations supporting a specific feature ID and version
-/// combination.
+/// Looks up all implementations supporting a feature ID and version.
 #[must_use]
 pub fn lookup_version(feature_id: u16, feature_version: u8) -> Option<Vec<FeatureVersion>> {
     lookup(feature_id).map(|feat| {
@@ -115,11 +113,10 @@ pub fn lookup_version(feature_id: u16, feature_version: u8) -> Option<Vec<Featur
     })
 }
 
-/// Creates a new feature with a dynamic return type.
 fn new_dyn<F: CreatableFeature>(
     chan: Arc<HidppChannel>,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> (TypeId, Arc<dyn Feature>) {
     (
         TypeId::of::<F>(),
@@ -127,11 +124,8 @@ fn new_dyn<F: CreatableFeature>(
     )
 }
 
-/// Builds [`KNOWN_FEATURES`]. Each row is `id "Name"` for a feature we only know
-/// by name, or `id "Name" => Impl, ...` to also register one or more default
-/// implementations through [`new_dyn`]. Listing several impls mirrors a feature
-/// that ships multiple versions, each contributing its own
-/// [`CreatableFeature::STARTING_VERSION`] in declaration order.
+/// A row without an impl is a feature we only know by name. Several impls
+/// mirror a feature that ships multiple versions.
 ///
 /// Each listed impl's [`CreatableFeature::ID`] is asserted at compile time to
 /// equal the row's `id` literal, so a typo can never register a feature's
@@ -285,12 +279,10 @@ mod tests {
 
     #[test]
     fn macro_registers_one_version_per_listed_impl() {
-        // The `=> A, B` form keeps the original table's ability to register
-        // several versioned implementations under a single feature id. Every
-        // row's id must match its impls' real `CreatableFeature::ID`, so the
-        // two-impl row lists `FeatureSetFeature` twice under its own id
-        // (0x0001) rather than pairing it with an unrelated feature. The
-        // real two-impl row (`0x8070`) is covered by its own feature tests.
+        // Every row's id must match its impls' real `CreatableFeature::ID`, so the
+        // two-impl row lists `FeatureSetFeature` twice under its own id (0x0001)
+        // rather than pairing it with an unrelated feature. The real two-impl row
+        // (`0x8070`) is covered by its own feature tests.
         let map: HashMap<u16, KnownFeature> = known_features! {
             0x0002 "NameOnly",
             0x0000 "OneImpl" => RootFeature,

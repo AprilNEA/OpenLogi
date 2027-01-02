@@ -1,8 +1,5 @@
-//! Tests for the platform-agnostic hook API.
-
 use super::*;
 
-/// All `HookError` variants produce non-empty display messages.
 #[test]
 fn hook_error_display() {
     let errors: &[HookError] = &[
@@ -19,7 +16,6 @@ fn hook_error_display() {
     }
 }
 
-/// `MouseEvent` is `Clone + Debug` — both variants exercise without panic.
 #[test]
 fn mouse_event_clone_and_debug() {
     let events = [
@@ -46,8 +42,7 @@ fn mouse_event_clone_and_debug() {
     }
 }
 
-/// `negate_scroll_y` flips only a scroll event's vertical delta, and leaves
-/// every other `MouseEvent` variant untouched — the shared fix for #1737.
+/// Guards the shared fix for #1737.
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn negate_scroll_y_flips_only_scroll_events() {
@@ -72,9 +67,7 @@ fn negate_scroll_y_flips_only_scroll_events() {
     assert_eq!(negate_scroll_y(moved.clone()), moved);
 }
 
-/// `Delivery::run` hands the callback the reversed delta whatever it decides,
-/// and asks for the native event to be reversed only when it is passed
-/// through, so the desktop sees the wheel reversed exactly once (#1737).
+/// The desktop must see the wheel reversed exactly once (#1737).
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn delivery_reverses_the_callback_delta_and_only_a_forwarded_native_event() {
@@ -114,7 +107,6 @@ fn delivery_reverses_the_callback_delta_and_only_a_forwarded_native_event() {
     }
 }
 
-/// `EventDisposition` implements `PartialEq` correctly.
 #[test]
 fn event_disposition_equality() {
     assert_eq!(EventDisposition::PassThrough, EventDisposition::PassThrough);
@@ -122,7 +114,7 @@ fn event_disposition_equality() {
     assert_ne!(EventDisposition::PassThrough, EventDisposition::Suppress);
 }
 
-/// Remap policy is fail-closed: only known Logitech non-trackpad sources.
+/// Remap policy is fail-closed.
 #[test]
 fn source_is_remappable_policy() {
     assert!(!source_is_remappable(None));
@@ -166,10 +158,6 @@ fn source_is_remappable_policy() {
     assert!(!source_is_remappable(Some(&logi_trackpad)));
 }
 
-/// On unsupported targets (not macOS, Linux, or Windows), `Hook::start`
-/// returns `Unsupported`. The cfg predates the Windows port (#167) — Windows
-/// belongs with the supported targets below, where this stale form made
-/// `cargo test` fail on every real Windows box.
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupported_start_returns_unsupported() {
@@ -180,9 +168,8 @@ fn unsupported_start_returns_unsupported() {
     assert_matches!(result.err(), Some(HookError::Unsupported));
 }
 
-/// On Linux and Windows, `Hook::start` never returns `Unsupported` — it either
-/// succeeds (`WH_MOUSE_LL` needs no grant on Windows) or returns a
-/// platform-specific error (e.g. `NoDeviceFound` in a headless Linux CI env).
+/// `WH_MOUSE_LL` needs no grant on Windows, and a headless Linux CI env fails
+/// with `NoDeviceFound`.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn supported_start_does_not_return_unsupported() {
@@ -191,34 +178,29 @@ fn supported_start_does_not_return_unsupported() {
         !matches!(result, Err(HookError::Unsupported)),
         "Hook::start returned Unsupported on a supported platform"
     );
-    // Clean up if a hook was actually installed.
     if let Ok(hook) = result {
         hook.stop();
     }
 }
 
-/// On non-macOS targets, `Hook::has_accessibility` is always `true`.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn non_macos_has_accessibility_is_true() {
     assert!(Hook::has_accessibility());
 }
 
-/// Build an `EventTapInfo` with the given owner name and tap properties,
-/// defaulting the fields the conflict logic doesn't read.
 fn tap(owner: Option<&str>, location: TapLocation, active: bool, enabled: bool) -> EventTapInfo {
     EventTapInfo {
         tap_id: 1,
         location,
         active,
         enabled,
-        owner_pid: 100,
+        owner_pid: openlogi_core::app::ProcessId::new(100).unwrap(),
         owner_name: owner.map(str::to_owned),
         target_pid: None,
     }
 }
 
-/// `gates_input` is true only for an enabled, active, HID-level tap.
 #[test]
 fn gates_input_requires_active_enabled_hid() {
     assert!(tap(None, TapLocation::Hid, true, true).gates_input());
@@ -228,8 +210,6 @@ fn gates_input_requires_active_enabled_hid() {
     assert!(!tap(None, TapLocation::Session, true, true).gates_input());
 }
 
-/// Known third-party input drivers are matched case-insensitively by owner
-/// executable name; unrelated owners and missing names return `None`.
 #[test]
 fn known_input_conflict_matches_curated_list() {
     let hid = |owner| tap(Some(owner), TapLocation::Hid, true, true);
@@ -237,7 +217,6 @@ fn known_input_conflict_matches_curated_list() {
         hid("logioptionsplus_agent").known_input_conflict(),
         Some("Logi Options+")
     );
-    // Case-insensitive, and substring of a longer path component.
     assert_eq!(
         hid("BetterMouse").known_input_conflict(),
         Some("BetterMouse")

@@ -1,5 +1,3 @@
-//! Binding catalog / serde roundtrip tests.
-
 use std::assert_matches;
 use std::collections::BTreeMap;
 
@@ -7,16 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 
-// ── Roundtrip wrapper: defined here so it precedes any `let` statements ──
-
-/// Minimal TOML-serializable wrapper used by `roundtrip`.
 /// Defined at module scope to satisfy `clippy::items_after_statements`.
 #[derive(Serialize, Deserialize)]
 struct RoundtripWrapper {
     binding: BTreeMap<ButtonId, Action>,
 }
-
-// ── Catalog tests ─────────────────────────────────────────────────────────
 
 #[test]
 fn catalog_has_at_least_29_entries() {
@@ -64,8 +57,6 @@ fn hold_shortcut_has_distinct_lifecycle_semantics() {
     assert_eq!(Action::CustomShortcut(combo).held_chord(), None);
 }
 
-/// The switcher case the other two shortcut actions cannot express: the
-/// modifiers are held for the press while the ordinary key is tapped once.
 #[test]
 fn tap_key_holding_modifiers_holds_only_the_modifiers() {
     let combo: KeyCombo = "Cmd+Tab".parse().expect("valid shortcut failed");
@@ -86,8 +77,7 @@ fn tap_key_holding_modifiers_holds_only_the_modifiers() {
     );
 }
 
-/// A chord with no modifier has nothing to hold, so its label drops the
-/// "Hold" half rather than rendering an empty one.
+/// A chord with no modifier has nothing to hold.
 #[test]
 fn tap_key_holding_modifiers_labels_a_bare_key_without_a_hold() {
     let action = Action::TapKeyHoldingModifiers("F5".parse().expect("valid shortcut failed"));
@@ -117,9 +107,8 @@ fn power_user_action_labels_and_category() {
         Action::RunShellCommand("echo hi".into()).label(),
         "Run Command"
     );
-    // All three are power-user escape hatches: classed as Editing so a
-    // hand-authored binding has a home group, but never in the default
-    // catalog (asserted below).
+    // Classed as Editing so a hand-authored binding has a home group, but never
+    // in the default catalog.
     assert_eq!(Action::TypeText("x".into()).category(), Category::Editing);
     assert_eq!(
         Action::RunAppleScript("x".into()).category(),
@@ -162,7 +151,6 @@ fn workflow_label_category_and_catalog_exclusion() {
     ]);
     assert_eq!(wf.label(), "Workflow (3 steps)");
     assert_eq!(wf.category(), Category::Editing);
-    // Excluded from the default catalog like the other power-user actions.
     assert!(
         Action::catalog()
             .iter()
@@ -194,10 +182,7 @@ fn actions_ring_is_available_to_normal_and_gesture_pickers() {
     );
 }
 
-// ── Binding (merged model) serde routing ──────────────────────────────────
-
-/// On-disk shape: a `ButtonId` → [`Binding`] map, as `DeviceConfig.bindings`
-/// serializes it.
+/// As `DeviceConfig.bindings` serializes it.
 #[derive(Debug, Serialize, Deserialize)]
 struct BindingWrapper {
     bindings: BTreeMap<ButtonId, Binding>,
@@ -302,7 +287,6 @@ fn wheel_hold_clicks_with_its_click_action_and_has_no_directions() {
     assert!(binding.is_wheel_hold());
     assert!(!binding.is_gesture());
     assert_eq!(binding.click_action(), Action::Copy);
-    assert_eq!(binding.direction_action(GestureDirection::Click), None);
     assert!(!Binding::Single(Action::Copy).is_wheel_hold());
 
     binding.upgrade_to_gesture();
@@ -312,9 +296,7 @@ fn wheel_hold_clicks_with_its_click_action_and_has_no_directions() {
     );
 }
 
-/// The untagged-routing safety guard. A TOML table keyed by ANY
-/// [`GestureDirection`] name must deserialize as [`Binding::Gesture`], never
-/// [`Binding::Single`]. If a future [`Action`] payload variant is ever named
+/// If a future [`Action`] payload variant is ever named
 /// `Up`/`Down`/`Left`/`Right`/`Click`, the table would parse as `Single`
 /// first and this test fails — catching the silent mis-route at CI time.
 #[test]
@@ -333,9 +315,8 @@ fn binding_direction_keyed_table_routes_to_gesture() {
     }
 }
 
-/// The collision case: a payload [`Action`] also serializes as a single-key
-/// table, but untagged must keep it [`Binding::Single`] (it parses as a valid
-/// externally-tagged `Action` before the `Gesture` arm is tried).
+/// A payload [`Action`] also serializes as a single-key table; it parses as a
+/// valid externally-tagged `Action` before the `Gesture` arm is tried.
 #[test]
 fn binding_payload_action_stays_single() {
     let toml = "bindings.DpiToggle.SetDpiPreset = 2";
@@ -365,10 +346,7 @@ fn binding_capture_region_roundtrips_as_single_string() {
     assert!(Action::catalog().contains(&Action::CaptureRegion));
 }
 
-// ── TOML roundtrip ────────────────────────────────────────────────────────
-
-/// Serialize then deserialize `action` through TOML, using a wrapper
-/// struct because TOML requires a top-level table.
+/// Uses a wrapper struct because TOML requires a top-level table.
 fn roundtrip(action: &Action) -> Action {
     let mut map: BTreeMap<ButtonId, Action> = BTreeMap::new();
     map.insert(ButtonId::Back, action.clone());
@@ -389,7 +367,6 @@ fn all_catalog_variants_roundtrip_toml() {
     }
 }
 
-/// The variant name `action` is stored under in `config.toml`.
 fn persisted_name(action: Action) -> String {
     match toml::Value::try_from(action).expect("serialize action") {
         toml::Value::String(name) => name,
@@ -432,6 +409,8 @@ fn persisted_action_variant_names_are_stable() {
         Action::HoldModifier("Ctrl".parse().expect("valid modifier")),
     ]);
     let mut actual: Vec<String> = actions.into_iter().map(persisted_name).collect();
+    // Absent from the Windows catalog; pinned in their own test instead.
+    actual.retain(|name| !name.starts_with("MouseButton"));
     actual.sort();
     let mut expected = [
         "AppExpose",
@@ -459,6 +438,7 @@ fn persisted_action_variant_names_are_stable() {
         "MissionControl",
         "MouseBack",
         "MouseForward",
+        "MuteMicrophone",
         "MuteVolume",
         "NewTab",
         "NextDesktop",
@@ -556,8 +536,6 @@ fn key_combo_rendered_label_falls_back_to_modifiers_plus_key() {
     assert_eq!(combo.rendered_label(), "Cmd+Shift+P");
 }
 
-// ── Category tests ────────────────────────────────────────────────────────
-
 #[test]
 fn category_editing_variants() {
     assert_eq!(Action::Copy.category(), Category::Editing);
@@ -597,6 +575,48 @@ fn category_mouse_variants() {
     assert_eq!(Action::LeftClick.category(), Category::Mouse);
     assert_eq!(Action::RightClick.category(), Category::Mouse);
     assert_eq!(Action::MiddleClick.category(), Category::Mouse);
+    for action in [
+        Action::MouseButton6,
+        Action::MouseButton7,
+        Action::MouseButton8,
+        Action::MouseButton9,
+    ] {
+        assert_eq!(action.category(), Category::Mouse);
+    }
+}
+
+#[test]
+fn extra_mouse_buttons_roundtrip_toml_as_bare_names() {
+    let toml = "bindings.Back = \"MouseButton6\"\nbindings.Forward = { Click = \"MouseButton9\" }";
+    let parsed = toml::from_str::<BindingWrapper>(toml).expect("deserialize");
+    assert_eq!(
+        parsed.bindings[&ButtonId::Back],
+        Binding::Single(Action::MouseButton6)
+    );
+    assert_eq!(
+        parsed.bindings[&ButtonId::Forward],
+        Binding::Gesture(BTreeMap::from([(
+            GestureDirection::Click,
+            Action::MouseButton9
+        )]))
+    );
+    for (name, action) in [
+        ("MouseButton6", Action::MouseButton6),
+        ("MouseButton7", Action::MouseButton7),
+        ("MouseButton8", Action::MouseButton8),
+        ("MouseButton9", Action::MouseButton9),
+    ] {
+        assert_eq!(
+            toml::Value::try_from(&action).expect("serialize action"),
+            toml::Value::String(name.into())
+        );
+        assert_eq!(roundtrip(&action), action);
+    }
+    // Windows has no way to emit them, so only its picker omits them.
+    assert_eq!(
+        Action::catalog().contains(&Action::MouseButton6),
+        !cfg!(target_os = "windows")
+    );
 }
 
 #[test]
@@ -629,8 +649,6 @@ fn category_system_variants() {
     assert_eq!(Action::Screenshot.category(), Category::System);
 }
 
-// ── Category label smoke test ─────────────────────────────────────────────
-
 #[test]
 fn category_labels_are_nonempty() {
     let categories = [
@@ -647,8 +665,6 @@ fn category_labels_are_nonempty() {
         assert!(!cat.label().is_empty(), "label empty for {cat:?}");
     }
 }
-
-// ── Default binding ───────────────────────────────────────────────────────
 
 #[test]
 fn dpi_toggle_default_is_cycle_dpi_presets() {
@@ -724,13 +740,8 @@ fn thumbwheel_defaults_match_normalised_native_direction() {
     );
 }
 
-// ── Effect classification ─────────────────────────────────────────────────
-//
-// `Action::effect()` is the platform-neutral IR `openlogi-inject`'s three
-// backends dispatch on instead of matching `Action` directly. These tests
-// don't re-derive the match (that would be tautological) — they assert the
-// one property every caller actually depends on: every pickable action
-// lowers to *some* real effect, and only `Action::None` is `Effect::None`.
+// The effect tests don't re-derive the match (that would be tautological) —
+// they assert the one property every caller actually depends on.
 
 #[test]
 fn catalog_actions_lower_to_a_non_none_effect_except_none() {
@@ -784,8 +795,6 @@ fn power_user_and_device_side_actions_lower_to_the_expected_bucket() {
     let workflow = Action::Workflow(vec![]);
     assert_matches!(workflow.effect(), Effect::Script(Script::Workflow(&[])));
 
-    // DPI/SmartShift/the Actions Ring/OpenApplication are all handled above
-    // or beside the injector, never inside a backend's own dispatch.
     for action in [
         Action::CycleDpiPresets,
         Action::SetDpiPreset(2),
@@ -801,22 +810,23 @@ fn power_user_and_device_side_actions_lower_to_the_expected_bucket() {
 
 #[test]
 fn scroll_actions_lower_to_unit_direction() {
-    assert_eq!(Action::ScrollUp.effect(), Effect::Scroll { dx: 0, dy: 1 });
+    assert_eq!(
+        Action::ScrollUp.effect(),
+        Effect::Scroll(ScrollDirection::Up)
+    );
     assert_eq!(
         Action::ScrollDown.effect(),
-        Effect::Scroll { dx: 0, dy: -1 }
+        Effect::Scroll(ScrollDirection::Down)
     );
     assert_eq!(
         Action::HorizontalScrollLeft.effect(),
-        Effect::Scroll { dx: -1, dy: 0 }
+        Effect::Scroll(ScrollDirection::Left)
     );
     assert_eq!(
         Action::HorizontalScrollRight.effect(),
-        Effect::Scroll { dx: 1, dy: 0 }
+        Effect::Scroll(ScrollDirection::Right)
     );
 }
-
-// ── ButtonId persistence ─────────────────────────────────────────────────
 
 #[test]
 fn button_ids_persist_as_their_config_names() {
@@ -838,8 +848,8 @@ fn button_ids_persist_as_their_config_names() {
     assert_eq!(binding_roundtrip(bindings.clone()), bindings);
 }
 
-/// Grid keys persist by position name, and that table must be the same mapping
-/// the device layer reads the wire index through — both directions are locked.
+/// The name table must be the same mapping the device layer reads the wire
+/// index through.
 #[test]
 fn grid_keys_persist_by_position_name() {
     let mut bindings = BTreeMap::new();
@@ -869,9 +879,6 @@ fn grid_keys_persist_by_position_name() {
     assert_eq!(binding_roundtrip(bindings.clone()), bindings);
 }
 
-/// Every slot has exactly one spelling: page 1 is the bare position name, so
-/// `page1:` is refused rather than aliased, and a page outside `2..=15`, a
-/// signed or empty number, or an unknown position names no button.
 #[test]
 fn grid_slot_names_have_one_spelling_each() {
     for page in KeypadPage::MAX.through() {
@@ -904,7 +911,6 @@ fn keypad_pages_wrap_within_the_last_page() {
     assert_eq!(page(3).next_within(page(3)), page(1));
     assert_eq!(page(1).previous_within(page(3)), page(3));
     assert_eq!(page(2).previous_within(page(3)), page(1));
-    // One page: both directions stay put.
     assert_eq!(page(1).next_within(page(1)), page(1));
     assert_eq!(page(1).previous_within(page(1)), page(1));
     // A page past a shrunken count re-enters the range at its nearest end.
@@ -930,9 +936,8 @@ fn keypad_page_numbers_are_bounded_on_input() {
     toml::from_str::<Pages>("pages = 16").unwrap_err();
 }
 
-/// The row-major pinning the grid-key probe's mapping run verified: the
-/// declaration order is the wire order, indexes are exactly `1..=9`, and the
-/// name table is injective so config bindings can be keyed by it.
+/// The row-major pinning the grid-key probe's mapping run verified; the name
+/// table is injective so config bindings can be keyed by it.
 #[test]
 fn grid_key_index_mapping_is_row_major_and_total() {
     let mut names = std::collections::HashSet::new();
@@ -947,8 +952,8 @@ fn grid_key_index_mapping_is_row_major_and_total() {
     assert_eq!(GridKey::from_index(10), None);
 }
 
-/// The GUI's keycap grid draws from `position`, so it must agree with the
-/// wire numbering: row-major, three by three, every cell used once.
+/// The GUI's keycap grid draws from `position`, so it must agree with the wire
+/// numbering.
 #[test]
 fn grid_key_positions_are_the_row_major_grid_the_device_reports() {
     let mut cells = std::collections::HashSet::new();
@@ -1019,7 +1024,6 @@ fn mouse_buttons_sort_ahead_of_every_keyboard_control() {
     assert!(ButtonId::control(0x00e5) < ButtonId::control(0x0141));
     assert_eq!(ButtonId::control(0x010a).to_string(), "Screen Capture Key");
     assert_eq!(ButtonId::control(0x01f3).to_string(), "Control 0x01f3");
-    // Every unit variant has a persisted name and round-trips through it.
     for button in ButtonId::ALL {
         assert_eq!(button.config_name().parse::<ButtonId>(), Ok(button));
     }
@@ -1040,4 +1044,18 @@ fn a_key_shows_its_press_action_or_nothing_when_unbound() {
     for (binding, shown) in cases {
         assert_eq!(binding.key_action(), shown, "{binding:?}");
     }
+}
+
+#[test]
+fn microphone_mute_is_pickable_and_dispatches_as_a_media_action() {
+    use super::{Effect, MediaKey};
+    let action = Action::MuteMicrophone;
+    assert!(Action::catalog().contains(&action));
+    assert_eq!(action.effect(), Effect::Media(MediaKey::MicrophoneMute));
+    let encoded =
+        toml::to_string(&std::collections::BTreeMap::from([("action", &action)])).unwrap();
+    assert_eq!(
+        toml::from_str::<std::collections::BTreeMap<String, Action>>(&encoded).unwrap()["action"],
+        action
+    );
 }

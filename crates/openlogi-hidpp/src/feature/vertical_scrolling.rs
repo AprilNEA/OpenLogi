@@ -53,7 +53,6 @@ pub struct RollerInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2100, version = 0)]
 pub struct VerticalScrollingFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 

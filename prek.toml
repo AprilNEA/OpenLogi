@@ -1,14 +1,13 @@
-# Configuration file for `prek`, a fast Git hook manager written in Rust.
-# See https://prek.j178.dev for more information.
 #:schema https://www.schemastore.org/prek.json
 
 # Built-in hooks run natively in Rust — no repo clone, no Python venv, works offline.
 [[repos]]
 repo = "builtin"
 hooks = [
-    { id = "trailing-whitespace" },
-    { id = "end-of-file-fixer" },
-    { id = "check-yaml" },
+    # External skills stay byte-identical to their source.
+    { id = "trailing-whitespace", exclude = "^\\.agents/skills/external/" },
+    { id = "end-of-file-fixer", exclude = "^\\.agents/skills/external/" },
+    { id = "check-yaml", args = ["--allow-multiple-documents"] },
     { id = "check-toml" },
     { id = "check-merge-conflict" },
     # Design masters are hand-authored sources, not build output: a 1024² icon
@@ -19,7 +18,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/crate-ci/typos"
-rev = "v1.49.0"
+rev = "v1.53.0"
 hooks = [
     { id = "typos", args = ["--config", ".config/typos.toml", "--write-changes", "--force-exclude"] },
 ]
@@ -65,24 +64,19 @@ stages = ["pre-push"]
 [[repos.hooks]]
 id = "cargo-rustdoc"
 name = "cargo doc"
-entry = "sh -c 'RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay --exclude openlogi-agent'"
+entry = "sh -c 'RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay'"
 language = "system"
 types = ["rust"]
 pass_filenames = false
 stages = ["pre-push"]
 
-# Shell scripts: shellcheck lints, shfmt formats. Both are in the devenv shell
-# and in CI's `shell` job.
+# CI's `shell` job and `cargo xtask ci shell` run these two hooks, so the file
+# set and shfmt's formatting options are decided only here.
 #
-# shfmt's formatting options live in `.editorconfig`, and it discards that file
-# entirely the moment a printer flag (`-i`, `-ci`, `-bn`, …) appears on the
-# command line — so this entry, the CI job and the local runner all invoke it
-# bare. Its `[[shell]]` section matches by shebang as well as by extension,
-# which is what covers the extensionless `.agents/*` scripts.
-#
-# `types = ["shell"]` matches the same way. `.envrc` is excluded to keep this
-# set identical to the one CI checks (`shfmt -f` over tracked files): direnv
-# sources it, it carries no shebang, and shfmt does not consider it a script.
+# `types = ["shell"]` matches by shebang as well as by extension, which is what
+# covers the extensionless `.agents/*` scripts. `.envrc` is excluded because it
+# has no shebang, and shellcheck before 0.12 then cannot tell its dialect
+# (SC2148).
 [[repos.hooks]]
 id = "shellcheck"
 name = "shellcheck"
@@ -94,7 +88,7 @@ exclude = "^\\.envrc$"
 [[repos.hooks]]
 id = "shfmt"
 name = "shfmt"
-entry = "shfmt --write"
+entry = "shfmt --write -i 2 -ci"
 language = "system"
 types = ["shell"]
 exclude = "^\\.envrc$"

@@ -5,9 +5,10 @@
   `nfpm`), `std::process::Command` only for real process control, crates (not shell-outs)
   for structured data, no thin wrappers around tools that already own a task. Read it
   before adding a command.
-- xtask is linted like product code: the workspace `clippy::pedantic` +
-  `unwrap_used`/`expect_used` warns run with `-D warnings` — use `?` and combinators,
-  not `unwrap`/`expect`, even in "script" code.
+- xtask is linted like product code, and the [Rust standards](../crates/AGENTS.md)
+  apply to it: the workspace `clippy::pedantic` + `unwrap_used`/`expect_used` warns run
+  with `-D warnings` — use `?` and combinators, not `unwrap`/`expect`, even in "script"
+  code.
 - App icon: the master is the **committed** Icon Composer document
   `design/icon/openlogi.icon` (its `icon.json` plus the artwork it names);
   `cargo xtask macos icon` compiles it with `actool` into `AppIcon.icns` (what
@@ -31,7 +32,7 @@
 - Package contents are declarative, not coded: Linux `.deb`/`.rpm` in
   `packaging/linux/nfpm.yaml` (plus udev rules, systemd unit, desktop entry beside it),
   Windows MSI in `packaging/windows/OpenLogi.wxs`. Packaging env overrides
-  (`OPENLOGI_SIGN_IDENTITY`, `OPENLOGI_BUNDLE_ASSETS`, `PKG_ARCH`, …) are documented in
+  (`OPENLOGI_SIGN_IDENTITY`, `OPENLOGI_BUNDLE_ASSETS`, …) are documented in
   `docs/DEVELOPMENT.md`.
 - `cargo xtask ci` is the local CI runner (`xtask/src/commands/ci/`). Facts about a
   job — CI name, the names it answers to, the hosts CI gives it, whether a bare run
@@ -40,7 +41,7 @@
   job skips where is data a test reads. It is also the only place the Windows
   cross-lint crate list lives — `devenv.nix`'s `openlogi:check-windows` calls it
   rather than repeating the `-p` flags. Adding a job to `ci.yml` means a `Job`
-  variant + `Spec` row, its steps, and a row in `.agents/rules/ci.md`; `--list`
+  variant + `Spec` row, its steps, and a row in `.github/AGENTS.md`; `--list`
   renders itself from the rows. It does not repeat the commands — `--dry-run`
   prints the real argv, and a hand-copied third version of what `ci.yml` says
   is a version that can be wrong.

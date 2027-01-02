@@ -11,6 +11,7 @@ use hidpp::channel::{
     RequestOutcome,
 };
 use openlogi_device::backend::{BackendError, NodeId, NodeInfo, RawWriter};
+use openlogi_device_registry::{HidUsage, UsbId};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::*;
@@ -25,8 +26,8 @@ async fn associates_concurrent_out_of_order_requests_and_retains_unmatched_evide
         .await
         .unwrap();
     capture.complete(RecordedChannelOpenOutcome::Opened {
-        supports_short: channel.supports_short,
-        supports_long: channel.supports_long,
+        supports_short: channel.report_support.supports_short(),
+        supports_long: channel.report_support.supports_long(),
     });
     drop(capture);
 
@@ -184,8 +185,8 @@ async fn channel_raw_report_is_observed_once_without_a_raw_writer_event() {
         .await
         .unwrap();
     capture.complete(RecordedChannelOpenOutcome::Opened {
-        supports_short: channel.supports_short,
-        supports_long: channel.supports_long,
+        supports_short: channel.report_support.supports_short(),
+        supports_long: channel.report_support.supports_long(),
     });
     drop(capture);
 
@@ -321,8 +322,6 @@ fn recorder_state_keeps_the_first_failure_and_closes_exactly_once() {
     assert_eq!(state.begin_raw_writer().unwrap_err(), first);
     assert_eq!(state.close().unwrap(), Some(first));
 
-    // Closed outranks the earlier failure, a later one is ignored, and the
-    // recorder cannot be finalized twice.
     state.fail(NativeRecordingError::WorkerUnavailable);
     assert_eq!(state.admit().unwrap_err(), NativeRecordingError::Closed);
     assert_eq!(
@@ -386,10 +385,11 @@ async fn wait_for_accepted(recorder: &NativeRecorder, expected: usize) {
 fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("native-test-node".to_owned()),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
+        usb: UsbId::logitech(0xc548),
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
         name: "Test Receiver".to_owned(),
         manufacturer: Some("Logitech".to_owned()),
         serial_number: Some("unsanitized-test-serial".to_owned()),
@@ -496,8 +496,8 @@ impl RawHidChannel for FakeRawHidChannel {
         Ok(report.len())
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((true, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        Some(hidpp::channel::HidppReportSupport::ShortAndLong)
     }
 
     async fn get_report_descriptor(

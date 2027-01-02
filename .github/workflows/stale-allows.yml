@@ -17,6 +17,7 @@ on:
       - "xtask/src/commands/lint.rs"
       - "xtask/src/commands/lint/**"
       - ".github/workflows/stale-allows.yml"
+      - ".github/actions/linux-build-deps/**"
 permissions:
   contents: read
 concurrency:
@@ -48,33 +49,30 @@ jobs:
           - os: windows
             runner: nscloud-windows-2022-amd64-8x16
             cache: windows-stable-debug
+          # No `cache`: ci.yml's macOS jobs keep Cargo's inputs on cache volumes,
+          # so nothing saves a key this lane could restore.
           - os: macos
             runner: nscloud-macos-tahoe-arm64-6x14
-            cache: macos-stable-debug
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - if: ${{ matrix.cache }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: ${{ matrix.cache }}
           cache-targets: false
           save-if: false
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+        uses: ./.github/actions/linux-build-deps
       - run: cargo xtask lint sweep-allows --out stale-allows.json
       # Re-run a failed lane with "Enable debug logging" to hold it open for
       # SSH as whoever started the re-run; an ordinary failure fails at once.
@@ -84,7 +82,7 @@ jobs:
         with:
           duration: 30m
           authorized-users: ${{ github.triggering_actor }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stale-allows-${{ matrix.os }}
           path: stale-allows.json
@@ -98,18 +96,20 @@ jobs:
     runs-on: nscloud-ubuntu-24.04-amd64-8x16
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: linux-stable-debug
           cache-targets: false
           save-if: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: stale-allows-*
           path: reports

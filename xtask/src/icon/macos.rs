@@ -18,36 +18,29 @@ use crate::support::info_plist::{read_plist_string, stamp_plist_strings};
 use crate::support::update_feed;
 use crate::support::xcode;
 
-/// `OpenLogi.app`'s icons: the one it wears, and the alternates it can switch
-/// to at runtime.
 pub(crate) struct AppBundle;
 
-/// Where the compiled icons land. `cargo-bundle` copies `AppIcon.icns` out of
-/// here (`openlogi-desktop/Cargo.toml` names it); the catalog and the
-/// alternates are installed into the bundle by [`IconPipeline::install`].
+/// `cargo-bundle` copies `AppIcon.icns` out of here
+/// (`openlogi-desktop/Cargo.toml` names it).
 const OUTPUT_DIR: &str = "crates/openlogi-desktop/icon";
 
-/// Where the icons Settings offers live inside the bundle: a preview for each,
-/// and the `.icns` of every alternate for the app to hand to macOS at runtime.
 const ICONS_DIR: &str = "Contents/Resources/Icons";
 
-/// Where the previews are rendered to before the bundle is assembled.
 const PREVIEWS_DIR: &str = "previews";
 
-/// Preview edge length, in pixels: twice the point size Settings draws its icon
-/// cards at, so the picker stays crisp on a Retina display.
+/// In pixels: twice the point size Settings draws its icon cards at, so the
+/// picker stays crisp on a Retina display.
 const PREVIEW_PIXELS: &str = "128";
 
-/// The name every component's `Info.plist` gives the icon, in both spellings:
-/// `CFBundleIconFile` for the `.icns`, `CFBundleIconName` for the catalog
-/// entry. `actool` names its output after the document it compiled, so the
-/// document is staged under this name rather than its repository one.
+/// Every component's `Info.plist` uses it in both spellings: `CFBundleIconFile`
+/// for the `.icns`, `CFBundleIconName` for the catalog entry. `actool` names
+/// its output after the document it compiled, so the document is staged under
+/// this name rather than its repository one.
 pub(crate) const ICON_NAME: &str = "AppIcon";
 
-/// The compiled asset catalog, as `actool` always names it.
+/// `actool` always names it this.
 const CATALOG: &str = "Assets.car";
 
-/// Deployment target handed to `actool`: the bundle's `LSMinimumSystemVersion`.
 const MINIMUM_MACOS: &str = update_feed::MACOS_MINIMUM_OS_VERSION;
 
 impl IconPipeline for AppBundle {
@@ -66,15 +59,12 @@ impl IconPipeline for AppBundle {
         Ok(())
     }
 
-    /// Put everything past the `.icns` into `app`: the catalog macOS 26
-    /// composes the layered icon from, and the alternates the app hands to
-    /// macOS when a user picks one.
-    ///
-    /// Only the app carries them. It is the only bundle whose icon comes from a
-    /// catalog, while the nested helpers show up in lists — Login Items, the
-    /// privacy panes — that read the `.icns` they already ship. `cargo-bundle`
-    /// writes that `.icns` and the `CFBundleIconFile` naming it; the rest is
-    /// ours to add, and all of it has to land before signing seals the bundle.
+    /// Only the app carries the catalog and the alternates. It is the only bundle
+    /// whose icon comes from a catalog, while the nested helpers show up in lists —
+    /// Login Items, the privacy panes — that read the `.icns` they already ship.
+    /// `cargo-bundle` writes that `.icns` and the `CFBundleIconFile` naming it; the
+    /// rest is ours to add, and all of it has to land before signing seals the
+    /// bundle.
     fn install(&self, app: &Path) -> Result<()> {
         let compiled = repo_root()?.join(OUTPUT_DIR);
         let resources = app.join("Contents/Resources");
@@ -158,7 +148,6 @@ impl IconPipeline for AppBundle {
     }
 }
 
-/// This icon's Icon Composer document, relative to the repository root.
 fn document(icon: AppIcon) -> &'static str {
     match icon {
         AppIcon::Openlogi => "design/icon/openlogi.icon",
@@ -166,8 +155,6 @@ fn document(icon: AppIcon) -> &'static str {
     }
 }
 
-/// What this icon's compiled `.icns` is called: the default fills the bundle's
-/// own icon slot, the alternates are named after themselves.
 fn compiled_stem(icon: AppIcon) -> String {
     if icon.is_default() {
         ICON_NAME.to_owned()
@@ -176,24 +163,21 @@ fn compiled_stem(icon: AppIcon) -> String {
     }
 }
 
-/// Where `icon`'s `.icns` ships inside `app` — `None` for the default, which
-/// *is* the bundle's icon and needs no second copy.
+/// `None` for the default, which *is* the bundle's icon and needs no second
+/// copy.
 pub(crate) fn alternate(app: &Path, icon: AppIcon) -> Option<PathBuf> {
     (!icon.is_default()).then(|| app.join(ICONS_DIR).join(format!("{icon}.icns")))
 }
 
-/// Where `icon`'s preview ships inside `app`. Settings draws these, so every
-/// icon has one — the default included.
+/// Settings draws these, so every icon has one — the default included.
 pub(crate) fn preview(app: &Path, icon: AppIcon) -> PathBuf {
     app.join(ICONS_DIR).join(preview_file(icon))
 }
 
-/// A preview's file name, the same in the build directory and in the bundle.
 fn preview_file(icon: AppIcon) -> String {
     format!("{icon}.png")
 }
 
-/// Copy one compiled file into the bundle.
 fn put(from: &Path, to: &Path) -> Result<()> {
     ensure_file(from)?;
     fs_err::copy(from, to)
@@ -201,8 +185,8 @@ fn put(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("could not copy {} into the bundle", from.display()))
 }
 
-/// Compile one document. The default keeps its catalog — the alternates are
-/// only ever handed to macOS as an image, which is what the `.icns` is.
+/// Only the default keeps its catalog — the alternates are only ever handed to
+/// macOS as an image, which is what the `.icns` is.
 fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()> {
     let sh = Shell::new()?;
     let source = root.join(document(icon));
@@ -224,8 +208,6 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
         .prefix("openlogi-app-icon-")
         .tempdir()
         .context("could not create temporary icon directory")?;
-    // actool names every output after the document it compiled, so the name the
-    // bundle wants is the name the document is staged under.
     let stem = compiled_stem(icon);
     let staged = work.path().join(format!("{stem}.icon"));
     cmd!(sh, "/usr/bin/ditto {source} {staged}")
@@ -253,7 +235,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
          --app-icon {stem}
          --output-partial-info-plist {partial_plist}"
     )
-    .envs(xcode::env()?.iter().map(|(key, value)| (key, value)))
+    .envs(xcode::env()?)
     .ignore_status()
     .output()
     .context("could not run actool (it ships with Xcode, not the command line tools)")?;
@@ -294,7 +276,6 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
     Ok(())
 }
 
-/// Everything compiling `icon` writes.
 fn compiled_outputs(output_dir: &Path, icon: AppIcon) -> Vec<PathBuf> {
     let mut outputs = vec![
         output_dir.join(format!("{}.icns", compiled_stem(icon))),
@@ -306,7 +287,6 @@ fn compiled_outputs(output_dir: &Path, icon: AppIcon) -> Vec<PathBuf> {
     outputs
 }
 
-/// Whether every output is present and newer than everything in `source`.
 fn outputs_are_current(source: &Path, outputs: &[PathBuf]) -> Result<bool> {
     let source_touched = newest_change(source)?;
     for output in outputs {
@@ -320,9 +300,8 @@ fn outputs_are_current(source: &Path, outputs: &[PathBuf]) -> Result<bool> {
     Ok(true)
 }
 
-/// The most recent modification anywhere under `path`. A document is a
-/// directory, and editing a layer inside it leaves the directory's own
-/// timestamp untouched.
+/// A document is a directory, and editing a layer inside it leaves the
+/// directory's own timestamp untouched.
 fn newest_change(path: &Path) -> Result<SystemTime> {
     let metadata = fs_err::metadata(path)?;
     let mut newest = metadata.modified()?;
@@ -334,7 +313,6 @@ fn newest_change(path: &Path) -> Result<SystemTime> {
     Ok(newest)
 }
 
-/// Move one compiled output into place, replacing whatever was there.
 fn take(from: &Path, to: &Path) -> Result<()> {
     ensure_file(from)?;
     fs_err::rename(from, to)

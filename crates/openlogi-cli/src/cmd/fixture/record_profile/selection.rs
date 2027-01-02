@@ -1,5 +1,3 @@
-//! Physical target projection for semantic profile capture.
-
 use anyhow::Result;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::DeviceRoute;

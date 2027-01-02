@@ -16,28 +16,22 @@ use crate::support::manifest::workspace_package;
 /// cross-compile.
 ///
 /// `clippy --target` is check-only (no linker needed), but a C-compiling build
-/// dependency does need a cross C toolchain: `openlogi-{assets,cli}` and the
-/// root `openlogi` pull ureq → ring, whose `curve25519.c` cannot cross-compile
-/// from macOS without mingw. They have no Windows-specific code, so this is the
-/// ring-free agent/leaf subset; CI covers the rest natively. The GUI crates are
-/// out because GPUI has no Windows backend.
+/// dependency does need a cross C toolchain: assets/CLI pull ureq → ring, and
+/// agent/agent-core pull Flow → quinn → ring. This subset excludes both paths;
+/// CI covers the full workspace natively.
 ///
-/// A crate missing here is a crate whose Windows paths nothing checks until CI
-/// — which is how three `chunks_exact` sites in `openlogi-camera` survived a
-/// whole lint sweep.
+/// A crate missing here is a crate whose Windows paths nothing checks until CI.
 const WINDOWS_LINT_CRATES: [&str; 8] = [
     "openlogi-core",
     "openlogi-hidpp",
     "openlogi-hid",
     "openlogi-hook",
     "openlogi-inject",
+    "openlogi-clipboard",
     "openlogi-camera",
-    "openlogi-agent",
-    "openlogi-agent-core",
+    "openlogi-ipc",
 ];
 
-/// The crates that must keep compiling with no OS underneath them.
-///
 /// Listed rather than excluded, unlike [`RUSTDOC_EXCLUDES`]: portability is a
 /// property a crate earns and then has to keep, so a new crate is *not*
 /// portable by default. Adding a name here is the claim; this job is what makes
@@ -52,10 +46,16 @@ const WASM_PORTABLE_CRATES: [&str; 3] = [
     "openlogi-device",
 ];
 
-/// The crates that are portable once their host-facing feature is off.
 const WASM_PORTABLE_NO_DEFAULT_CRATES: [&str; 1] = ["openlogi-core"];
 
-/// Every crate the wasm job checks, however it checks it.
+/// What CI runs in `proofs/` once Lean and Mathlib are there.
+pub(super) const LAKE_CHECKS: [&[&str]; 4] = [
+    &["exe", "mk_all", "--check"],
+    &["build", "--wfail"],
+    &["lint"],
+    &["check"],
+];
+
 #[cfg(test)]
 pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
     WASM_PORTABLE_CRATES
@@ -63,15 +63,10 @@ pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
         .chain(WASM_PORTABLE_NO_DEFAULT_CRATES)
 }
 
-/// The GPUI crates `cargo doc` skips — documenting them drags the whole
-/// graphics toolchain into the job. Excluding by name rather than listing the
-/// covered crates keeps a new crate documented by default.
-const RUSTDOC_EXCLUDES: [&str; 4] = [
-    "openlogi-ui",
-    "openlogi-desktop",
-    "openlogi-overlay",
-    "openlogi-agent",
-];
+/// Documenting the GPUI crates drags the whole graphics toolchain into the job.
+/// Excluding by name rather than listing the covered crates keeps a new crate
+/// documented by default.
+const RUSTDOC_EXCLUDES: [&str; 3] = ["openlogi-ui", "openlogi-desktop", "openlogi-overlay"];
 
 const CLIPPY_ARGS: [&str; 6] = [
     "clippy",
@@ -82,8 +77,6 @@ const CLIPPY_ARGS: [&str; 6] = [
     "warnings",
 ];
 
-/// One way to invoke a tool: the binary that has to be on PATH, the program to
-/// run, and the arguments that come before the tool's own.
 struct Invocation {
     probe: &'static str,
     program: &'static str,
@@ -92,14 +85,12 @@ struct Invocation {
     note: Option<&'static str>,
 }
 
-/// The first invocation this host can actually perform.
 fn first_available(candidates: &'static [Invocation]) -> Option<&'static Invocation> {
     candidates
         .iter()
         .find(|candidate| command_exists(candidate.probe))
 }
 
-/// cargo-deny, however this host can reach it.
 const CARGO_DENY: [Invocation; 2] = [
     Invocation {
         probe: "cargo-deny",
@@ -147,7 +138,7 @@ pub(super) fn plan(job: Job, sh: &Shell, host: Host) -> Result<Plan> {
             job,
             [Step::new("cargo").args(["xtask", "release", "check-publish"])],
         )),
-        Job::Shell => shell(job, sh),
+        Job::Shell => Ok(shell(job)),
         Job::Clippy => Ok(clippy(job, host)),
         Job::Msrv => msrv(job, sh, host),
         Job::Rustdoc => Ok(rustdoc(job)),
@@ -160,6 +151,7 @@ pub(super) fn plan(job: Job, sh: &Shell, host: Host) -> Result<Plan> {
         Job::ClippyWindows => clippy_windows(job, sh, host),
         Job::ClippyMacos => Ok(Plan::run(job, [Step::new("cargo").args(CLIPPY_ARGS)])),
         Job::Wasm => wasm(job, sh),
+        Job::Lean => Ok(lean(job)),
         Job::I18n => Ok(Plan::run(
             job,
             [
@@ -184,9 +176,7 @@ fn typos(job: Job) -> Plan {
     )
 }
 
-/// Scan the whole tree with the single-source-of-truth guards stored with their owners.
-/// Root `sgconfig.yml` registers the rule directories. `ast-grep scan` skips
-/// hidden directories, so `.github` is scanned by name.
+/// `ast-grep scan` skips hidden directories, so `.github` is scanned by name.
 fn ast_grep(job: Job) -> Plan {
     if !command_exists("ast-grep") {
         return Plan::skip(job, "needs ast-grep (included in the devenv shell)");
@@ -200,37 +190,25 @@ fn ast_grep(job: Job) -> Plan {
     )
 }
 
-/// shellcheck and shfmt over every tracked shell script.
-///
-/// shfmt decides what counts as one — by extension, and by shebang for the
-/// extensionless scripts — so a new script is covered the day it lands, and
-/// `.devenv/`'s generated shells stay out because they are not tracked.
-fn shell(job: Job, sh: &Shell) -> Result<Plan> {
-    if !command_exists("shellcheck") || !command_exists("shfmt") {
-        return Ok(Plan::skip(
+/// `prek.toml` decides what counts as a script and how shfmt formats it, so this
+/// runs its hooks instead of the tools.
+fn shell(job: Job) -> Plan {
+    if !["prek", "shellcheck", "shfmt"]
+        .into_iter()
+        .all(command_exists)
+    {
+        return Plan::skip(
             job,
-            "needs shellcheck and shfmt (both are in the devenv shell)",
-        ));
+            "needs prek, shellcheck and shfmt (all in the devenv shell)",
+        );
     }
-
-    let tracked = cmd!(sh, "git ls-files -z").quiet().read()?;
-    let tracked: Vec<&str> = tracked
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .collect();
-    let scripts = cmd!(sh, "shfmt -f {tracked...}").quiet().read()?;
-    let scripts: Vec<&str> = scripts.lines().collect();
-
-    Ok(Plan::run(
+    Plan::run(
         job,
         [
-            Step::new("shellcheck").args(&scripts),
-            // No printer flags: passing one would make shfmt ignore
-            // `.editorconfig`, where this repo's formatting options live.
-            Step::new("shfmt").args(["-d"]).args(&scripts),
+            Step::new("prek").args(["run", "--all-files", "shellcheck", "shfmt"]),
+            Step::new("sh").args(["packaging/linux/tests/install-smoke.sh"]),
         ],
     )
-    .note(format!("{} tracked shell scripts", scripts.len())))
 }
 
 fn clippy(job: Job, host: Host) -> Plan {
@@ -249,8 +227,6 @@ fn clippy(job: Job, host: Host) -> Plan {
     }
 }
 
-/// `cargo check` at the declared floor.
-///
 /// `rust-toolchain.toml` pins the channel to `stable` and rustup honours that
 /// file over an installed toolchain, so this job means nothing unless
 /// `RUSTUP_TOOLCHAIN` outranks it — which is why CI sets it too.
@@ -323,9 +299,9 @@ fn tests_macos(job: Job) -> Plan {
     ))
 }
 
-/// The dependency policy, rooted at the CLI: exactly the crates published to
-/// crates.io. cargo-deny picks its roots from the manifest it is given, and a
-/// virtual workspace root would drag the git-pinned gpui tree into the graph.
+/// Rooted at the CLI: exactly the crates published to crates.io. cargo-deny
+/// picks its roots from the manifest it is given, and a virtual workspace root
+/// would drag the git-pinned gpui tree into the graph.
 fn cargo_deny(job: Job) -> Plan {
     const ARGS: [&str; 6] = [
         "--config",
@@ -354,8 +330,6 @@ fn cargo_deny(job: Job) -> Plan {
     }
 }
 
-/// Check the portable crates for `wasm32-unknown-unknown`.
-///
 /// Not a build anyone ships: no wasm artifact exists. The target is chosen
 /// precisely because it has no OS under it, so a crate that quietly grows a
 /// host-bound dependency — a filesystem, a randomness source, a thread — stops
@@ -396,6 +370,23 @@ fn wasm(job: Job, sh: &Shell) -> Result<Plan> {
             ]),
         ],
     ))
+}
+
+/// CI fetches Mathlib's prebuilt files through lean-action, so that step is not
+/// a command in the workflow.
+fn lean(job: Job) -> Plan {
+    if !command_exists("lake") || !command_exists("bwrap") {
+        return Plan::skip(
+            job,
+            "needs elan (https://github.com/leanprover/elan) and bubblewrap",
+        );
+    }
+    let lake = |args: &[&str]| Step::new("lake").args(args).dir("proofs");
+    Plan::run(
+        job,
+        std::iter::once(lake(&["exe", "cache", "get"]))
+            .chain(LAKE_CHECKS.iter().map(|args| lake(args))),
+    )
 }
 
 fn clippy_windows(job: Job, sh: &Shell, host: Host) -> Result<Plan> {

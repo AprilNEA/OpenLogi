@@ -11,8 +11,6 @@ use tracing::trace;
 #[cfg(test)]
 mod tests;
 
-/// An owned raw HID report delivered to a [`ChannelObserver`].
-///
 /// Reports are as wide as the channel accepts them — up to the 4095-byte
 /// vendor image write — so the copy is sized to the report. The channel only
 /// constructs this copy when observation is enabled.
@@ -40,8 +38,6 @@ impl ObservedReport {
         self.bytes.len()
     }
 
-    /// Returns whether the report is empty.
-    ///
     /// Channel-generated observations are never empty; this method completes
     /// the conventional collection API.
     #[must_use]
@@ -71,7 +67,7 @@ impl fmt::Debug for ObservedReport {
 pub enum RequestOutcome {
     /// A matching incoming report reached the request waiter.
     Succeeded,
-    /// The request's total write-and-response budget elapsed.
+    /// The request's write-and-response budget, or its response wait alone, elapsed.
     TimedOut,
     /// The raw transport rejected the outgoing report.
     WriteFailed,
@@ -81,8 +77,6 @@ pub enum RequestOutcome {
     Cancelled,
 }
 
-/// A wire or request-lifecycle fact observed by a [`HidppChannel`](super::HidppChannel).
-///
 /// Request IDs are monotonically assigned within one channel lifetime. An
 /// outgoing report with `request_id: None` is a fire-and-forget HID++ write or
 /// a [`HidppChannel::write_raw_report`](super::HidppChannel::write_raw_report)
@@ -106,8 +100,7 @@ pub enum ChannelObservation {
         /// The exact bytes returned by the raw transport.
         report: ObservedReport,
     },
-    /// Raw incoming bytes carrying a HID++ report ID that failed HID++ report
-    /// parsing.
+    /// An incoming report with a HID++ report ID that failed HID++ parsing.
     MalformedIncomingReport {
         /// The exact bytes returned by the raw transport.
         report: ObservedReport,
@@ -128,8 +121,6 @@ pub enum ChannelObservation {
     },
 }
 
-/// Receives optional channel observations.
-///
 /// The channel invokes observers synchronously and outside its internal locks,
 /// after correlation decisions have been committed. Implementations must
 /// return promptly and should hand events to their own worker if processing

@@ -31,15 +31,15 @@ mod session;
 
 use session::SessionOwner;
 
-/// How long the agent holds a `next_pairing` long-poll before returning `None`.
 /// Comfortably under the client's request deadline so the agent answers first.
 const PAIRING_HOLD: Duration = Duration::from_secs(20);
 
-/// How long pairing waits for HID++ capture to release the receiver lease.
 const RECEIVER_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The session owner and the cell its phase is published to, behind one lock.
-///
+/// A cancelled session writes two receiver registers. A receiver that answers
+/// neither must not hold up the agent's exit.
+const FINISH_BUDGET: Duration = Duration::from_secs(2);
+
 /// [`Self::transition`] is the only way to the owner, and it publishes
 /// [`SessionOwner::phase`] before it releases the lock. A publication is
 /// therefore never older than the state it projects: whatever order the
@@ -47,9 +47,8 @@ const RECEIVER_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// publication describes the last transition.
 struct PublishedSession {
     owner: StdMutex<SessionOwner>,
-    /// Where the session's progress is published for the GUI to observe. The
-    /// update stream is the same information as a stream; this is the form
-    /// that survives a missed poll or a reconnect.
+    /// The update stream carries the same information; this is the form that
+    /// survives a missed poll or a reconnect.
     observable: Arc<ObservableState>,
 }
 
@@ -61,7 +60,6 @@ impl PublishedSession {
         }
     }
 
-    /// Run one transition on the owner, then publish its projection.
     fn transition<T>(&self, transition: impl FnOnce(&mut SessionOwner) -> T) -> T {
         let mut owner = self.owner.lock().unwrap_or_else(|poisoned| {
             warn!("pairing session owner lock poisoned; recovering session state");
@@ -82,8 +80,8 @@ pub struct PairingManager {
 }
 
 impl PairingManager {
-    /// Spawn the pairing watcher and its event translator. One per agent; must
-    /// be called inside the tokio runtime (it spawns the translator task).
+    /// One per agent; must be called inside the tokio runtime (it spawns the
+    /// translator task).
     #[must_use]
     pub fn new(shared: SharedHandles, observable: Arc<ObservableState>) -> Self {
         let (ctrl, raw_events) = pairing::spawn_with_hardware(shared.hardware());
@@ -103,14 +101,8 @@ impl PairingManager {
         if !self.shared.device_io.allows_io() {
             return Err(PairingCommandError::ReceiverBusy);
         }
-        let admission = match SessionAdmission::new(Arc::clone(&self.session)) {
-            Ok(admission) => admission,
-            Err(error) => {
-                debug_assert_eq!(error, PairingCommandError::AlreadyActive);
-                warn!("pairing start requested while a session is already active");
-                return Err(error);
-            }
-        };
+        let admission = SessionAdmission::new(Arc::clone(&self.session))
+            .inspect_err(|error| warn!(?error, "pairing start refused"))?;
         let Ok(receiver_lease) = tokio::time::timeout(
             RECEIVER_LEASE_TIMEOUT,
             self.shared
@@ -125,10 +117,9 @@ impl PairingManager {
         admission.accept(receiver_lease, selector, &self.ctrl)
     }
 
-    /// Remove the device `route` names from its receiver, then have inventory
-    /// rescan so the freed slot leaves the snapshot. Takes the receiver the
-    /// way a pairing session does, so it waits out capture and is refused
-    /// while a session holds the receiver.
+    /// Inventory rescans afterwards so the freed slot leaves the snapshot. Takes
+    /// the receiver the way a pairing session does, so it waits out capture and is
+    /// refused while a session holds the receiver.
     pub async fn unpair(&self, route: &DeviceRoute) -> Result<(), PairingFailure> {
         if !self.shared.device_io.allows_io() {
             return Err(PairingFailure::ReceiverBusy);
@@ -180,14 +171,13 @@ impl PairingManager {
         result
     }
 
-    /// Cancel and wait for terminal cleanup to release the receiver lease.
-    /// The watcher restores receiver state before the translator ends the
-    /// session; only then may the caller admit another pairing attempt.
+    /// Waits for terminal cleanup to release the receiver lease. The watcher
+    /// restores receiver state before the translator ends the session; only then
+    /// may the caller admit another pairing attempt.
     pub async fn cancel(&self) -> Result<(), PairingCommandError> {
         let pending = self.session.transition(|owner| {
             let Some((session, completion)) = owner.subscribe_completion() else {
-                // Nothing running, so this is the GUI dismissing a *finished*
-                // session's result. Clearing it is the whole job.
+                // Nothing running, so this is the GUI dismissing a *finished* session's result.
                 owner.dismiss();
                 return Ok(None);
             };
@@ -208,7 +198,25 @@ impl PairingManager {
         Ok(())
     }
 
-    /// Long-poll the next pairing step; `None` when the hold window elapses.
+    /// Cancels the running session and starts no other until [`Self::resume`].
+    /// The receiver outlives the agent: it would go on discovering, with the
+    /// notification flags pairing set, until something else restored it.
+    pub async fn finish(&self) {
+        self.session.transition(SessionOwner::close);
+        match tokio::time::timeout(FINISH_BUDGET, self.cancel()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(?error, "could not cancel pairing before leaving"),
+            Err(_) => warn!("the receiver did not leave pairing in time"),
+        }
+    }
+
+    /// Start sessions again after [`Self::finish`]: a replacement did not
+    /// happen, and the agent stays.
+    pub fn resume(&self) {
+        self.session.transition(SessionOwner::reopen);
+    }
+
+    /// `None` when the hold window elapses.
     pub async fn next_update(&self) -> Option<PairingUpdate> {
         let mut rx = self.updates.lock().await;
         tokio::time::timeout(PAIRING_HOLD, rx.recv())
@@ -264,7 +272,6 @@ impl Drop for SessionAdmission {
     }
 }
 
-/// Apply one session-tagged watcher event and return its wire update.
 fn apply_session_event(
     event: PairingSessionEvent,
     session: &PublishedSession,
@@ -272,8 +279,6 @@ fn apply_session_event(
     session.transition(|owner| owner.apply(event))
 }
 
-/// Translate raw [`PairingSessionEvent`]s into wire [`PairingUpdate`]s and release the
-/// active session's receiver lease on its one terminal event.
 async fn translate(
     mut raw: mpsc::UnboundedReceiver<PairingSessionEvent>,
     upd_tx: mpsc::UnboundedSender<PairingUpdate>,

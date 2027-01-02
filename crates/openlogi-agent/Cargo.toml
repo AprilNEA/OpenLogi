@@ -38,9 +38,9 @@ rust-i18n = "4"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
-opener = { workspace = true }
 succession = { version = "0.2", features = ["supervision", "eviction"] }
 tracing-appender = "0.2.5"
+bitflags = "2.13.3"
 
 # Held at the version Cargo.lock already has for gpui's own build-dependency;
 # bumping it independently would move the pinned gpui rev.
@@ -52,12 +52,13 @@ block2 = { workspace = true }
 dispatch2 = { workspace = true }
 libc = "0.2"
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSCell", "NSControl", "NSResponder", "NSView", "NSMenu", "NSMenuItem", "NSImage", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSAttributedString", "NSBezierPath", "NSColor", "NSFont", "NSGraphics", "NSGraphicsContext", "NSParagraphStyle", "NSStringDrawing", "NSText", "NSTextAttachment", "NSEvent", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSCell", "NSControl", "NSResponder", "NSView", "NSMenu", "NSMenuItem", "NSImage", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSAttributedString", "NSBezierPath", "NSColor", "NSFont", "NSGraphics", "NSGraphicsContext", "NSParagraphStyle", "NSStringDrawing", "NSText", "NSTextAttachment", "NSEvent", "block2", "NSAlert", "NSWindow", "NSScreen"] }
 objc2-core-foundation = { workspace = true, features = ["CFBase", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { workspace = true, features = ["CGSession"] }
-objc2-foundation = { workspace = true, features = ["NSString", "NSData", "NSArray", "NSNotification", "NSAttributedString", "NSDictionary", "NSGeometry"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSData", "NSArray", "NSNotification", "NSAttributedString", "NSDictionary", "NSGeometry", "NSRunLoop", "NSDate"] }
 objc2-io-kit = { workspace = true }
 objc2-security = { workspace = true, features = ["AuthSession"] }
+opener.workspace = true
 openlogi-camera = { path = "../openlogi-camera" }
 openlogi-inject = { path = "../openlogi-inject" }
 openlogi-permissions = { path = "../openlogi-permissions" }
@@ -82,5 +83,5 @@ workspace = true
 [dev-dependencies]
 openlogi-fixture = { workspace = true, features = ["fs"] }
 openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

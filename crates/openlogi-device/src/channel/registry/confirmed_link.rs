@@ -2,17 +2,18 @@
 //! also owes the agent one settings replay, even if a scan sees the unit first.
 
 use std::sync::Weak;
+
 use std::time::Instant;
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{DeviceInventory, PairedDevice};
+use openlogi_core::device::{DeviceInventory, PairedDevice, UnitId};
 
 use crate::DeviceRoute;
 
 pub(super) struct ConfirmedLink {
     pub(super) route: DeviceRoute,
     pub(super) channel: Weak<HidppChannel>,
-    unit: [u8; 4],
+    unit: UnitId,
     at: Instant,
     phase: LinkPhase,
 }
@@ -30,7 +31,7 @@ impl ConfirmedLink {
     pub(super) fn new(
         route: DeviceRoute,
         channel: Weak<HidppChannel>,
-        unit: [u8; 4],
+        unit: UnitId,
         online: bool,
     ) -> Self {
         Self {
@@ -70,7 +71,6 @@ impl ConfirmedLink {
         )
     }
 
-    /// Return whether the registry still needs this observation after the scan.
     pub(super) fn observe_scan(
         &mut self,
         inventory: &mut DeviceInventory,
@@ -91,12 +91,10 @@ impl ConfirmedLink {
         true
     }
 
-    /// Project presence into every matching row, issue replay once, and retire
-    /// the observation once neither presence nor replay needs it.
     pub(super) fn reconcile(
         &mut self,
         inventories: &mut [DeviceInventory],
-        returned: &mut Vec<(DeviceRoute, [u8; 4])>,
+        returned: &mut Vec<(DeviceRoute, UnitId)>,
     ) -> bool {
         let mut online = false;
         for inventory in inventories {
@@ -122,11 +120,12 @@ mod tests {
     use super::ConfirmedLink;
     use crate::DeviceRoute;
     use crate::channel::scripted::bolt_inventory;
+    use openlogi_core::device::UnitId;
     use std::slice;
     use std::sync::Weak;
     use std::time::Duration;
 
-    const UNIT: [u8; 4] = [1, 2, 3, 4];
+    const UNIT: UnitId = UnitId::new([1, 2, 3, 4]);
 
     fn arrival() -> ConfirmedLink {
         let inventory = bolt_inventory(UNIT, false);
@@ -187,7 +186,10 @@ mod tests {
 
     #[test]
     fn a_healthy_scan_can_retire_an_unreplayed_or_replaced_return() {
-        for mut inventory in [bolt_inventory(UNIT, false), bolt_inventory([9; 4], true)] {
+        for mut inventory in [
+            bolt_inventory(UNIT, false),
+            bolt_inventory([9; 4].into(), true),
+        ] {
             let mut link = arrival();
             assert!(!link.observe_scan(&mut inventory, link.at, true));
         }

@@ -1,5 +1,5 @@
-//! Stub for platforms whose login item the GUI does not manage — the agent
-//! reconciles its own autostart there (its `autostart` module).
+//! The agent reconciles its own autostart on these platforms (its `autostart`
+//! module).
 
 use super::ServiceStatus;
 

@@ -41,12 +41,14 @@
 //! [`Capabilities::pointer`]: openlogi_core::device::Capabilities::pointer
 //! [`Action::TogglePrecisionMode`]: openlogi_core::binding::Action::TogglePrecisionMode
 
+use openlogi_core::config::ConfigKey;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use openlogi_core::hid::{DeviceRoute, Dpi, PointerSpeed};
 use openlogi_hid::DpiTarget;
 
+use crate::dpi::DpiBeforeShift;
 use crate::hardware::{WriteOrder, WriteTicket};
 
 /// The precision mode of every mouse whose speed OpenLogi sets, and the
@@ -59,41 +61,49 @@ pub struct PointerSpeeds {
 
 #[derive(Default)]
 struct State {
-    /// Config key of the GUI-selected device: the target of a press that
-    /// names no device, as for the DPI actions.
-    selected: Option<String>,
-    /// Every online, enabled mouse whose speed OpenLogi sets, by config key.
-    online: HashMap<String, OnlineMouse>,
-    /// The config keys whose precision mode is on, online or not.
-    precision: HashSet<String>,
-    /// The config keys of the mice that may still move at the precision
-    /// speed: their precision mode ended, and no write of their own speed
-    /// has landed since. A reconnect writes such a mouse even when nothing
-    /// is saved. Each entry has a generation, so a write that lands late
-    /// cannot clear a newer entry.
-    restore: HashMap<String, u64>,
-    /// The generation of the newest `restore` entry.
+    /// The target of a press that names no device.
+    selected: Option<ConfigKey>,
+    online: HashMap<ConfigKey, OnlineMouse>,
+    /// Also holds mice that are offline.
+    precision: HashSet<ConfigKey>,
+    /// Mice that may still move at a temporary speed: precision mode or a DPI shift
+    /// ended, and no restore has landed since. A reconnect writes such a
+    /// mouse even when nothing is saved. Each entry has a generation, so a write
+    /// that lands late cannot clear a newer entry.
+    restore: HashMap<ConfigKey, PendingRestore>,
     restore_generation: u64,
 }
 
+struct PendingRestore {
+    restore: Restore,
+    before_shift: Option<DpiBeforeShift>,
+}
+
 impl State {
-    /// Record that `key`'s mouse may still move at the precision speed, and
-    /// return the entry the write that ends it settles.
-    fn owe_restore(&mut self, key: &str) -> Restore {
+    fn owe_restore(&mut self, key: &ConfigKey, before_shift: Option<DpiBeforeShift>) -> Restore {
         self.restore_generation += 1;
-        self.restore.insert(key.to_owned(), self.restore_generation);
-        Restore {
+        let darken_led = self.precision.remove(key)
+            || self
+                .restore
+                .get(key)
+                .is_some_and(|pending| pending.restore.darken_led);
+        let restore = Restore {
             key: key.to_owned(),
             generation: self.restore_generation,
-        }
+            darken_led,
+        };
+        self.restore.insert(
+            key.to_owned(),
+            PendingRestore {
+                restore: restore.clone(),
+                before_shift,
+            },
+        );
+        restore
     }
 
-    /// `key`'s pending restore entry, if any.
-    fn pending_restore(&self, key: &str) -> Option<Restore> {
-        self.restore.get(key).map(|&generation| Restore {
-            key: key.to_owned(),
-            generation,
-        })
+    fn pending_restore(&self, key: &ConfigKey) -> Option<Restore> {
+        self.restore.get(key).map(|pending| pending.restore.clone())
     }
 }
 
@@ -102,17 +112,13 @@ struct OnlineMouse {
     saved: SavedSpeed,
 }
 
-/// How a mouse sets its speed, and the value saved for it in `config.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SavedSpeed {
-    /// HID++ `0x2205` scales its movement. Holds the saved `pointer_speed`.
     Scaled(Option<PointerSpeed>),
-    /// Its sensor DPI sets its speed. Holds the saved `dpi`.
     Dpi(Option<Dpi>),
 }
 
 impl SavedSpeed {
-    /// The slowest speed: what precision mode writes.
     const fn precision(self) -> SpeedTarget {
         match self {
             Self::Scaled(_) => SpeedTarget::Scaled(PointerSpeed::MIN),
@@ -120,8 +126,6 @@ impl SavedSpeed {
         }
     }
 
-    /// The saved value, or the mouse's default when none is saved: what the
-    /// end of precision mode writes.
     fn restored(self) -> SpeedTarget {
         match self {
             Self::Scaled(saved) => SpeedTarget::Scaled(saved.unwrap_or_default()),
@@ -131,8 +135,6 @@ impl SavedSpeed {
         }
     }
 
-    /// The saved value, `None` when nothing is saved: what a reconnect
-    /// outside precision mode writes.
     const fn value(self) -> Option<SpeedTarget> {
         match self {
             Self::Scaled(Some(speed)) => Some(SpeedTarget::Scaled(speed)),
@@ -141,7 +143,6 @@ impl SavedSpeed {
         }
     }
 
-    /// Whether `other` is saved for a mouse of the same kind.
     const fn same_kind(self, other: Self) -> bool {
         matches!(
             (self, other),
@@ -150,90 +151,113 @@ impl SavedSpeed {
     }
 }
 
-/// What one pointer-speed write sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpeedTarget {
-    /// A `0x2205` speed.
     Scaled(PointerSpeed),
-    /// A sensor DPI.
     Dpi(DpiTarget),
 }
 
-/// Which mice a precision press acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrecisionPress {
-    /// [`Action::TogglePrecisionMode`](openlogi_core::binding::Action::TogglePrecisionMode):
-    /// every mouse whose speed OpenLogi sets.
     Assigned,
-    /// [`Action::CycleDpiPresets`](openlogi_core::binding::Action::CycleDpiPresets):
-    /// only a scaled mouse, which has no DPI to cycle. Its DPI button is its
+    /// [`Action::CycleDpiPresets`](openlogi_core::binding::Action::CycleDpiPresets)
+    /// on a scaled mouse, which has no DPI to cycle: its DPI button is its
     /// precision button.
     DpiButton,
 }
 
-/// One online, enabled mouse whose speed OpenLogi sets, as the orchestrator
-/// publishes it.
 pub(crate) struct SpeedMouse {
-    /// The mouse's config key.
-    pub(crate) key: String,
-    /// Where the mouse is reached now.
+    pub(crate) key: ConfigKey,
     pub(crate) route: DeviceRoute,
-    /// How it sets its speed, and the value saved for it.
     pub(crate) saved: SavedSpeed,
 }
 
-/// One pointer-speed write, numbered when it was requested.
 pub(crate) struct SpeedWrite {
-    /// The mouse to write.
     pub(crate) route: DeviceRoute,
-    /// What to write.
     pub(crate) target: SpeedTarget,
-    /// Its place among the mouse's pointer-speed writes.
     pub(crate) ticket: WriteTicket,
-    /// The pending restore this write settles once it lands, if any. Pass
-    /// it to [`PointerSpeeds::restored`] then.
-    pub(crate) restore: Option<Restore>,
-    /// What the mouse's DPI LED shows after this write: lit when the write
-    /// sets the precision speed, dark when it ends it. `None` leaves the LED
-    /// to the firmware, so a mouse that never used precision mode keeps its
-    /// own LED behavior.
-    pub(crate) led: Option<bool>,
+    pub(crate) precision: PrecisionChange,
 }
 
-/// A [`SpeedWrite`] before its target is known.
 pub(crate) struct SpeedPlace {
-    /// The mouse to write.
     pub(crate) route: DeviceRoute,
-    /// Its place among the mouse's pointer-speed writes.
     pub(crate) ticket: WriteTicket,
-    /// The pending restore the write settles once it lands, if any.
-    pub(crate) restore: Option<Restore>,
-    /// What the mouse's DPI LED shows after the write; see
-    /// [`SpeedWrite::led`].
-    pub(crate) led: Option<bool>,
+    pub(crate) precision: PrecisionChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrecisionChange {
+    Unchanged,
+    Begins,
+    Ends(Restore),
+}
+
+impl PrecisionChange {
+    pub(crate) fn led(&self) -> Option<bool> {
+        match self {
+            Self::Unchanged => None,
+            Self::Begins => Some(true),
+            Self::Ends(restore) => restore.darken_led.then_some(false),
+        }
+    }
+
+    pub(crate) fn restore(&self) -> Option<&Restore> {
+        match self {
+            Self::Ends(restore) => Some(restore),
+            Self::Unchanged | Self::Begins => None,
+        }
+    }
+
+    /// Reuse an owed shift's base DPI; a precision restore owes the default,
+    /// not a reading of the temporary sensor speed. Only an ordinary shift
+    /// may read the sensor before writing.
+    pub(crate) fn before_shift(
+        &self,
+        speeds: &PointerSpeeds,
+        before: DpiBeforeShift,
+    ) -> Option<DpiBeforeShift> {
+        let Some(restore) = self.restore() else {
+            return Some(before);
+        };
+        let state = speeds.lock();
+        let pending = state
+            .restore
+            .get(&restore.key)
+            .filter(|pending| pending.restore == *restore)?;
+        let dpi = pending.before_shift.as_ref().and_then(DpiBeforeShift::get);
+        if let Some(dpi) = dpi {
+            before.set(dpi);
+        } else {
+            before.clear();
+        }
+        None
+    }
+
+    /// Only a write that landed may settle the restore it carries.
+    pub(crate) fn applied(self, speeds: &PointerSpeeds) {
+        if let Self::Ends(restore) = self {
+            speeds.restored(&restore);
+        }
+    }
 }
 
 impl SpeedPlace {
-    /// The write of `target` at this place.
     pub(crate) fn aimed(self, target: SpeedTarget) -> SpeedWrite {
         let Self {
             route,
             ticket,
-            restore,
-            led,
+            precision,
         } = self;
         SpeedWrite {
             route,
             target,
             ticket,
-            restore,
-            led,
+            precision,
         }
     }
 }
 
 impl SpeedWrite {
-    /// The DPI this write sets, when it names one.
     pub(crate) fn dpi(&self) -> Option<Dpi> {
         match self.target {
             SpeedTarget::Dpi(DpiTarget::Value(dpi)) => Some(dpi),
@@ -242,59 +266,36 @@ impl SpeedWrite {
     }
 }
 
-/// A write of the settings app, numbered when it was requested.
-pub(crate) struct AppWrite {
-    /// Its place among the mouse's pointer-speed writes.
-    pub(crate) ticket: WriteTicket,
-    /// The restore the write settles once it lands, when it ends the
-    /// precision speed of the mouse: its mode was on, or a restore was owed.
-    /// The DPI LED goes dark with the write then. Until it lands, a newer
-    /// write that supersedes it carries the restore, and with it the LED.
-    pub(crate) restore: Option<Restore>,
-}
-
-/// A pending restore a reconnect write carries: the mouse's config key and
-/// the generation of its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Restore {
-    key: String,
+    key: ConfigKey,
     generation: u64,
+    darken_led: bool,
 }
 
-/// A DPI shift's restore write: its place, and the pending restore it
-/// settles once it lands.
-pub(crate) struct ShiftRestore {
-    pub(crate) ticket: WriteTicket,
-    pub(crate) restore: Option<Restore>,
-}
-
-/// What a config reload changed for one mouse.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReloadChange {
-    /// The saved speed or DPI differs.
     pub(crate) speed: bool,
-    /// The button assignments differ.
     pub(crate) assignments: bool,
 }
 
 impl ReloadChange {
-    /// Whether the change ends precision mode, as in Logi Options+.
+    /// As in Logi Options+.
     fn ends_precision(self) -> bool {
         self.speed || self.assignments
     }
 }
 
 impl PointerSpeeds {
-    /// Replace the online mice and the selected device. The precision mode
-    /// of every mouse is kept, online or not, so a mouse that reconnects
-    /// comes back in the mode it left in.
+    /// The precision mode of every mouse is kept, online or not, so a mouse that
+    /// reconnects comes back in the mode it left in.
     pub(crate) fn publish(
         &self,
-        selected: Option<&str>,
+        selected: Option<&ConfigKey>,
         mice: impl IntoIterator<Item = SpeedMouse>,
     ) {
         let mut state = self.lock();
-        state.selected = selected.map(str::to_owned);
+        state.selected = selected.cloned();
         state.online = mice
             .into_iter()
             .map(|mouse| {
@@ -304,25 +305,23 @@ impl PointerSpeeds {
             .collect();
     }
 
-    /// Turn precision mode on or off for the mouse `key` names, or for the
-    /// selected device when `key` is `None`. Returns whether the mode is now
-    /// on and the write that applies it, or `None` when that device is not
-    /// an online mouse that `press` acts on.
+    /// The returned `bool` is whether the mode is now on. `None` when the device is
+    /// not an online mouse that `press` acts on.
     pub(crate) fn toggle_precision(
         &self,
-        key: Option<&str>,
+        key: Option<&ConfigKey>,
         press: PrecisionPress,
     ) -> Option<(bool, SpeedWrite)> {
         let mut state = self.lock();
-        let key = key.or(state.selected.as_deref())?.to_owned();
+        let key = key.or(state.selected.as_ref())?.to_owned();
         let mouse = state.online.get(&key)?;
         let (route, saved) = (mouse.route.clone(), mouse.saved);
         if press == PrecisionPress::DpiButton && !matches!(saved, SavedSpeed::Scaled(_)) {
             return None;
         }
-        if state.precision.remove(&key) {
+        if state.precision.contains(&key) {
             // The mouse stays owed its speed until this write lands.
-            let restore = state.owe_restore(&key);
+            let restore = state.owe_restore(&key, None);
             let write = self.write(route, saved.restored(), Some(restore));
             Some((false, write))
         } else {
@@ -332,19 +331,13 @@ impl PointerSpeeds {
         }
     }
 
-    /// The write a reconnect owes the mouse `key` names, now at `route`: the
-    /// precision speed while the mode is on, else the `saved` speed or DPI.
-    /// A mouse whose mode ended gets its default when nothing is saved, on
-    /// every reconnect pass until [`Self::restored`] reports that a write of
-    /// its speed landed. `None` when there is nothing to write.
-    ///
     /// The write is numbered like every other pointer-speed write, so a
     /// precision press or a settings-app write made while it waits for the
     /// mouse supersedes it. The volatile reapply therefore leaves out the DPI
     /// of a mouse this returns a write for.
     pub(crate) fn reapply(
         &self,
-        key: &str,
+        key: &ConfigKey,
         route: &DeviceRoute,
         saved: SavedSpeed,
     ) -> Option<SpeedWrite> {
@@ -357,30 +350,41 @@ impl PointerSpeeds {
                 .value()
                 .map(|target| self.write(route.clone(), target, None));
         };
-        Some(self.write(route.clone(), saved.restored(), Some(restore)))
+        let target = match saved {
+            SavedSpeed::Dpi(None) => state
+                .restore
+                .get(key)
+                .and_then(|pending| pending.before_shift.as_ref())
+                .and_then(DpiBeforeShift::get)
+                .map_or_else(
+                    || saved.restored(),
+                    |dpi| SpeedTarget::Dpi(DpiTarget::Value(dpi)),
+                ),
+            _ => saved.restored(),
+        };
+        Some(self.write(route.clone(), target, Some(restore)))
     }
 
-    /// A write that carried `restore` landed: the mouse no longer moves at
-    /// the precision speed. Clears the pending restore unless a newer reload
-    /// replaced it.
-    pub(crate) fn restored(&self, restore: &Restore) {
+    /// Clears the pending restore unless a newer reload replaced it.
+    fn restored(&self, restore: &Restore) {
         let mut state = self.lock();
-        if state.restore.get(&restore.key) == Some(&restore.generation) {
+        if state
+            .restore
+            .get(&restore.key)
+            .is_some_and(|pending| pending.restore == *restore)
+        {
             state.restore.remove(&restore.key);
         }
     }
 
-    /// The settings app writes `saved`, a speed or a DPI, to the mouse at
-    /// `route`. Ends the precision mode of that mouse when `saved` is of its
-    /// kind, makes `saved` the value precision mode returns to until the next
-    /// reload, and numbers the write.
+    /// `saved` becomes the value precision mode returns to until the next reload.
     ///
     /// A mouse whose precision speed the write ends stays owed a restore
     /// until a write lands, as after a press: a newer write that supersedes
     /// this one then settles it and darkens the LED.
-    pub(crate) fn app_write(&self, route: &DeviceRoute, saved: SavedSpeed) -> AppWrite {
+    pub(crate) fn app_write(&self, route: &DeviceRoute, saved: SavedSpeed) -> SpeedPlace {
         let mut state = self.lock();
-        let keys: Vec<String> = state
+        let keys: Vec<ConfigKey> = state
             .online
             .iter()
             .filter(|(_, mouse)| mouse.route == *route && mouse.saved.same_kind(saved))
@@ -388,47 +392,42 @@ impl PointerSpeeds {
             .collect();
         let mut restore = None;
         for key in keys {
-            let was_on = state.precision.remove(&key);
+            let was_on = state.precision.contains(&key);
             if was_on || state.restore.contains_key(&key) {
-                restore = Some(state.owe_restore(&key));
+                restore = Some(state.owe_restore(&key, None));
             }
             if let Some(mouse) = state.online.get_mut(&key) {
                 mouse.saved = saved;
             }
         }
-        AppWrite {
-            ticket: self.order.request(route),
-            restore,
-        }
+        self.place(route.clone(), restore)
     }
 
-    /// A place for a DPI shift's restore among the pointer-speed writes of
-    /// the mouse `key` names, at `route`. `own` is the restore the shift's
-    /// own write carries, from ending precision mode as it began; the
-    /// restore takes it over, since its place skips that write if it still
-    /// waits. `None` while precision mode is on or a newer end of it is
-    /// owed: that write sets the DPI, and a later place would skip it.
+    /// `own` is the restore the shift's own write carries, from ending precision
+    /// mode as it began; the restore takes it over, since its place skips that
+    /// write if it still waits. `None` while precision mode is on or a newer end of
+    /// it is owed: that write sets the DPI, and a later place would skip it.
     pub(crate) fn shift_restore(
         &self,
-        key: &str,
+        key: &ConfigKey,
         route: &DeviceRoute,
         own: Option<&Restore>,
-    ) -> Option<ShiftRestore> {
-        let state = self.lock();
+        before: DpiBeforeShift,
+    ) -> Option<SpeedPlace> {
+        let mut state = self.lock();
         let restore = state.pending_restore(key);
         if state.precision.contains(key) || restore.is_some() && restore.as_ref() != own {
             return None;
         }
-        Some(ShiftRestore {
-            ticket: self.order.request(route),
-            restore,
-        })
+        // The low write may finish after release: its older restore token must
+        // not settle the release's obligation.
+        let restore = state.owe_restore(key, Some(before));
+        Some(self.place(route.clone(), Some(restore)))
     }
 
-    /// The write the mouse `key` names owes after its session entered host
-    /// mode again, which loads the stored profile's DPI: the one a reconnect
-    /// owes.
-    pub(crate) fn host_mode_write(&self, key: &str) -> Option<SpeedWrite> {
+    /// Entering host mode again loads the stored profile's DPI, so the mouse is
+    /// owed the write a reconnect owes.
+    pub(crate) fn host_mode_write(&self, key: &ConfigKey) -> Option<SpeedWrite> {
         let (route, saved) = {
             let state = self.lock();
             let mouse = state.online.get(key)?;
@@ -437,17 +436,15 @@ impl PointerSpeeds {
         self.reapply(key, &route, saved)
     }
 
-    /// A DPI preset action writes `dpi` to the mouse at `route`. Ends the
-    /// precision mode of a DPI mouse there and numbers the write. The write
-    /// settles the restore that mouse is owed, as a write of its own speed
+    /// The write settles the restore the mouse is owed, as a write of its own speed
     /// does, but leaves its saved DPI as it is.
     pub(crate) fn preset_write(&self, route: &DeviceRoute, dpi: Dpi) -> SpeedWrite {
         self.preset_place(route)
             .aimed(SpeedTarget::Dpi(DpiTarget::Value(dpi)))
     }
 
-    /// The place, restore and LED of a [`Self::preset_write`] whose DPI the
-    /// write picks once it has read the mouse.
+    /// For a [`Self::preset_write`] whose DPI is picked only once the mouse has
+    /// been read.
     pub(crate) fn preset_place(&self, route: &DeviceRoute) -> SpeedPlace {
         let mut state = self.lock();
         let key = state
@@ -456,8 +453,8 @@ impl PointerSpeeds {
             .find(|(_, mouse)| mouse.route == *route && matches!(mouse.saved, SavedSpeed::Dpi(_)))
             .map(|(key, _)| key.clone());
         let restore = key.and_then(|key| {
-            if state.precision.remove(&key) {
-                Some(state.owe_restore(&key))
+            if state.precision.contains(&key) {
+                Some(state.owe_restore(&key, None))
             } else {
                 state.pending_restore(&key)
             }
@@ -465,34 +462,27 @@ impl PointerSpeeds {
         self.place(route.clone(), restore)
     }
 
-    /// The writes a config reload owes. `change` tells what the reload
-    /// changed for a config key, and `mice` are the online mice.
-    ///
-    /// A changed speed or DPI, or changed assignments, end precision mode on
-    /// every mouse, online or not, as in Logi Options+. A mouse whose mode
-    /// ended returns to its saved speed, or to its default when none is
-    /// saved: an online mouse now, and every mouse at its reconnects until
-    /// one such write lands. An online scaled mouse whose speed alone changed
-    /// gets the new speed. An online DPI mouse whose DPI alone changed gets a
-    /// write only when it is owed a restore: a reload never wrote a changed
-    /// DPI before precision mode, and still does not. The other mice get no
-    /// write.
+    /// An online DPI mouse whose DPI alone changed gets a write only when it is
+    /// owed a restore: a reload never wrote a changed DPI before precision mode,
+    /// and still does not.
     pub(crate) fn reload(
         &self,
-        change: impl Fn(&str) -> ReloadChange,
+        change: impl Fn(&ConfigKey) -> ReloadChange,
         mice: impl IntoIterator<Item = SpeedMouse>,
     ) -> Vec<SpeedWrite> {
         let mut state = self.lock();
-        let mut ended: HashSet<String> = state
+        let mut ended: HashSet<ConfigKey> = state
             .precision
-            .extract_if(|key| change(key).ends_precision())
+            .iter()
+            .filter(|key| change(key).ends_precision())
+            .cloned()
             .collect();
         // The writes are numbered while the lock is held, as every write is.
         let writes = mice
             .into_iter()
             .filter_map(|SpeedMouse { key, route, saved }| {
                 let (target, restore) = if ended.remove(&key) {
-                    (saved.restored(), Some(state.owe_restore(&key)))
+                    (saved.restored(), Some(state.owe_restore(&key, None)))
                 } else if change(&key).speed {
                     // A pending restore rides on this write: the default
                     // when the value was removed, since the mouse may still
@@ -510,25 +500,21 @@ impl PointerSpeeds {
             .collect();
         // What is left of `ended` is offline: its reconnect owes the write.
         for key in ended {
-            state.owe_restore(&key);
+            state.owe_restore(&key, None);
         }
         writes
     }
 
-    /// Whether a reconnect still owes the mouse `key` names a restore.
     #[cfg(test)]
-    pub(crate) fn restore_pending(&self, key: &str) -> bool {
+    pub(crate) fn restore_pending(&self, key: &ConfigKey) -> bool {
         self.lock().restore.contains_key(key)
     }
 
-    /// Whether precision mode is on for the mouse `key` names.
     #[cfg(test)]
-    pub(crate) fn precision(&self, key: &str) -> bool {
+    pub(crate) fn precision(&self, key: &ConfigKey) -> bool {
         self.lock().precision.contains(key)
     }
 
-    /// A write of `target` that settles `restore`, if any. A write that
-    /// settles a restore ends the precision speed, so it darkens the LED.
     fn write(
         &self,
         route: DeviceRoute,
@@ -538,30 +524,23 @@ impl PointerSpeeds {
         self.place(route, restore).aimed(target)
     }
 
-    /// The next place among `route`'s pointer-speed writes, for a write that
-    /// settles `restore`. Settling one ends precision mode, so the LED goes
-    /// dark.
+    /// A restore retains the LED obligation of the mode it ended.
     fn place(&self, route: DeviceRoute, restore: Option<Restore>) -> SpeedPlace {
         let ticket = self.order.request(&route);
-        let led = restore.as_ref().map(|_| false);
         SpeedPlace {
             route,
             ticket,
-            restore,
-            led,
+            precision: restore.map_or(PrecisionChange::Unchanged, PrecisionChange::Ends),
         }
     }
 
-    /// A write of the precision speed of a mouse with `saved`. It lights the
-    /// LED.
     fn precision_write(&self, route: DeviceRoute, saved: SavedSpeed) -> SpeedWrite {
         let ticket = self.order.request(&route);
         SpeedWrite {
             route,
             target: saved.precision(),
             ticket,
-            restore: None,
-            led: Some(true),
+            precision: PrecisionChange::Begins,
         }
     }
 

@@ -1,5 +1,3 @@
-//! What the orchestrator hands to Flow.
-
 use super::*;
 
 #[test]
@@ -17,9 +15,12 @@ fn a_reload_hands_flow_the_new_configuration() {
 fn the_inventory_reaches_flow_keyed_like_capture() {
     let mut orch = orchestrator(Config::default());
     orch.refresh_inventory(
-        &[direct_inventory(Some("serial-1"), [1, 2, 3, 4])],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4].into())],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
 
     let devices = orch.shared.flow.current_devices();

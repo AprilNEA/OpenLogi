@@ -1,5 +1,3 @@
-//! Re-encoding the payload of the packages nfpm writes.
-//!
 //! The four packaged binaries share most of their code, but they sit tens of
 //! megabytes apart in the package's tar stream. nfpm compresses a `.deb` with
 //! gzip, whose 32 KiB window cannot reach from one binary back to the next, and
@@ -16,18 +14,15 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 
-/// The members nfpm writes into a `.deb`, in the order dpkg requires.
+/// In the order dpkg requires.
 const NFPM_DEB_MEMBERS: [&[u8]; 3] = [b"debian-binary", b"control.tar.gz", b"data.tar.gz"];
 
-/// The data member's name once it is xz.
 const XZ_DATA_MEMBER: &[u8] = b"data.tar.xz";
 
-/// xz preset for a `.deb`'s data member. Level 9 is the 64 MiB dictionary that
-/// spans the tar; `--extreme` on top of it saved another 0.08% for 15% more
-/// encode time.
+/// Level 9 is the 64 MiB dictionary that spans the tar; `--extreme` on top of
+/// it saved another 0.08% for 15% more encode time.
 const DEB_XZ_PRESET: u32 = 9;
 
-/// zstd level for an Arch package.
 const ARCH_ZSTD_LEVEL: i32 = 19;
 
 /// log2 of the Arch package's zstd window, 128 MiB. That is the largest window
@@ -36,7 +31,6 @@ const ARCH_ZSTD_LEVEL: i32 = 19;
 /// any option. A larger window would need `--long` on every decoder.
 const ARCH_ZSTD_WINDOW_LOG: u32 = 27;
 
-/// Rewrite the `.deb` at `path` with its data member compressed as xz.
 pub(super) fn recompress_deb(path: &Path) -> Result<()> {
     let deb = fs_err::read(path)?;
     let rewritten =
@@ -45,7 +39,6 @@ pub(super) fn recompress_deb(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite the Arch package at `path` with a zstd window that spans its tar.
 pub(super) fn recompress_arch(path: &Path) -> Result<()> {
     let package = fs_err::read(path)?;
     let tar = zstd::stream::decode_all(package.as_slice())
@@ -55,8 +48,6 @@ pub(super) fn recompress_arch(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `deb` with its gzip data member replaced by the same tar as xz.
-///
 /// Every other byte stays nfpm's: the members keep their order, names and ar
 /// headers, and the tar inside keeps its owners, modes and mtimes because it is
 /// re-encoded, not re-archived.
@@ -97,7 +88,6 @@ fn deb_with_xz_data(deb: &[u8]) -> Result<Vec<u8>> {
     Ok(builder.into_inner()?)
 }
 
-/// `tar` as a level-19 zstd frame with a long window, encoded on every core.
 fn zstd_long(tar: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = zstd::stream::Encoder::new(Vec::new(), ARCH_ZSTD_LEVEL)?;
     encoder.long_distance_matching(true)?;
@@ -110,7 +100,6 @@ fn zstd_long(tar: &[u8]) -> Result<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
-/// Member names for an error message.
 fn member_list(members: &[impl AsRef<[u8]>]) -> String {
     members
         .iter()

@@ -18,12 +18,16 @@ use tokio::sync::watch;
 
 use super::{Binding, FlowRuntime, FlowStart, hello};
 use crate::flow::devices::InventoryDevice;
+use crate::flow::runtime::clipboard::Clipboard;
+use crate::flow::runtime::clipboard::test_support::FakeClipboard;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
 };
 use crate::observable::ObservableState;
+use crate::receiver_access::ReceiverAccess;
 
 mod bolt_round_trip;
+mod clipboard;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -31,7 +35,6 @@ fn loopback() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
 }
 
-/// The keyboard as this host sees it.
 fn inventory(online: bool) -> Arc<[InventoryDevice]> {
     Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)])
 }
@@ -59,7 +62,6 @@ async fn call(connection: &FlowConnection, transfer_id: u64) -> proto::HandoffAc
         .expect("decode the accept")
 }
 
-/// Skip the whole-state notifications until a handoff result arrives.
 async fn next_result(connection: &FlowConnection) -> proto::HandoffResult {
     loop {
         let event = tokio::time::timeout(WAIT, connection.accept_notification())
@@ -96,22 +98,23 @@ async fn wait_for_link(observable: &ObservableState, state: FlowLinkState) {
     .expect("the link state is published in time");
 }
 
-/// A running generation.
 struct Host {
     runtime: FlowRuntime,
+    config: Arc<FlowConfig>,
     inventory: watch::Sender<Arc<[InventoryDevice]>>,
     observable: Arc<ObservableState>,
+    receiver_access: ReceiverAccess,
     _device_io: DeviceIoSignal,
 }
 
 impl Host {
-    /// Start a generation that lists the keyboard as `online`. It dials its
-    /// one peer at `peer_address`, or only accepts when there is none.
+    /// Dials its one peer at `peer_address`, or only accepts when there is none.
     fn start(
         local: MachineIdentity,
         remote_key: PublicKey,
         peer_address: Option<SocketAddr>,
         online: bool,
+        clipboard: Option<Arc<dyn Clipboard>>,
     ) -> Self {
         let mut parts = config_with_key(
             FlowPublicKey::from_bytes(*remote_key.as_bytes()),
@@ -119,13 +122,14 @@ impl Host {
         )
         .into_parts();
         parts.peers[0].addresses = peer_address.iter().map(ToString::to_string).collect();
-        let config = FlowConfig::try_from(parts).expect("valid Flow config");
+        let config = Arc::new(FlowConfig::try_from(parts).expect("valid Flow config"));
         let (inventory_tx, inventory_rx) = watch::channel(inventory(online));
         let observable = Arc::new(ObservableState::new("test".to_owned()));
         let (device_io, hardware) = no_hardware();
+        let receiver_access = hardware.receiver_access.clone();
         let runtime = FlowRuntime::start_on(
             FlowStart {
-                config: Arc::new(config),
+                config: Arc::clone(&config),
                 inventory: inventory_rx,
                 observable: Arc::clone(&observable),
                 hardware,
@@ -137,13 +141,16 @@ impl Host {
                 // No pointer, as on Wayland or a headless host: receiving must
                 // not depend on it.
                 probe: false,
+                clipboard,
             },
         )
         .expect("start the runtime");
         Self {
             runtime,
+            config,
             inventory: inventory_tx,
             observable,
+            receiver_access,
             _device_io: device_io,
         }
     }
@@ -155,13 +162,14 @@ impl Host {
     }
 }
 
+/// The peer can sync the clipboard, so whether it is synced is up to the host.
 fn bind_peer(remote: MachineIdentity, local_key: PublicKey) -> FlowEndpoint {
     let remote_key = remote.public_key();
     FlowEndpoint::bind(
         loopback(),
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key),
+        hello(remote_key, &[proto::Capability::ClipboardText]),
     )
     .expect("bind the peer")
 }
@@ -173,20 +181,22 @@ async fn connect(peer: &FlowEndpoint, host: &Host) -> FlowConnection {
         .expect("connect")
 }
 
-/// A generation and the connected peer that drives it.
 struct Rig {
     host: Host,
     connection: FlowConnection,
     _peer: FlowEndpoint,
 }
 
-/// Start a generation that lists the keyboard as `online`, and connect its
-/// configured peer.
 async fn rig(online: bool) -> Rig {
+    rig_syncing(online, None).await
+}
+
+/// [`rig`] with the clipboard the generation syncs.
+async fn rig_syncing(online: bool, clipboard: Option<Arc<dyn Clipboard>>) -> Rig {
     let local = MachineIdentity::generate().expect("local identity");
     let remote = MachineIdentity::generate().expect("peer identity");
     let local_key = local.public_key();
-    let host = Host::start(local, remote.public_key(), None, online);
+    let host = Host::start(local, remote.public_key(), None, online, clipboard);
     let snapshot = host.observable.snapshot().flow;
     assert!(snapshot.enabled);
     assert_eq!(snapshot.peers.len(), 1);
@@ -202,7 +212,6 @@ async fn rig(online: bool) -> Rig {
     }
 }
 
-/// Tell the generation which devices the peer holds.
 async fn announce_held(connection: &FlowConnection, revision: u64, units: &[u8]) {
     let state = proto::PeerState {
         flow_enabled: true,
@@ -217,7 +226,6 @@ async fn announce_held(connection: &FlowConnection, revision: u64, units: &[u8])
         .expect("the notification is sent");
 }
 
-/// Assert that no result arrives while nothing says that the device did.
 async fn assert_still_waiting(connection: &FlowConnection) {
     let early = tokio::time::timeout(Duration::from_millis(200), next_result(connection)).await;
     assert!(early.is_err(), "nothing arrived yet: {early:?}");
@@ -317,7 +325,7 @@ async fn the_first_state_of_a_replacement_connection_takes_no_device() {
     let remote_key = remote.public_key();
     let peer = bind_peer(remote, local_key);
     let address = peer.local_addr().expect("a bound endpoint has an address");
-    let host = Host::start(local, remote_key, Some(address), true);
+    let host = Host::start(local, remote_key, Some(address), true, None);
     let dialed = tokio::time::timeout(WAIT, peer.accept())
         .await
         .expect("the runtime dials in time")
@@ -354,8 +362,9 @@ async fn the_first_state_of_a_replacement_connection_takes_no_device() {
 
 /// The pointer thread of a generation that fails to start is not waited for,
 /// so it can answer after the next generation's. Its answer must not count.
+/// Starting is tried again and again, so nothing may keep running either.
 #[tokio::test]
-async fn a_generation_that_cannot_start_reports_no_pointer() {
+async fn a_generation_that_cannot_start_leaves_nothing_behind() {
     let local = MachineIdentity::generate().expect("local identity");
     // A computer cannot be its own peer, so the sessions refuse to start.
     let config = config_with_key(
@@ -366,6 +375,7 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
     let observable = Arc::new(ObservableState::new("test".to_owned()));
     let before = observable.snapshot().flow.edge_off;
     let (_device_io, hardware) = no_hardware();
+    let clipboard = FakeClipboard::holding_text("copied");
     let started = FlowRuntime::start_on(
         FlowStart {
             config: Arc::new(config),
@@ -378,6 +388,7 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
             address: loopback(),
             mdns: false,
             probe: false,
+            clipboard: Some(Arc::clone(&clipboard) as _),
         },
     );
     assert!(
@@ -388,4 +399,5 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_ne!(before, Some(FlowEdgeOff::NoPointer));
     assert_eq!(observable.snapshot().flow.edge_off, before);
+    assert_eq!(Arc::strong_count(&clipboard), 1, "nothing uses it anymore");
 }

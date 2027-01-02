@@ -1,15 +1,8 @@
 use std::assert_matches;
-use std::sync::Arc;
 
 use super::{LedControlFeature, LedInfo, LedKind, LedState};
-use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-use crate::feature::CreatableFeature;
-use crate::nibble::U4;
-use crate::protocol::v20::{Hidpp20Error, Message, MessageHeader};
+use crate::protocol::v20::{Hidpp20Error, Message};
 
-/// The result of `call` when the device answers its one request, to
-/// function `function`, with the long payload `reply`, and the reports the
-/// feature sent.
 fn exchange<T, F>(
     function: u8,
     call: impl FnOnce(LedControlFeature) -> F,
@@ -18,22 +11,7 @@ fn exchange<T, F>(
 where
     F: Future<Output = Result<T, Hidpp20Error>>,
 {
-    futures::executor::block_on(async {
-        let (raw, handle) = MockRawHidChannel::new();
-        let channel = Arc::new(channel_with_reader(raw).await);
-        let mut pending = Box::pin(call(LedControlFeature::new(channel, 3, 8)));
-        assert!(futures::poll!(pending.as_mut()).is_pending());
-        let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
-            function_id: U4::from_lo(function),
-            software_id: U4::from_lo(1),
-        };
-        handle
-            .send_incoming(Message::Long(header, reply).into())
-            .await;
-        (pending.await, handle.written_reports())
-    })
+    crate::channel::mock::feature_call(8, function, call, |header| Message::Long(header, reply))
 }
 
 fn reply(bytes: &[u8]) -> [u8; 16] {

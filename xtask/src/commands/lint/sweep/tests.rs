@@ -1,9 +1,6 @@
 use super::{Counts, is_error_code, judge, verdict};
 use crate::commands::lint::report::Verdict;
 
-/// A trimmed `cargo clippy --message-format=json` run: one lint, one
-/// unfulfilled expectation, a summary line, and lines that are not
-/// diagnostics at all.
 const RUN: &str = r#"{"reason":"compiler-artifact","package_id":"x"}
 {"reason":"compiler-message","message":{"level":"warning","message":"function `f` is never used","code":{"code":"dead_code","explanation":null}}}
 {"reason":"compiler-message","message":{"level":"warning","message":"this lint expectation is unfulfilled","code":{"code":"unfulfilled_lint_expectations","explanation":null}}}
@@ -12,7 +9,6 @@ not json at all
 {"reason":"build-finished","success":true}
 "#;
 
-/// A run that built and raised nothing.
 const CLEAN: &str = r#"{"reason":"build-finished","success":true}"#;
 
 #[test]

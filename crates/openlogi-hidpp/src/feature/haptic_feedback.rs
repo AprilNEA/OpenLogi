@@ -10,8 +10,6 @@ use openlogi_hidpp_derive::Feature;
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
 bitflags::bitflags! {
-    /// Waveforms the device reports as playable.
-    ///
     /// Unknown bits are retained so newer firmware does not silently lose
     /// capability information.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,8 +23,8 @@ bitflags::bitflags! {
 }
 
 impl SupportedWaveforms {
-    /// Whether the device advertises `waveform`: bit *N* of the mask is
-    /// waveform ID *N*, which is how Logi Options+ 2.8 decodes it too.
+    /// Bit *N* of the mask is waveform ID *N*, which is how Logi Options+ 2.8
+    /// decodes it too.
     #[must_use]
     pub fn supports(self, waveform: HapticWaveform) -> bool {
         1u32.checked_shl(u32::from(u8::from(waveform)))
@@ -35,8 +33,6 @@ impl SupportedWaveforms {
 }
 
 bitflags::bitflags! {
-    /// The first byte of the haptic configuration.
-    ///
     /// Unknown bits are retained: a write built from a read hands every bit
     /// this crate does not name back to the firmware unchanged.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,9 +117,6 @@ pub struct HapticCapabilities {
     pub waveforms: SupportedWaveforms,
 }
 
-/// The haptic status the device reports through `getHapticInfo`
-/// (function 3).
-///
 /// Logi Options+ plays a waveform only while this status is zero, and names
 /// no other value, so neither does this type: the raw byte is kept so a
 /// refusal can say what the device reported.
@@ -144,8 +137,7 @@ impl HapticStatus {
         self.0
     }
 
-    /// Whether the device can play a waveform: Logi Options+ refuses every
-    /// play while the status is non-zero.
+    /// Logi Options+ refuses every play while the status is non-zero.
     #[must_use]
     pub const fn is_ready(self) -> bool {
         self.0 == 0
@@ -160,8 +152,6 @@ pub struct HapticFeedbackFeature {
 }
 
 impl HapticFeedbackFeature {
-    /// Read the device's supported waveform mask.
-    ///
     /// A reply too short to hold the mask reads as advertising nothing:
     /// Logi Options+ zero-pads it to eight bytes before decoding, too.
     pub async fn get_capabilities(&self) -> Result<HapticCapabilities, Hidpp20Error> {
@@ -184,8 +174,6 @@ impl HapticFeedbackFeature {
         HapticConfiguration::from_payload(&payload)
     }
 
-    /// Write the device-wide haptic flags and intensity.
-    ///
     /// `flags` replaces the whole byte: edit the value from
     /// [`Self::get_configuration`] so power-save and unnamed bits survive.
     ///
@@ -209,8 +197,6 @@ impl HapticFeedbackFeature {
         HapticConfiguration::from_payload(&payload)
     }
 
-    /// Read the haptic status (`getHapticInfo`, function 3).
-    ///
     /// Reverse-engineered from Logi Options+ 2.8: its `getHapticInfo` sends
     /// function 3 with an empty request and decodes the status from reply
     /// byte 0, zero-padding an empty reply; its play path refuses while that
@@ -258,7 +244,6 @@ mod tests {
         assert!(only_damp.supports(HapticWaveform::DampStateChange));
         assert!(!only_damp.supports(HapticWaveform::SubtleCollision));
 
-        // Bits for waveforms this crate does not name grant nothing named.
         let others = SupportedWaveforms::from_bits_retain(!((1 << 1) | (1 << 4)));
         assert!(!others.supports(HapticWaveform::DampStateChange));
         assert!(!others.supports(HapticWaveform::SubtleCollision));
@@ -281,40 +266,22 @@ mod tests {
         assert_eq!((config.level_step, config.level_count), (3, 4));
     }
 
-    /// What `set_configuration` returns when the device answers the write
-    /// with `reply`.
     fn set_with_reply(reply: [u8; 3]) -> Result<HapticConfiguration, Hidpp20Error> {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = HapticFeedbackFeature::new(channel, 3, 0x0b);
-            let intensity = HapticIntensity::new(63).unwrap();
-            let mut write = Box::pin(
-                feature.set_configuration(HapticConfigFlags::from_bits_retain(0x83), intensity),
-            );
-            assert!(futures::poll!(write.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 0x0b,
-                function_id: U4::from_lo(2),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let result = write.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("setHapticConfig was sent");
-            assert_eq!(&request[4..7], &[0x83, 63, 0]);
-            result
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            0x0b,
+            2,
+            |feature: HapticFeedbackFeature| async move {
+                feature
+                    .set_configuration(
+                        HapticConfigFlags::from_bits_retain(0x83),
+                        HapticIntensity::new(63).unwrap(),
+                    )
+                    .await
+            },
+            |header| crate::protocol::v20::Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[0x83, 63, 0]);
+        result
     }
 
     #[test]
@@ -339,37 +306,15 @@ mod tests {
         ));
     }
 
-    /// What `get_haptic_status` returns when the device answers with `reply`.
     fn status_with_reply(reply: [u8; 3]) -> HapticStatus {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = HapticFeedbackFeature::new(channel, 3, 0x0b);
-            let mut read = Box::pin(feature.get_haptic_status());
-            assert!(futures::poll!(read.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 0x0b,
-                function_id: U4::from_lo(3),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let status = read.await.expect("the device answered getHapticInfo");
-            let written = handle.written_reports();
-            let request = written.last().expect("getHapticInfo was sent");
-            assert_eq!(request[3] >> 4, 3, "getHapticInfo is function 3");
-            assert_eq!(&request[4..7], &[0, 0, 0], "with an empty request");
-            status
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            0x0b,
+            3,
+            |feature: HapticFeedbackFeature| async move { feature.get_haptic_status().await },
+            |header| crate::protocol::v20::Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[0, 0, 0], "with an empty request");
+        result.expect("the device answered getHapticInfo")
     }
 
     #[test]

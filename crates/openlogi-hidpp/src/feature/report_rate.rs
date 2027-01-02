@@ -9,8 +9,7 @@ use crate::{
     protocol::v20::{ErrorType, Hidpp20Error},
 };
 
-/// The report intervals `0x8060` can express, in milliseconds: one bit each
-/// in [`ReportRateList`].
+/// In milliseconds: one bit each in [`ReportRateList`].
 const REPORT_RATE_MS: RangeInclusive<u8> = 1..=8;
 
 bitflags::bitflags! {
@@ -41,7 +40,6 @@ bitflags::bitflags! {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8060, version = 0)]
 pub struct ReportRateFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -89,7 +87,10 @@ mod tests {
         channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
         feature::CreatableFeature,
         nibble::U4,
-        protocol::v20::{ErrorType, Hidpp20Error, Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{ErrorType, FeatureIndex, Hidpp20Error, Message, MessageHeader},
+        },
     };
 
     const DEVICE: u8 = 3;
@@ -97,8 +98,8 @@ mod tests {
 
     fn header(function: u8) -> MessageHeader {
         MessageHeader {
-            device_index: DEVICE,
-            feature_index: FEATURE_INDEX,
+            device_index: DeviceIndex::new(DEVICE),
+            feature_index: FeatureIndex::new(FEATURE_INDEX),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         }
@@ -108,22 +109,23 @@ mod tests {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
         (
-            ReportRateFeature::new(channel, DEVICE, FEATURE_INDEX),
+            ReportRateFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE),
+                FeatureIndex::new(FEATURE_INDEX),
+            ),
             handle,
         )
     }
 
-    /// `getReportRate` answering `reply_ms`.
     fn read_rate(reply_ms: u8) -> Result<u8, Hidpp20Error> {
-        futures::executor::block_on(async {
-            let (feature, handle) = feature().await;
-            let mut pending = Box::pin(feature.get_report_rate());
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            handle
-                .send_incoming(Message::Short(header(1), [reply_ms, 0, 0]).into())
-                .await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(
+            FEATURE_INDEX,
+            1,
+            |feature: ReportRateFeature| async move { feature.get_report_rate().await },
+            |header| Message::Short(header, [reply_ms, 0, 0]),
+        )
+        .0
     }
 
     #[test]

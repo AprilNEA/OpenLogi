@@ -24,30 +24,23 @@ use std::hash::Hash;
 use openlogi_core::device::DeviceInventory;
 use tracing::{debug, warn};
 
-/// Ticks a node's last-good inventory keeps being served while its probe does
-/// not produce an authoritative result. Opening a replacement channel does not
-/// reset this clock: a receiver that is genuinely wedged must eventually show
-/// the truth instead of repeatedly resurrecting an ever-staler snapshot.
-/// Mirrors the probe cache's `CACHE_MISS_GRACE`, so a node recovers with its
-/// memoized probes still warm.
+/// In ticks. Opening a replacement channel does not reset this clock: a
+/// receiver that is genuinely wedged must eventually show the truth instead of
+/// repeatedly resurrecting an ever-staler snapshot. Mirrors the probe cache's
+/// `CACHE_MISS_GRACE`, so a node recovers with its memoized probes still warm.
 const NODE_MISS_GRACE: u8 = 3;
 
-/// Consecutive failed probes after which the node's cached channel should be
-/// dropped and reopened. A channel whose read loop parked on a `Disconnected`
-/// handle never recovers on its own — the transport contract (see
-/// `AsyncHidChannel::read_report`) expects the inventory watcher to evict it,
-/// and node-vanish eviction never fires for a node the OS keeps listing.
+/// A channel whose read loop parked on a `Disconnected` handle never recovers
+/// on its own — the transport contract (see `AsyncHidChannel::read_report`)
+/// expects the inventory watcher to evict it, and node-vanish eviction never
+/// fires for a node the OS keeps listing.
 const CHANNEL_EVICT_AFTER: u8 = 2;
 
-/// Consecutive arrival-replay failures tolerated after the receiver answered
-/// its pairing-count register. This path gets a longer channel grace because
-/// it proves the transport is responsive, but cannot be trusted forever
-/// because the published device list may be stale.
+/// The receiver answered its pairing-count register, so this path gets a longer
+/// channel grace: it proves the transport is responsive, but cannot be trusted
+/// forever because the published device list may be stale.
 const ARRIVAL_REPLAY_EVICT_AFTER: u8 = NODE_MISS_GRACE + 1;
 
-/// Cap on how many times a node's eviction threshold doubles while the
-/// channels opened to replace a failed one keep failing too.
-///
 /// A replacement that fails the way its predecessor did is evidence that the
 /// channel was not the problem: the OS can keep listing a node it will not let
 /// this process talk to. While another process holds Secure Event Input,
@@ -73,7 +66,6 @@ const _: () = assert!(
         && CHANNEL_EVICT_AFTER as u16 <= ARRIVAL_REPLAY_EVICT_AFTER as u16
 );
 
-/// What [`NodeLedger::settle`] decided for one node this tick.
 pub(crate) struct SettledNode {
     /// The inventory to report for the node: the live result, or the replayed
     /// last-good snapshot while the failure is within grace.
@@ -84,27 +76,23 @@ pub(crate) struct SettledNode {
     pub channel: ChannelAction,
 }
 
-/// What a settled tick asks the enumerator to do with the node's channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChannelAction {
-    /// Keep the channel serving.
     Keep,
-    /// Drop the channel so a later tick reopens the node, then report the
-    /// retirement through [`NodeLedger::record_eviction`].
+    /// Report the retirement through [`NodeLedger::record_eviction`] once the
+    /// channel is dropped.
     Retire(Retirement),
 }
 
 impl ChannelAction {
-    /// Whether the channel should be dropped. Production code matches on
-    /// [`Self::Retire`] to get the [`Retirement`] it must report back.
+    /// Production code matches on [`Self::Retire`] to get the [`Retirement`] it
+    /// must report back.
     #[cfg(test)]
     pub(crate) const fn retires(self) -> bool {
         matches!(self, Self::Retire(_))
     }
 }
 
-/// Why a channel was retired, which decides the threshold its replacement is
-/// held to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Retirement {
     /// Unanswered probes or arrival replays: the replacement counts toward
@@ -120,8 +108,6 @@ impl Retirement {
     }
 }
 
-/// Tracks each HID node's last completed inventory, bounded replay age, and
-/// channel-local failure streaks.
 pub(crate) struct NodeLedger<K> {
     last_good: HashMap<K, DeviceInventory>,
     failures: HashMap<K, FailureCounts>,
@@ -131,15 +117,13 @@ pub(crate) struct NodeLedger<K> {
 struct FailureCounts {
     /// Non-authoritative ticks since the last complete inventory.
     publication_misses: u8,
-    /// Where the node's channel is in its eviction lifecycle. Changed only
-    /// through [`Self::step`].
+    /// Changed only through [`Self::step`].
     channel: ChannelPhase,
 }
 
 impl FailureCounts {
-    /// Apply one channel lifecycle event; the only writer of `channel`.
-    /// Returns the failure count a `Failed` event reached on a serving
-    /// channel.
+    /// The only writer of `channel`. Returns the failure count a `Failed`
+    /// event reached on a serving channel.
     fn step(&mut self, event: ChannelEvent) -> Option<u8> {
         let (next, failures) = self.channel.step(event);
         self.channel = next;
@@ -147,28 +131,21 @@ impl FailureCounts {
     }
 }
 
-/// The node's channel, as far as eviction accounting goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChannelPhase {
-    /// A channel serves the node, or none has been opened yet. Its failures
-    /// count toward evicting it, against a threshold raised by `backoff`.
+    /// A channel serves the node, or none has been opened yet.
     Serving {
         /// Consecutive probes that produced no liveness evidence.
         probe: u8,
-        /// Failed arrival replays on this channel.
         arrival_replay: u8,
         /// Consecutive channels evicted for failing, without a healthy probe
         /// in between; see [`MAX_REPLACEMENT_BACKOFF_DOUBLINGS`].
         backoff: u8,
     },
-    /// The enumerator retired the serving channel at this ledger's request,
-    /// and the node waits for a replacement. Nothing serves, so failed opens
-    /// and passes over the draining channel count for nothing, and the
-    /// channel cannot be retired a second time.
+    /// Nothing serves, so failed opens and passes over the draining channel
+    /// count for nothing, and the channel cannot be retired a second time.
     AwaitingReplacement {
         backoff: u8,
-        /// Whether the replacement channel opened after this eviction should
-        /// increment the `backoff` it serves under.
         raise_backoff_on_open: bool,
     },
 }
@@ -183,20 +160,14 @@ impl Default for ChannelPhase {
     }
 }
 
-/// What can happen to a node's channel, as the ledger sees it.
 #[derive(Clone, Copy, Debug)]
 enum ChannelEvent {
-    /// One check of this kind failed.
     Failed(FailureKind),
-    /// The enumerator retired the serving channel at this ledger's request.
     Retired { raise_backoff: bool },
-    /// The enumerator opened a channel for the node.
     Opened,
 }
 
 impl ChannelPhase {
-    /// The one transition function. Returns the next phase and, for a
-    /// `Failed` event on a serving channel, the failure count it reached.
     const fn step(self, event: ChannelEvent) -> (Self, Option<u8>) {
         match (self, event) {
             (
@@ -275,7 +246,6 @@ impl ChannelPhase {
         }
     }
 
-    /// Consecutive channels evicted for failing, in either phase.
     const fn backoff(self) -> u8 {
         match self {
             Self::Serving { backoff, .. }
@@ -286,7 +256,6 @@ impl ChannelPhase {
         }
     }
 
-    /// Clear replacement backoff after the node showed transport liveness.
     const fn with_backoff_cleared(self) -> Self {
         match self {
             Self::Serving {
@@ -308,8 +277,6 @@ impl ChannelPhase {
         }
     }
 
-    /// The failure count at which a serving channel is evicted, for a
-    /// failure kind whose unscaled threshold is `base`.
     fn evict_threshold(self, base: u8) -> u8 {
         let doublings = self.backoff().min(MAX_REPLACEMENT_BACKOFF_DOUBLINGS);
         base.saturating_mul(1 << doublings)
@@ -343,19 +310,17 @@ impl<K> Default for NodeLedger<K> {
 }
 
 impl<K: Eq + Hash + Clone> NodeLedger<K> {
-    /// Start channel-eviction accounting again after the enumerator opens a
-    /// replacement channel, without re-arming expired inventory replay. A
-    /// replacement for a channel evicted for failing raises the threshold the
-    /// new one is held to; only a healthy probe lowers it again.
+    /// Does not re-arm expired inventory replay. A replacement for a channel
+    /// evicted for failing raises the threshold the new one is held to; only a
+    /// healthy probe lowers it again.
     pub fn reset_channel_failures_after_open(&mut self, node: &K) {
         if let Some(counts) = self.failures.get_mut(node) {
             counts.step(ChannelEvent::Opened);
         }
     }
 
-    /// Record that the enumerator retired the node's serving channel on this
-    /// ledger's [`ChannelAction::Retire`] request, so the channel opened in
-    /// its place is held to the threshold `retirement` calls for.
+    /// The channel opened in its place is held to the threshold `retirement`
+    /// calls for.
     pub fn record_eviction(&mut self, node: &K, retirement: Retirement) {
         if let Some(counts) = self.failures.get_mut(node) {
             counts.step(ChannelEvent::Retired {
@@ -364,10 +329,7 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         }
     }
 
-    /// Keep the last complete inventory briefly after a receiver proved it can
-    /// still answer but could not replay its arrival notifications this tick.
-    ///
-    /// This is distinct from [`Self::settle`] with `healthy = false`: an
+    /// Distinct from [`Self::settle`] with `healthy = false`: an
     /// arrival-trigger write may fail transiently while ordinary receiver
     /// registers and an already-armed capture session remain functional.
     pub fn settle_arrival_replay_failure(&mut self, node: &K) -> SettledNode {
@@ -380,10 +342,9 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         )
     }
 
-    /// Fold in a probe whose node answered its liveness register but left the
-    /// walk incomplete. It counts toward retiring the channel like any failed
-    /// probe, at the base threshold, and clears any unanswered replacement
-    /// backoff because the link answered.
+    /// Counts toward retiring the channel like any failed probe, at the base
+    /// threshold, and clears any unanswered replacement backoff because the
+    /// link answered.
     pub fn settle_incomplete(&mut self, node: &K, live: Option<DeviceInventory>) -> SettledNode {
         if let Some(counts) = self.failures.get_mut(node) {
             counts.channel = counts.channel.with_backoff_cleared();
@@ -397,9 +358,9 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         )
     }
 
-    /// Fold in a tick on which no channel served the node — it would not open,
-    /// or its previous channel is still draining. The replay grace advances,
-    /// but no channel failed, so no eviction or backoff is recorded.
+    /// No channel served the node — it would not open, or its previous channel
+    /// is still draining. The replay grace advances, but no channel failed, so
+    /// no eviction or backoff is recorded.
     pub fn settle_without_channel(&mut self, node: &K) -> SettledNode {
         let counts = self.failures.entry(node.clone()).or_default();
         counts.publication_misses = counts.publication_misses.saturating_add(1);
@@ -416,14 +377,10 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         }
     }
 
-    /// Fold one node's probe result into the ledger and decide what to report.
-    ///
     /// `healthy` means the node actually answered this tick — a completed
     /// receiver walk or a recognised/rejected direct probe — so `live` is
     /// authoritative (including `None` for "not one of ours"). An unhealthy
-    /// tick means "couldn't check": the last-good inventory is replayed for up
-    /// to [`NODE_MISS_GRACE`] consecutive failures, after which the live
-    /// (partial or empty) result is surfaced.
+    /// tick means "couldn't check".
     pub fn settle(
         &mut self,
         node: &K,
@@ -454,8 +411,6 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         )
     }
 
-    /// Count one failed check and decide the channel's fate: retired for
-    /// `retirement` once the count reaches the backed-off threshold.
     fn settle_failure(
         &mut self,
         node: &K,
@@ -504,12 +459,10 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         SettledNode { inventory, channel }
     }
 
-    /// Fold in a tick that never asked the node — another OpenLogi process
-    /// held its receiver register phase — and so is evidence of nothing: the
-    /// last-good inventory is replayed, the failure count is left alone, and
-    /// no eviction is requested. A channel that was not used cannot have
-    /// failed, and retiring it would tear down every device behind it for a
-    /// contention that is not its own.
+    /// The tick never asked the node — another OpenLogi process held its
+    /// receiver register phase — and so is evidence of nothing. A channel that
+    /// was not used cannot have failed, and retiring it would tear down every
+    /// device behind it for a contention that is not its own.
     pub fn defer(&self, node: &K) -> SettledNode {
         SettledNode {
             inventory: self.last_good.get(node).cloned(),
@@ -517,16 +470,14 @@ impl<K: Eq + Hash + Clone> NodeLedger<K> {
         }
     }
 
-    /// Drop ledger state for nodes the OS no longer enumerates — a vanished
-    /// node is a real disconnect, so there is nothing to replay or heal.
+    /// A vanished node is a real disconnect, so there is nothing to replay or
+    /// heal.
     pub fn retain_nodes(&mut self, seen: &HashSet<K>) {
         self.last_good.retain(|node, _| seen.contains(node));
         self.failures.retain(|node, _| seen.contains(node));
     }
 
-    /// Whether the node's last complete inventory is still served — live, or
-    /// replayed within its grace. `false` once the grace expired and the live
-    /// result surfaced instead.
+    /// `false` once the grace expired and the live result surfaced instead.
     pub(super) fn contains_last_good(&self, node: &K) -> bool {
         self.last_good.contains_key(node)
     }
@@ -571,8 +522,6 @@ mod tests {
         assert_eq!(ledger.defer(&1).channel, ChannelAction::Keep);
     }
 
-    /// Only a retirement for unanswered failures raises the threshold the
-    /// replacement is held to.
     #[test]
     fn only_an_unanswered_retirement_raises_the_replacement_threshold() {
         for (retirement, threshold) in [
@@ -791,9 +740,8 @@ mod tests {
         assert!(published[..replayed].iter().all(|&shown| shown));
     }
 
-    /// Failed probes it takes to evict the node's current channel, after the
-    /// enumerator opens a replacement; the eviction is carried out, as the
-    /// enumerator does when a channel was serving.
+    /// The eviction is carried out, as the enumerator does when a channel was
+    /// serving.
     fn failures_until_eviction(ledger: &mut NodeLedger<i32>) -> u16 {
         ledger.reset_channel_failures_after_open(&1);
         for failures in 1..=u16::from(u8::MAX) {
@@ -805,11 +753,10 @@ mod tests {
         panic!("the channel was never evicted");
     }
 
-    /// A channel opened to replace a failed one, which fails the same way, is
-    /// held to twice the previous threshold: a node the OS keeps listing but
-    /// that stops answering (a Bluetooth keyboard while the display is off)
-    /// is not reopened every few seconds for hours.
-    /// The backoff is capped so a node that does need a fresh channel gets one.
+    /// A node the OS keeps listing but that stops answering (a Bluetooth
+    /// keyboard while the display is off) is not reopened every few seconds for
+    /// hours. The backoff is capped so a node that does need a fresh channel
+    /// gets one.
     #[test]
     fn replacements_that_keep_failing_back_off_eviction() {
         let mut ledger = NodeLedger::default();
@@ -844,8 +791,6 @@ mod tests {
         );
     }
 
-    /// Opening a channel that did not replace a failed one (first sight, or a
-    /// node back from absence) is not evidence against the channel.
     #[test]
     fn an_open_without_a_failed_predecessor_keeps_the_base_threshold() {
         let mut ledger = NodeLedger::default();
@@ -861,9 +806,7 @@ mod tests {
         );
     }
 
-    /// Failed opens and a retiring channel's passes settle as failures past
-    /// the threshold without any channel being retired: the channel that
-    /// finally opens did not replace a failed one.
+    /// The channel that finally opens did not replace a failed one.
     #[test]
     fn failures_with_no_channel_to_retire_do_not_back_off() {
         let mut ledger = NodeLedger::default();
@@ -878,7 +821,6 @@ mod tests {
         );
     }
 
-    /// Every phase against every event: the whole transition function.
     #[test]
     fn channel_phase_transitions() {
         use ChannelEvent::{Failed, Opened, Retired};
@@ -946,7 +888,6 @@ mod tests {
         }
     }
 
-    /// A channel the enumerator reports retired twice is one retirement.
     #[test]
     fn a_duplicate_retirement_is_refused() {
         let mut ledger = NodeLedger::default();
@@ -962,7 +903,6 @@ mod tests {
         );
     }
 
-    /// Opening twice after one retirement replaces the failed channel once.
     #[test]
     fn a_duplicate_replacement_open_is_refused() {
         let mut ledger = NodeLedger::default();
@@ -978,8 +918,6 @@ mod tests {
         );
     }
 
-    /// Nothing serves while the node waits for its replacement, so failed
-    /// opens and draining passes never ask for an eviction.
     #[test]
     fn failures_while_awaiting_a_replacement_request_no_eviction() {
         let mut ledger = NodeLedger::default();
@@ -993,7 +931,6 @@ mod tests {
         }
     }
 
-    /// The arrival-replay path backs off from its own, longer base.
     #[test]
     fn arrival_replay_replacements_back_off_from_their_own_base() {
         let mut ledger = NodeLedger::default();
@@ -1030,11 +967,9 @@ mod tests {
     }
 
     /// A receiver probe that burns its whole budget arrives here as one
-    /// unhealthy tick. It must not evict on its own: the budget leaves barely a
-    /// second over its documented worst case, so one lost reply during a
-    /// legitimate deep walk lands here too — and evicting unpublishes every
-    /// device behind that receiver. The devices stay visible via the replay
-    /// while a channel that really is dead trips the threshold next tick.
+    /// unhealthy tick. It must not evict on its own: one lost reply during a
+    /// legitimate deep walk lands here too, and evicting unpublishes every
+    /// device behind that receiver.
     #[test]
     fn one_failed_probe_never_evicts_but_keeps_the_devices_visible() {
         let mut ledger = NodeLedger::default();
@@ -1050,10 +985,7 @@ mod tests {
         );
     }
 
-    /// Contention on the receiver's register phase is not the channel's
-    /// fault: however many ticks defer to the other process, the replay stays
-    /// within grace and the eviction count does not move — the next real
-    /// failure continues from where the count was.
+    /// Contention on the receiver's register phase is not the channel's fault.
     #[test]
     fn deferred_ticks_replay_without_counting_toward_eviction() {
         let mut ledger = NodeLedger::default();

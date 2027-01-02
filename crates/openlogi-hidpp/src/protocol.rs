@@ -3,12 +3,63 @@
 use std::fmt::Debug;
 
 use crate::{
-    channel::{ChannelError, HidppChannel},
+    channel::{AbandonedReply, ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
+    protocol::v20::FeatureIndex,
 };
 
 pub mod v10;
 pub mod v20;
+
+/// A device address on a HID++ channel, distinct from a feature-table index.
+///
+/// Raw report decoding preserves every byte. Receiver slot bounds belong to
+/// the receiver rather than to this transport-level address.
+///
+/// Feature constructors reject swapped address and feature arguments:
+///
+/// ```compile_fail,E0308
+/// use std::sync::Arc;
+/// use hidpp::{
+///     channel::HidppChannel,
+///     feature::{CreatableFeature, root::RootFeature},
+///     protocol::{DeviceIndex, v20::FeatureIndex},
+/// };
+/// fn reversed(channel: Arc<HidppChannel>, device: DeviceIndex, feature: FeatureIndex) {
+///     RootFeature::new(channel, feature, device);
+/// }
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct DeviceIndex(u8);
+
+impl DeviceIndex {
+    /// The receiver itself, rather than a peripheral paired to it.
+    pub const RECEIVER: Self = Self(0xff);
+
+    /// A device reached directly, without a receiver routing the request.
+    /// The transport endpoint distinguishes this from [`Self::RECEIVER`].
+    pub const DIRECT: Self = Self::RECEIVER;
+
+    /// Wraps a device-address byte at a report or routing boundary.
+    #[must_use]
+    pub const fn new(index: u8) -> Self {
+        Self(index)
+    }
+
+    /// Returns the wire byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<DeviceIndex> for u8 {
+    fn from(index: DeviceIndex) -> Self {
+        index.0
+    }
+}
 
 /// Represents the protocol version a device supports.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -42,26 +93,24 @@ pub enum ProtocolVersion {
     },
 }
 
-/// Tries to determine the protocol version of a specific device.
-///
 /// Returns `Ok(None)` if no device was found for the given device index.
 pub async fn determine_version(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     determine_version_with(chan, device_index, WriteCompletion::Bounded).await
 }
 
-/// Probe the protocol in an owned transaction. Drive this future through
-/// native write completion even if its requester stops waiting.
+/// Drive this future through native write completion even if its requester
+/// stops waiting.
 pub async fn determine_version_write_through(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     determine_version_with(chan, device_index, WriteCompletion::Drain).await
 }
 
-/// Per-call lifetime policy; never changes a shared channel's timeout mode.
+/// Per call; never changes a shared channel's timeout mode.
 pub(crate) enum WriteCompletion {
     Bounded,
     Drain,
@@ -69,7 +118,7 @@ pub(crate) enum WriteCompletion {
 
 async fn determine_version_with(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     completion: WriteCompletion,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     // To determine the protocol version, we send a HID++2.0 ping message
@@ -84,7 +133,7 @@ async fn determine_version_with(
     let msg = v20::Message::Short(
         v20::MessageHeader {
             device_index,
-            feature_index: 0x00,
+            feature_index: FeatureIndex::ROOT,
             function_id: U4::from_lo(0x1),
             software_id: sw_id,
         },
@@ -92,7 +141,6 @@ async fn determine_version_with(
     );
 
     let matches = move |resp: &crate::channel::HidppMessage| {
-        // If we receive a valid HID++2.0 response, we'll use that.
         if v20::Message::from(*resp).header() == msg.header() {
             return true;
         }
@@ -113,9 +161,20 @@ async fn determine_version_with(
         false
     };
     let response = match completion {
-        WriteCompletion::Bounded => chan.send(msg.into(), matches).await,
+        // Every probe asks the same thing, and a write cannot change the
+        // answer. Without this, a ping lost while the link came up would hold
+        // the next probe back for the whole grace.
+        WriteCompletion::Bounded => {
+            chan.send_with(
+                msg.into(),
+                matches,
+                SEND_RESPONSE_TIMEOUT,
+                AbandonedReply::AdoptIdentical,
+            )
+            .await
+        }
         WriteCompletion::Drain => {
-            chan.send_write_through(msg.into(), matches, crate::channel::SEND_RESPONSE_TIMEOUT)
+            chan.send_write_through(msg.into(), matches, SEND_RESPONSE_TIMEOUT)
                 .await
         }
     }?;

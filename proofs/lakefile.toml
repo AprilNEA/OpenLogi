@@ -1,0 +1,28 @@
+name = "openlogi-proofs"
+defaultTargets = ["OpenLogi"]
+lintDriver = "batteries/runLinter"
+# One module that imports all the others: the linter loads Mathlib again for each module
+# that it gets, and keeps all of them in memory.
+lintDriverArgs = ["OpenLogi"]
+
+[leanOptions]
+pp.unicode.fun = true
+autoImplicit = false
+relaxedAutoImplicit = false
+maxSynthPendingDepth = 3
+weak.linter.mathlibStandardSet = true
+# Files in this repository carry no copyright header.
+weak.linter.style.header = false
+
+# A Mathlib release supports only the toolchain it was built with: change this tag
+# and `lean-toolchain` together.
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.37.1"
+
+# The glob takes in every module, so no file can be left out of the build. `lake exe mk_all`
+# keeps `OpenLogi.lean`, which the linter reads, complete.
+[[lean_lib]]
+name = "OpenLogi"
+globs = ["OpenLogi.*"]

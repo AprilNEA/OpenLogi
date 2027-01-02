@@ -1,5 +1,6 @@
 //! Resolve captured HID++ inputs against the active per-device plan.
 
+mod held;
 mod wheel;
 
 use std::collections::{HashMap, HashSet};
@@ -13,15 +14,16 @@ use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
 use tracing::debug;
 
+use self::held::{DragStart, HeldInteractions, Motion};
+pub(crate) use self::held::{LiveDrags, SharedDragOutput};
 use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
-use crate::runtime::{HidppSessionId, PointerPress, PressToken};
+use crate::runtime::{HidppSessionId, PointerPress};
 
-/// Effective thumb-wheel configuration whose continuity is tied to one
-/// dispatch plan. A binding or sensitivity update clears accumulated state
-/// without cycling an unchanged HID++ diversion.
+/// A binding or sensitivity update clears accumulated state without cycling an
+/// unchanged HID++ diversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WheelConfiguration {
     up: Action,
@@ -30,7 +32,6 @@ pub(super) struct WheelConfiguration {
 }
 
 impl WheelConfiguration {
-    /// Resolve both directional bindings and their shared sensitivity.
     pub(super) fn for_plan(plan: &DispatchPlan) -> Self {
         let action = |button| {
             plan.bindings
@@ -53,36 +54,9 @@ impl WheelConfiguration {
     }
 }
 
-/// Correlates what happens during a held press — a completed HID++ gesture,
-/// or wheel movement under a wheel-hold button — with the exact physical
-/// press token admitted by the shared button runtime. The runtime remains the
-/// sole authority on whether the token is still active.
-#[derive(Default)]
-struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
-}
-
-impl HeldPresses {
-    fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
-    }
-
-    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
-        self.tokens.get(&(session.clone(), button))
-    }
-
-    fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
-        self.tokens.remove(&(session.clone(), button));
-    }
-
-    fn cancel_session(&mut self, session: &HidppSessionId) {
-        self.tokens.retain(|(candidate, _), _| candidate != session);
-    }
-}
-
-/// Wheel state scoped to exact capture-session incarnations. Keying by session
-/// rather than device prevents a replacement epoch from inheriting progress or
-/// having its state removed by a stale completion from the previous epoch.
+/// Keying by session rather than device prevents a replacement epoch from
+/// inheriting progress or having its state removed by a stale completion from
+/// the previous epoch.
 #[derive(Default)]
 struct SessionWheels(HashMap<HidppSessionId, WheelAccumulators>);
 
@@ -96,45 +70,42 @@ impl SessionWheels {
     }
 }
 
-/// Input routing plus the per-session state retained between
-/// captured events. Capture-session lifecycle remains owned by the parent.
 pub(super) struct InputDispatcher {
     hook_maps: SharedHookMaps,
     outputs: GestureOutputs,
     wheels: SessionWheels,
-    held_presses: HeldPresses,
+    /// Presses whose hold matters — gesture sources, wheel holds, drag
+    /// holds — correlated with the exact press token the shared button
+    /// runtime admitted, which stays the authority on whether it is active.
+    held: HeldInteractions,
     shift_held: HeldShift,
 }
 
 impl InputDispatcher {
-    /// Build a dispatcher for session-owned capture-plan snapshots.
     pub(super) fn new(outputs: GestureOutputs) -> Self {
         Self {
             hook_maps: outputs.hook_maps.clone(),
             outputs,
             wheels: SessionWheels::default(),
-            held_presses: HeldPresses::default(),
+            held: HeldInteractions::default(),
             shift_held: HeldShift::default(),
         }
     }
 
-    /// Whether `session` still holds an admitted gesture press for `button`.
     #[cfg(test)]
     pub(super) fn holds_gesture_press(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        self.held_presses.get(session, button).is_some()
+        self.held.token(session, button).is_some()
     }
 
-    /// Cancel every input lifecycle retained for one capture session.
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
-        self.held_presses.cancel_session(session);
+        self.held.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
     }
 
-    /// Tell the OS hook whether `session`'s device has G-Shift held, so its
-    /// gesture buttons resolve the shifted layer too.
+    /// Lets the OS hook's gesture buttons resolve the shifted layer too.
     fn publish_shift(&self, session: &HidppSessionId) {
         let key = session.device_key();
         if let Ok(mut maps) = self.hook_maps.write() {
@@ -146,7 +117,7 @@ impl InputDispatcher {
         }
     }
 
-    /// Hold G-Shift if `button` is bound to it; `true` when it was.
+    /// `true` when `button` is bound to G-Shift.
     fn start_gshift(
         &mut self,
         session: &HidppSessionId,
@@ -155,14 +126,13 @@ impl InputDispatcher {
     ) -> bool {
         let is_shift = plan.bindings.get(&button).is_some_and(Binding::is_gshift);
         if is_shift {
-            debug!(key = session.device_key(), ?button, "G-Shift held");
+            debug!(key = %session.device_key(), ?button, "G-Shift held");
             self.shift_held.press(session, button);
             self.publish_shift(session);
         }
         is_shift
     }
 
-    /// Release `button` if it is a held G-Shift button; `true` when it was.
     fn end_gshift(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
         let released = self.shift_held.release(session, button);
         if released {
@@ -171,9 +141,7 @@ impl InputDispatcher {
         released
     }
 
-    /// `button`'s binding, from the G-Shift layer while G-Shift is held, and
-    /// the pointer identity that the press carries. A gesture source has no
-    /// binding: its click/swipe map owns the press.
+    /// A gesture source has no binding: its click/swipe map owns the press.
     fn binding_for<'p>(
         &self,
         session: &HidppSessionId,
@@ -195,8 +163,6 @@ impl InputDispatcher {
         (binding, pointer)
     }
 
-    /// Route one captured input from `session` to its bound action or
-    /// re-synthesised scroll output.
     pub(super) fn dispatch(
         &mut self,
         session: &HidppSessionId,
@@ -206,8 +172,8 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+                let Some(press) = self.held.token(session, button) else {
+                    debug!(%key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
                     return;
                 };
                 if let Some(action) = plan
@@ -216,16 +182,16 @@ impl InputDispatcher {
                     .or_else(|| plan.side_gesture_bindings.get(&button))
                     .and_then(|map| map.get(&direction))
                 {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+                    debug!(%key, %button, ?direction, action = %action.label(), "gesture → action");
                     if !self
                         .outputs
                         .actions
                         .try_dispatch_while_pressed(press, action)
                     {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+                        debug!(%key, %button, ?direction, "gesture press no longer active — ignored");
                     }
                 } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
+                    debug!(%key, %button, ?direction, "gesture with no binding — ignored");
                 }
             }
             CapturedInput::ButtonDown(button) => {
@@ -238,21 +204,28 @@ impl InputDispatcher {
                 let is_gesture = plan.gesture_bindings.contains_key(&button)
                     || plan.side_gesture_bindings.contains_key(&button);
                 let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
-                let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
+                let tracks_hold = is_gesture
+                    || binding
+                        .is_some_and(|binding| binding.is_wheel_hold() || binding.is_drag_hold());
                 if let Some(binding) = binding {
-                    debug!(key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
+                    debug!(%key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
                 } else {
-                    debug!(key, ?button, "HID++ button with no binding — ignored");
+                    debug!(%key, ?button, "HID++ button with no binding — ignored");
                 }
                 let press = self
                     .outputs
                     .actions
                     .try_hidpp_button_down(session, button, binding, pointer);
                 if tracks_hold {
+                    let dpi = self.outputs.actions.sensor_dpi(key);
+                    let drag = match binding {
+                        Some(Binding::DragHold(hold)) => Some(DragStart::new(hold.drag(), dpi)),
+                        _ => None,
+                    };
                     if let Some(press) = press {
-                        self.held_presses.start(session, button, press);
+                        self.held.start(session, button, press, drag);
                     } else {
-                        self.held_presses.end(session, button);
+                        self.held.forget(session, button);
                     }
                 }
             }
@@ -260,10 +233,21 @@ impl InputDispatcher {
                 if self.end_gshift(session, button) {
                     return;
                 }
+                // The up edge carries no report time; it is handled in arrival
+                // order, after every motion before it.
+                self.held.release(session, button, Instant::now());
                 self.outputs.actions.try_hidpp_button_up(session, button);
-                self.held_presses.end(session, button);
             }
-            CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
+            CapturedInput::ButtonPulse(button) => {
+                if button == ButtonId::Thumbwheel && self.held.drag_held(session) {
+                    debug!(%key, "thumb-wheel tap during a drag hold — ignored");
+                    return;
+                }
+                self.dispatch_button_pulse(session, plan, button);
+            }
+            CapturedInput::Motion { button, dx, dy, at } => {
+                self.dispatch_motion(session, button, dx, dy, at);
+            }
             CapturedInput::Scroll {
                 increments,
                 resolution,
@@ -291,8 +275,8 @@ impl InputDispatcher {
         }
     }
 
-    /// A firmware-reported tap with no hold, such as the thumb-wheel touch
-    /// sensor: fire `button`'s binding once.
+    /// For a firmware-reported tap with no hold, such as the thumb-wheel touch
+    /// sensor.
     fn dispatch_button_pulse(
         &self,
         session: &HidppSessionId,
@@ -302,9 +286,9 @@ impl InputDispatcher {
         let key = session.device_key();
         let binding = plan.bindings.get(&button);
         if let Some(binding) = binding {
-            debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
+            debug!(%key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
         } else {
-            debug!(key, ?button, "HID++ button pulse with no binding — ignored");
+            debug!(%key, ?button, "HID++ button pulse with no binding — ignored");
         }
         self.outputs.actions.dispatch_hidpp_button_pulse(
             session,
@@ -314,9 +298,8 @@ impl InputDispatcher {
         );
     }
 
-    /// Main-wheel movement under a held wheel-hold button: scroll in its
-    /// place. The press learns of the movement first, so its click is
-    /// suppressed even when the scroll cannot be posted.
+    /// The press learns of the movement first, so its click is suppressed even
+    /// when the scroll cannot be posted.
     fn dispatch_held_wheel(
         &mut self,
         session: &HidppSessionId,
@@ -326,16 +309,16 @@ impl InputDispatcher {
         per_notch: NonZeroU8,
     ) {
         let key = session.device_key();
-        let Some(press) = self.held_presses.get(session, button) else {
-            debug!(key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
+        let Some(press) = self.held.token(session, button) else {
+            debug!(%key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
             return;
         };
-        if !self.outputs.actions.try_wheel_while_pressed(press) {
-            debug!(key, %button, delta, "held wheel after the press ended — ignored");
+        if !self.outputs.actions.try_hold_used_while_pressed(press) {
+            debug!(%key, %button, delta, "held wheel after the press ended — ignored");
             return;
         }
         let Some(Binding::WheelHold(binding)) = plan.bindings.get(&button) else {
-            debug!(key, %button, "held wheel without a wheel-hold binding — ignored");
+            debug!(%key, %button, "held wheel without a wheel-hold binding — ignored");
             return;
         };
         match binding.wheel() {
@@ -343,6 +326,35 @@ impl InputDispatcher {
                 session,
                 held_wheel_scroll(delta, per_notch, plan.invert_wheel),
             ),
+        }
+    }
+
+    /// Raw-XY motion under a held source, whose report arrived `at`. A
+    /// drag-hold press gathers travel until it is a drag, then gives up its
+    /// click and plays its trackpad gesture, following every further report
+    /// while the runtime still holds the press. Motion under any other press
+    /// belongs to swipe recognition and is ignored here.
+    fn dispatch_motion(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        dx: i16,
+        dy: i16,
+        at: Instant,
+    ) {
+        let key = session.device_key();
+        let actions = &self.outputs.actions;
+        let outcome = self.held.motion(
+            (session, button),
+            (f64::from(dx), f64::from(dy), at),
+            self.outputs.drags.as_ref(),
+            |press| actions.press_is_current(press),
+            |press| actions.try_hold_used_while_pressed(press),
+        );
+        match outcome {
+            Motion::Started(kind) => debug!(%key, %button, ?kind, "drag hold → trackpad gesture"),
+            Motion::Stale => debug!(%key, %button, "drag from an ended press — canceled"),
+            Motion::Ignored | Motion::Gathering | Motion::Moved => {}
         }
     }
 
@@ -356,6 +368,16 @@ impl InputDispatcher {
         let Some(rotation) = WheelRotation::from_increments(increments) else {
             return;
         };
+        // The thumb wheel sits beside Back/Forward, and the thumb holding one
+        // brushes it: during a drag hold its rotation would scroll sideways in
+        // the middle of the swipe.
+        if self.held.drag_held(session) {
+            debug!(
+                key = %session.device_key(),
+                "thumb wheel during a drag hold — ignored"
+            );
+            return;
+        }
         let key = session.device_key();
         let button = rotation.button();
         let configuration = WheelConfiguration::for_plan(plan);
@@ -369,11 +391,11 @@ impl InputDispatcher {
         ) {
             WheelOutput::Idle => {}
             WheelOutput::Scroll(delta) => {
-                debug!(key, ?button, action = %action.label(), ?delta, "thumb wheel → scroll");
+                debug!(%key, ?button, action = %action.label(), ?delta, "thumb wheel → scroll");
                 self.outputs.post_scroll(session, delta);
             }
             WheelOutput::FireAction(repeats) => {
-                debug!(key, ?button, action = %action.label(), repeats, "thumb wheel → action");
+                debug!(%key, ?button, action = %action.label(), repeats, "thumb wheel → action");
                 for _ in 0..repeats {
                     self.outputs.actions.dispatch_pointer_action(
                         action,
@@ -386,22 +408,20 @@ impl InputDispatcher {
     }
 }
 
-/// The horizontal scroll one held-wheel report stands for: away from the
-/// user scrolls left and toward the user right, matching the thumb wheel's
-/// default bindings, flipped when the device's wheel scrolls inverted (Logi
-/// Options+ flips it for natural scrolling the same way).
+/// Away from the user scrolls left and toward the user right, matching the
+/// thumb wheel's default bindings, flipped when the device's wheel scrolls
+/// inverted (Logi Options+ flips it for natural scrolling the same way).
 fn held_wheel_scroll(delta: i16, per_notch: NonZeroU8, inverted: bool) -> ScrollDelta {
     let notches = f64::from(delta) / f64::from(per_notch.get());
     let rightward = if inverted { notches } else { -notches };
     ScrollDelta::wheel_ticks(rightward, 0.0)
 }
 
-/// The scroll a diverted main wheel's movement stands for: `delta` units
-/// away from the user scroll up by `delta / per_notch` notches, as the wheel
-/// does natively. It is reversed for the device's inversion, which the
-/// wheel's native invert bit no longer applies while diverted, and for the
-/// OS's natural scrolling, which macOS applies to the wheel's own events but
-/// not to synthesised ones; both on cancel out.
+/// `delta` counts units away from the user, which scroll up as the wheel does
+/// natively. It is reversed for the device's inversion, which the wheel's
+/// native invert bit no longer applies while diverted, and for the OS's natural
+/// scrolling, which macOS applies to the wheel's own events but not to
+/// synthesised ones; both on cancel out.
 fn main_wheel_scroll(
     delta: i16,
     per_notch: NonZeroU8,
@@ -417,7 +437,7 @@ fn main_wheel_scroll(
     ScrollDelta::wheel_ticks(0.0, upward)
 }
 
-/// G-Shift buttons held per session; the layer stays on until all are released.
+/// The layer stays on until all of a session's held buttons are released.
 #[derive(Default)]
 struct HeldShift(HashMap<HidppSessionId, HashSet<ButtonId>>);
 
@@ -426,7 +446,6 @@ impl HeldShift {
         self.0.entry(session.clone()).or_default().insert(button);
     }
 
-    /// Whether `button` was a held G-Shift button.
     fn release(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
         self.0
             .get_mut(session)
@@ -438,7 +457,6 @@ impl HeldShift {
     }
 }
 
-/// The held G-Shift layer's binding for `button`.
 fn shift_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shifted.then(|| plan.shift_bindings.get(&button)).flatten()
 }

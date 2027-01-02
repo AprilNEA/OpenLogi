@@ -4,9 +4,8 @@
 use crate::PermissionStatus;
 use crate::linux::{EventProbe, HidrawProbe, Probes};
 
-/// The whole truth table: any definite denial → `Denied`; otherwise an
-/// accessible hidraw → `Granted` and no hidraw → `Unknown`. A missing event
-/// node is not a denial, so it never downgrades a working machine.
+/// A missing event node is not a denial, so it never downgrades a working
+/// machine.
 #[test]
 fn every_probe_combination_maps_to_its_verdict() {
     use EventProbe::{Denied as EventDenied, NonePresent as NoEvent, Readable};
@@ -52,10 +51,8 @@ mod event_nodes {
 
     use crate::linux::{EventProbe, fold_event_access};
 
-    /// The case Greptile flagged: one readable Logitech node must not mask a
-    /// denied one, whichever order the walk happens to reach them in. Stopping
-    /// at the first readable node would report `Granted` for a machine whose
-    /// mouse the hook cannot open.
+    /// Stopping at the first readable node would report `Granted` for a machine
+    /// whose mouse the hook cannot open.
     #[test]
     fn a_denied_node_outweighs_a_readable_one_in_either_order() {
         let denied_first = [Err(ErrorKind::PermissionDenied), Ok(())];
@@ -75,7 +72,7 @@ mod event_nodes {
     }
 
     /// A device unplugged mid-walk is neither evidence of access nor of its
-    /// absence, so it must not decide the verdict on its own.
+    /// absence.
     #[test]
     fn non_permission_errors_are_ignored() {
         assert_eq!(
@@ -89,10 +86,10 @@ mod event_nodes {
     }
 }
 
-/// Capability-bitmap decoding, using the strings a real MX Master 3S and a real
-/// G502 publish. The G502's second node is the reason this filter exists: it is
-/// a Logitech event node with no `uaccess` ACL on a correctly configured
-/// machine, so counting it would report a working system as `Denied`.
+/// The strings a real MX Master 3S and a real G502 publish. The G502's second
+/// node is the reason this filter exists: it is a Logitech event node with no
+/// `uaccess` ACL on a correctly configured machine, so counting it would report
+/// a working system as `Denied`.
 mod capability_bits {
     use crate::linux::has_capability_bit;
 
@@ -134,11 +131,11 @@ mod capability_bits {
     }
 }
 
-/// Which `/dev/input` nodes count, over fixture sysfs attributes — the shape of
-/// #1959's report: the receiver's mouse node carries a `uaccess` ACL, and the
-/// agent's pass-through mouse, which mirrors that mouse's vendor and
-/// capabilities, does not. And #2365's: an MX Keys node that clicks and moves,
-/// which udev does not classify as a mouse, so the rules leave it root-owned.
+/// The shape of #1959's report: the receiver's mouse node carries a `uaccess`
+/// ACL, and the agent's pass-through mouse, which mirrors that mouse's vendor
+/// and capabilities, does not. And #2365's: an MX Keys node that clicks and
+/// moves, which udev does not classify as a mouse, so the rules leave it
+/// root-owned.
 mod event_node_selection {
     use std::io::ErrorKind;
 
@@ -149,8 +146,6 @@ mod event_node_selection {
     const MOUSE_REL: &str = "1943\n";
     const MOUSE_KEY: &str = "ffff0000 0 0 0 0\n";
 
-    /// One fixture node: its `/dev/input` name, sysfs `device/name`, udev's
-    /// classification, and whether `open()` succeeds.
     #[derive(Clone, Copy)]
     struct Node {
         entry: &'static str,
@@ -159,8 +154,6 @@ mod event_node_selection {
         readable: bool,
     }
 
-    /// Every node is a Logitech mouse by vendor and capabilities; only the
-    /// name, udev's classification and the access differ.
     struct Fixture<'a>(&'a [Node]);
 
     impl Fixture<'_> {
@@ -223,8 +216,6 @@ mod event_node_selection {
         readable: false,
     };
 
-    // Earlier releases' device names are covered where they are recognized,
-    // in `openlogi_core::uinput`'s own tests.
     #[test]
     fn our_own_pass_through_mouse_is_ignored() {
         assert_eq!(classify(&[PHYSICAL, PASS_THROUGH]), EventProbe::Readable);
@@ -236,8 +227,6 @@ mod event_node_selection {
         assert_eq!(classify(&[MX_KEYS]), EventProbe::NonePresent);
     }
 
-    /// Without udev's database the capability test decides alone, so a denied
-    /// node still reports `Denied` there.
     #[test]
     fn an_unrecorded_node_still_counts() {
         let unrecorded = Node {
@@ -264,8 +253,6 @@ mod event_node_selection {
         assert_eq!(classify(&[PASS_THROUGH]), EventProbe::NonePresent);
     }
 
-    /// Non-event entries (`mouse0`, `by-id`) are never candidates, even when
-    /// they would otherwise look like a mouse.
     #[test]
     fn non_event_entries_are_skipped() {
         let mouse0 = Node {
@@ -277,8 +264,8 @@ mod event_node_selection {
     }
 }
 
-/// udev database records, trimmed to the lines that matter, in the format
-/// `/run/udev/data/c13:<minor>` holds them.
+/// In the format `/run/udev/data/c13:<minor>` holds them, trimmed to the lines
+/// that matter.
 mod udev_records {
     use crate::linux::UdevMouse;
 
@@ -336,7 +323,6 @@ mod uinput_node {
 
     use crate::linux::probe_uinput_at;
 
-    /// A scratch file that stands in for `/dev/uinput`, removed on drop.
     struct Node(PathBuf);
 
     impl Node {

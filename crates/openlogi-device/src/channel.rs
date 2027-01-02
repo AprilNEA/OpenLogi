@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Weak};
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 
 use route::DeviceRoute;
 
@@ -23,12 +23,9 @@ pub(crate) mod scripted;
 pub use pool::ChannelPool;
 pub use registry::ChannelRegistry;
 
-/// An open HID++ channel to a device, shared so route-addressed reads and writes
-/// can reuse an inventory- or capture-owned connection instead of
-/// re-enumerating and opening a fresh channel each time (which costs ~100ms+).
-///
-/// Cheap to clone (an `Arc` plus the [`DeviceRoute`] it points at). Built by
-/// the inventory registry or a standalone capture session.
+/// Shared so route-addressed reads and writes can reuse an inventory- or
+/// capture-owned connection instead of re-enumerating and opening a fresh
+/// channel each time (which costs ~100ms+).
 #[derive(Clone)]
 pub struct SharedChannel {
     channel: Arc<HidppChannel>,
@@ -36,14 +33,13 @@ pub struct SharedChannel {
 }
 
 impl SharedChannel {
-    /// Wrap an open channel that reaches `route`.
     #[must_use]
     pub(crate) fn new(channel: Arc<HidppChannel>, route: DeviceRoute) -> Self {
         Self { channel, route }
     }
 
-    /// Whether this channel reaches `route` — so the write path only reuses it
-    /// for the device it actually points at.
+    /// Whether this channel reaches `route`, so the write path only reuses it for
+    /// the device it actually points at.
     #[must_use]
     pub fn matches(&self, route: &DeviceRoute) -> bool {
         self.route == *route
@@ -53,8 +49,14 @@ impl SharedChannel {
         &self.channel
     }
 
-    pub(crate) fn device_index(&self) -> u8 {
-        self.route.device_index()
+    pub(crate) fn device_index(&self) -> DeviceIndex {
+        DeviceIndex::new(self.route.device_index())
+    }
+
+    /// Whether the connection addresses the device directly rather than a receiver slot.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        matches!(self.route, DeviceRoute::Direct { .. })
     }
 
     /// The physical route this channel addresses, used to serialize complete
@@ -64,8 +66,7 @@ impl SharedChannel {
         &self.route
     }
 
-    /// A handle to this same connection that does not keep it open, for
-    /// state that must not outlive the connection it was set through.
+    /// For state that must not outlive the connection it was set through.
     #[must_use]
     pub fn downgrade(&self) -> WeakSharedChannel {
         WeakSharedChannel {
@@ -75,9 +76,8 @@ impl SharedChannel {
     }
 }
 
-/// A [`SharedChannel`] that does not keep its connection open. Two handles are
-/// equal when they name the same connection to the same route, so a replug or
-/// another device answering on the route compares unequal.
+/// Two handles are equal when they name the same connection to the same route,
+/// so a replug or another device answering on the route compares unequal.
 #[derive(Clone)]
 pub struct WeakSharedChannel {
     channel: Weak<HidppChannel>,
@@ -85,6 +85,12 @@ pub struct WeakSharedChannel {
 }
 
 impl WeakSharedChannel {
+    /// Whether this handle names the live connection and route in `shared`.
+    #[must_use]
+    pub fn is(&self, shared: &SharedChannel) -> bool {
+        self.route == shared.route && self.channel.ptr_eq(&Arc::downgrade(&shared.channel))
+    }
+
     /// The channel, while its connection is still open.
     #[must_use]
     pub fn upgrade(&self) -> Option<SharedChannel> {

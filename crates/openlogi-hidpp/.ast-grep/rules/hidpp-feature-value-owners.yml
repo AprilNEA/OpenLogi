@@ -1,0 +1,57 @@
+id: hidpp-shared-feature-value-owner
+language: rust
+severity: error
+message: hidpp::feature owns Rgb, LedBinIndex and Origin; feature wrappers must use the shared types.
+files:
+  - crates/openlogi-hidpp/src/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/src/feature.rs
+rule:
+  any:
+    - kind: struct_item
+    - kind: enum_item
+  has:
+    field: name
+    regex: '^(Rgb|LedBinIndex|Origin)$'
+---
+id: hidpp-be16-owner
+language: rust
+severity: error
+message: hidpp::protocol::v20::be16 owns adjacent big-endian payload-word decoding for feature wrappers.
+files:
+  - crates/openlogi-hidpp/src/feature/**/*.rs
+rule:
+  kind: function_item
+  has:
+    pattern: u16::from_be_bytes([$PAYLOAD[$OFFSET], $PAYLOAD[$OFFSET + 1]])
+    stopBy: end
+---
+id: hidpp-rgb-power-target-owner
+language: rust
+severity: error
+message: hidpp::feature::rgb_effects owns POWER_TARGET_SHIFT; encoders and events must use that constant.
+files:
+  - crates/openlogi-hidpp/src/feature/rgb_effects/**/*.rs
+rule:
+  kind: const_item
+  has:
+    field: name
+    regex: '^POWER_TARGET_SHIFT$'
+---
+id: hidpp-zone-id-owner
+language: rust
+severity: error
+message: hidpp::feature::per_key_lighting::ZoneId owns reserved zone validation; construct a ZoneId instead.
+files:
+  - crates/openlogi-device/src/write/lighting*.rs
+  - crates/openlogi-device/src/write/lighting/**/*.rs
+  - crates/openlogi-hidpp/src/feature/per_key_lighting*.rs
+rule:
+  pattern: matches!($ZONE, 0 | 0xff)
+  not:
+    inside:
+      kind: impl_item
+      has:
+        field: type
+        regex: '^ZoneId$'
+      stopBy: end

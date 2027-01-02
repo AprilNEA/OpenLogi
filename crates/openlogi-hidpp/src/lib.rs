@@ -47,48 +47,47 @@
 //! use std::sync::Arc;
 //!
 //! use hidpp::{
-//!     channel::{HidppChannel, SwIdPolicy},
+//!     channel::HidppChannel,
 //!     device::Device,
 //!     feature::{
 //!        CreatableFeature,
 //!        EmittingFeature,
-//!        feature_set::v0::FeatureSetFeatureV0,
-//!        thumbwheel::v0::{ThumbwheelEvent, ThumbwheelFeatureV0, ThumbwheelReportingMode},
+//!        feature_set::FeatureSetFeature,
+//!        thumbwheel::{ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode},
 //!    },
 //!    nibble::U4,
-//!    receiver::{self, Receiver, bolt::BoltEvent},
+//!    protocol::DeviceIndex,
+//!    receiver::{self, Receiver, bolt::Event},
 //! };
 //!
 //! // First, we will create the HID++ channel.
 //! // This function will return `ChannelError::HidppNotSupported`
 //! // if the passed HID channel does not support HID++.
-//! let mut channel = HidppChannel::from_raw_channel(my_hid_channel)
+//! let channel = HidppChannel::from_raw_channel(my_hid_channel)
 //!     .await
 //!     .expect("could not establish HID++ communication");
 //!
 //! // HID++2.0 includes an arbitrary "software ID" in every message, used to
-//! // map responses back to requests. The channel's policy decides it per
-//! // request: `Fixed` (the default, id 1), `Rotating` (one id per request),
-//! // or `Leased` (a fixed id held for the channel's lifetime and handed
-//! // back on drop, for concurrent opens of one node). Decide the policy
-//! // while the channel is still exclusively owned, then share it.
-//! channel.set_sw_id_policy(SwIdPolicy::rotating());
+//! // map responses back to requests. The default policy uses fixed id 1.
+//! // Transports opening one node concurrently must install a `SwIdPolicy::Leased`
+//! // policy before sharing the channel, keeping the id exclusive until drop.
 //! let channel = Arc::new(channel);
 //!
 //! // If a wireless receiver is handling the HID++ communication,
 //! // we can detect it.
-//! let receiver = receiver::detect(Arc::clone(&channel)).expect("no receiver
-//! was found");
+//! let receiver = receiver::detect(Arc::clone(&channel))
+//!     .expect("no receiver was found");
 //!
 //! // Assuming we have a Bolt receiver, we will now detect all connected
-//! devices. let Receiver::Bolt(bolt) = receiver else {
+//! // devices.
+//! let Receiver::Bolt(bolt) = receiver else {
 //!     panic!("no Bolt receiver");
 //! };
 //! tokio::spawn({
 //!     let rx = bolt.listen();
 //!
 //!     async move {
-//!         while let Ok(BoltEvent::DeviceConnection(event)) = rx.recv() {
+//!         while let Ok(Event::DeviceConnection(event)) = rx.recv().await {
 //!             println!("Paired device found: {:x?}", event);
 //!         }
 //!     }
@@ -98,8 +97,8 @@
 //!     .expect("could not trigger device arrival notification");
 //!
 //! // Let's say we found a device with the index 0x02 using this enumeration.
-//! We can now initialize it:
-//! let mut device = Device::new(Arc::clone(&channel), 0x02)
+//! // We can now initialize it:
+//! let mut device = Device::new(Arc::clone(&channel), DeviceIndex::new(0x02))
 //!     .await
 //!     .expect("could not initialize device");
 //!
@@ -115,7 +114,7 @@
 //! // The resulting value will contain some information about the feature,
 //! // including its index:
 //! let info = root
-//!     .get_feature(FeatureSetFeatureV0::ID)
+//!     .get_feature(FeatureSetFeature::ID)
 //!     .await
 //!     .expect("could not look up feature")
 //!     .expect("FeatureSet feature is not supported");
@@ -137,7 +136,7 @@
 //! // `enumerate_features` function we just called automatically registers
 //! // these implementations for our device and we can now access them like this:
 //! let thumbwheel = device
-//!     .get_feature::<ThumbwheelFeatureV0>()
+//!     .get_feature::<ThumbwheelFeature>()
 //!     .expect("Thumbwheel feature is not supported");
 //! thumbwheel
 //!     .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, false)

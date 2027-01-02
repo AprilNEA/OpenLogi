@@ -1,0 +1,9 @@
+id: core-helper-images-owner
+language: rust
+severity: error
+message: brand::Helper::images_beside owns runtime helper discovery; consume its candidate images instead of rebuilding bundle paths.
+files:
+  - crates/openlogi-agent/src/overlay.rs
+  - crates/openlogi-desktop/src/services/ipc/launch.rs
+rule:
+  pattern: $HELPER.executable_candidates()

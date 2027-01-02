@@ -1,5 +1,3 @@
-//! Flow's pointer and display queries on Windows.
-//!
 //! The desktop space is the virtual-screen coordinates that `GetCursorPos`,
 //! `GetMonitorInfoW` and `SetCursorPos` use for this thread. The three calls
 //! agree with each other in every DPI-awareness mode, so no per-monitor scale
@@ -13,56 +11,32 @@ use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 use windows_sys::core::BOOL;
 
-use super::hook::key_held;
-use crate::{DesktopPoint, DisplayBounds, KeyModifiers, PointerState, WarpError};
+use super::hook::current_modifiers;
+use crate::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, Sighting, WarpError};
 
-/// The Windows probe. Win32 needs no connection, so it holds nothing.
+/// Win32 needs no connection, so it holds nothing.
 pub(crate) struct Probe;
 
-impl Probe {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the probe API is the same on every platform; X11 can fail to connect"
-    )]
-    pub(crate) fn connect() -> Option<Self> {
-        Some(Self)
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn state(&mut self) -> Option<PointerState> {
+impl PointerProbe for Probe {
+    fn observe(&mut self) -> Option<Sighting> {
         let mut point = POINT { x: 0, y: 0 };
         // SAFETY: `point` is a live, writable `POINT` for the whole call.
         if unsafe { GetCursorPos(&raw mut point) } == 0 {
             return None;
         }
-        Some(PointerState {
+        Some(Sighting::At(PointerState {
             position: DesktopPoint {
                 x: f64::from(point.x),
                 y: f64::from(point.y),
             },
-            modifiers: KeyModifiers {
-                shift: key_held(VK_SHIFT),
-                control: key_held(VK_CONTROL),
-                option: key_held(VK_MENU),
-                command: key_held(VK_LWIN) || key_held(VK_RWIN),
-            },
-        })
+            modifiers: Some(current_modifiers()),
+        }))
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn displays(&mut self) -> Vec<DisplayBounds> {
+    fn displays(&mut self) -> Vec<DisplayBounds> {
         let mut displays: Vec<DisplayBounds> = Vec::new();
         // SAFETY: `collect_monitor` runs synchronously inside this call, and
         // `displays` outlives it; the callback is the only user of the pointer.
@@ -80,11 +54,7 @@ impl Probe {
         displays
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
+    fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
         // SAFETY: `SetCursorPos` takes both coordinates by value.
         if unsafe { SetCursorPos(screen_pixel(to.x), screen_pixel(to.y)) } == 0 {
             return Err(WarpError::Rejected(io::Error::last_os_error()));
@@ -93,9 +63,7 @@ impl Probe {
     }
 }
 
-/// `EnumDisplayMonitors` callback: append one monitor's bounds to the
-/// `Vec<DisplayBounds>` that `data` points to. A monitor that disappears
-/// during the enumeration is skipped.
+/// A monitor that disappears during the enumeration is skipped.
 unsafe extern "system" fn collect_monitor(
     monitor: HMONITOR,
     _dc: HDC,
@@ -128,7 +96,6 @@ fn bounds(rect: RECT) -> DisplayBounds {
     }
 }
 
-/// The nearest virtual-screen pixel, which Win32 carries as an `i32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the rounded value is clamped to the i32 range before conversion"

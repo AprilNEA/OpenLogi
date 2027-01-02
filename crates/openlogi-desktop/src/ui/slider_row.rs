@@ -13,19 +13,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontFeatures, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, Div, FontFeatures, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
 };
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{h_flex, v_flex};
 
-use super::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
+use super::theme::{self, Palette, Typography as _};
 
-/// Selects a row's value column in GPUI tests.
 const VALUE_SELECTOR: &str = "slider-row-value";
 
-/// A slider setting: label and value, description, slider, hint.
 #[derive(IntoElement)]
 pub(crate) struct SliderRow {
     label: SharedString,
@@ -33,8 +29,6 @@ pub(crate) struct SliderRow {
     value: Option<SharedString>,
     widest: Vec<SharedString>,
     marker: Option<AnyElement>,
-    /// The button the value becomes when it can be typed in exactly.
-    entry: Option<BaseButton>,
     description: Option<SharedString>,
     hint: Option<AnyElement>,
     disabled: bool,
@@ -42,10 +36,8 @@ pub(crate) struct SliderRow {
 }
 
 impl SliderRow {
-    /// A row labelled `label` around `control`: the `Slider`; what stands in
-    /// for it while it cannot be used, such as a status or retry line or a
-    /// [`disabled_track`]; or, for a setting that reads like one, the control
-    /// it is chosen with instead.
+    /// `control` is the `Slider`, or what stands in for it while it cannot be used,
+    /// such as a status or retry line or a [`disabled_track`].
     pub(crate) fn new(label: impl Into<SharedString>, control: impl IntoElement) -> Self {
         Self {
             label: label.into(),
@@ -53,7 +45,6 @@ impl SliderRow {
             value: None,
             widest: Vec::new(),
             marker: None,
-            entry: None,
             description: None,
             hint: None,
             disabled: false,
@@ -61,10 +52,9 @@ impl SliderRow {
         }
     }
 
-    /// Show `value` at the end of the label line, right-aligned in tabular
-    /// figures in a column as wide as the widest of `widest` — the value's
-    /// longest renderings, usually its formatted maximum — so neither the
-    /// number nor the label moves while the thumb is dragged.
+    /// `widest` holds the value's longest renderings, usually its formatted
+    /// maximum. The column is as wide as the widest of them, so neither the number
+    /// nor the label moves while the thumb is dragged.
     #[must_use]
     pub(crate) fn value(
         mut self,
@@ -76,61 +66,34 @@ impl SliderRow {
         self
     }
 
-    /// What sits just before the value, muted and at its size: a word such as
-    /// "Default", shown for one value at a time, or a small control that
-    /// decides where the value comes from, such as a camera's Auto chip.
     #[must_use]
     pub(crate) fn marker(mut self, marker: impl IntoElement) -> Self {
         self.marker = Some(marker.into_any_element());
         self
     }
 
-    /// Let the value be typed in exactly, for a range too fine to hit with
-    /// the thumb: the value becomes an outlined button, named `label` for
-    /// assistive technology, that runs `on_click` to open the entry. It is
-    /// outlined like a field rather than coloured like a link, since it opens
-    /// an editor in the app.
-    #[must_use]
-    pub(crate) fn value_entry(
-        mut self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.entry = Some(
-            BaseButton::new(id)
-                .accessibility_label(label)
-                .on_click(on_click),
-        );
-        self
-    }
-
-    /// What the setting does, in a caption under the label.
     #[must_use]
     pub(crate) fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// A caption under the slider: its range and step, or a note about it.
     #[must_use]
     pub(crate) fn hint(mut self, hint: impl IntoElement) -> Self {
         self.hint = Some(hint.into_any_element());
         self
     }
 
-    /// Mute the label and value while the setting does not apply.
     #[must_use]
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// Set the label, value and description in the step gpui-component's
-    /// `SettingItem` gives its title and description, so a row in a Settings
-    /// `SettingGroup` matches the kit items beside it. The kit does not let
-    /// its items take the house type scale, so the row follows the kit there;
-    /// device pages keep the body step.
+    /// The step gpui-component's `SettingItem` gives its title and description, so
+    /// a row in a Settings `SettingGroup` matches the kit items beside it. The kit
+    /// does not let its items take the house type scale, so the row follows the kit
+    /// there; device pages keep the body step.
     #[must_use]
     pub(crate) fn compact(mut self) -> Self {
         self.compact = true;
@@ -162,15 +125,14 @@ impl RenderOnce for SliderRow {
                     .text_color(pal.text_muted)
                     .child(description)
             } else {
-                caption(description.into_any_element())
+                div()
+                    .text_description()
+                    .text_color(pal.text_muted)
+                    .child(description)
             }
         });
         let value = self.value.map(|value| {
             let number = number(value, self.widest);
-            let number = match self.entry {
-                Some(button) => entry_button(button, number, pal).into_any_element(),
-                None => number.into_any_element(),
-            };
             h_flex()
                 .debug_selector(|| VALUE_SELECTOR.into())
                 .flex_shrink_0()
@@ -186,6 +148,7 @@ impl RenderOnce for SliderRow {
             .gap_2()
             .child(
                 v_flex()
+                    .when(!compact, Styled::gap_0p5)
                     .child(
                         // Top-aligned rather than on the baseline: a label that
                         // wraps keeps the value on its first line.
@@ -211,9 +174,8 @@ impl RenderOnce for SliderRow {
     }
 }
 
-/// The value, right-aligned in tabular figures over invisible zero-height
-/// copies of the widest values, which hold it at their width without adding
-/// a line.
+/// The invisible zero-height copies of the widest values hold it at their width
+/// without adding a line.
 fn number(value: SharedString, widest: Vec<SharedString>) -> Div {
     v_flex()
         .items_end()
@@ -227,55 +189,28 @@ fn number(value: SharedString, widest: Vec<SharedString>) -> Div {
         )
 }
 
-/// The value as the button that opens its exact entry: outlined like the
-/// other in-app controls, in the value's own colour.
-fn entry_button(button: BaseButton, number: Div, pal: Palette) -> BaseButton {
-    button
-        .px_1p5()
-        .py_0p5()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |style| style.focus_ring(pal))
-        .child(number)
-}
-
-/// What a row shows in place of its slider while the setting does not apply:
-/// the bare track, so the row keeps its shape.
+/// The bare track, so the row keeps its shape.
 pub(crate) fn disabled_track(pal: Palette) -> Div {
     div().w_full().h(px(6.)).rounded_full().bg(pal.border)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Context, Pixels, Render, TestAppContext, VisualTestContext};
 
     use super::*;
 
     struct Row {
         value: &'static str,
         widest: &'static [&'static str],
-        /// Counts the clicks on a value that can be typed in.
-        entry: Option<Rc<Cell<u32>>>,
     }
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let entry = self.entry.clone();
             div().w(px(320.)).child(
                 SliderRow::new("Speed", div().h(px(6.)))
                     .description("How fast the pointer moves.")
-                    .value(self.value, self.widest.iter().copied())
-                    .when_some(entry, |row, clicks| {
-                        row.value_entry("speed-entry", "Set speed", move |_, _, _| {
-                            clicks.set(clicks.get() + 1);
-                        })
-                    }),
+                    .value(self.value, self.widest.iter().copied()),
             )
         }
     }
@@ -289,59 +224,26 @@ mod tests {
         (bounds, cx)
     }
 
-    /// A short value keeps the column as wide as the widest one, and the
-    /// copies that hold it there add no height, so dragging the thumb moves
-    /// neither the label nor the slider — whether the value is plain text or
-    /// a button that opens its exact entry.
     #[gpui::test]
     fn the_value_column_keeps_the_widest_values_width_on_one_line(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        for entry in [None, Some(Rc::default())] {
-            let (widest, _) = value_bounds(
-                Row {
-                    value: "100",
-                    widest: &[],
-                    entry: entry.clone(),
-                },
-                cx,
-            );
-            let (short, _) = value_bounds(
-                Row {
-                    value: "5",
-                    widest: &["1", "100"],
-                    entry,
-                },
-                cx,
-            );
-
-            assert!(widest.size.width > Pixels::ZERO);
-            assert_eq!(short.size, widest.size);
-            assert_eq!(short.right(), widest.right());
-        }
-    }
-
-    /// A value that can be typed in opens its entry when clicked anywhere
-    /// across the column, not only on its digits.
-    #[gpui::test]
-    fn a_click_on_a_typed_value_opens_its_entry(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let clicks = Rc::new(Cell::new(0));
-        let (bounds, cx) = value_bounds(
+        let (widest, _) = value_bounds(
+            Row {
+                value: "100",
+                widest: &[],
+            },
+            cx,
+        );
+        let (short, _) = value_bounds(
             Row {
                 value: "5",
-                widest: &["100"],
-                entry: Some(clicks.clone()),
+                widest: &["1", "100"],
             },
             cx,
         );
 
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        assert_eq!(clicks.get(), 1);
-        // The left edge is the widest value's, clear of the short one.
-        cx.simulate_click(
-            bounds.left_center() + gpui::point(px(3.), px(0.)),
-            Modifiers::default(),
-        );
-        assert_eq!(clicks.get(), 2);
+        assert!(widest.size.width > Pixels::ZERO);
+        assert_eq!(short.size, widest.size);
+        assert_eq!(short.right(), widest.right());
     }
 }

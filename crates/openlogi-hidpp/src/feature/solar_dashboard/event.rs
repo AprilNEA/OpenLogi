@@ -31,16 +31,13 @@ pub enum SolarEvent {
     ///
     /// The light level is always `0` for this event.
     Battery(SolarStatus),
-    /// Battery and light report sent per the
-    /// [`set_light_measure`](super::SolarDashboardFeature::set_light_measure)
-    /// schedule.
+    /// Scheduled by
+    /// [`set_light_measure`](super::SolarDashboardFeature::set_light_measure).
     LightMeasure(SolarStatus),
-    /// The CheckLight button was pressed; carries the latest battery and light
-    /// readings.
+    /// The CheckLight button was pressed; carries the latest readings.
     CheckLightButton(SolarStatus),
 }
 
-/// Decodes a `0x4301` broadcast event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<SolarEvent> {
     let status = SolarStatus::from_payload(payload);
     match sub_id {

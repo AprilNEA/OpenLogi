@@ -1,18 +1,34 @@
-//! Scripted devices shared by the crate's unit tests.
-
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use openlogi_core::device::UnitId;
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 
-/// The HID++ `0x0003` unit ID a scripted device reports unless a test
-/// changes it.
-pub(crate) const UNIT: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+pub(crate) const UNIT: UnitId = UnitId::new([0x12, 0x34, 0x56, 0x78]);
 
-/// `responder`, also answering HID++ `0x0003` `getDeviceInfo` with the unit
-/// ID `unit` holds when asked, at a feature index no scripted device here
-/// uses.
+/// Isolated handles for tests; struct updates retain each scenario's shared handles.
+pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
+    crate::hardware::DeviceAccess {
+        channel: Arc::default(),
+        registry: ChannelRegistry::default(),
+        receiver_access: crate::receiver_access::ReceiverAccess::default(),
+        device_io: openlogi_hid::device_io_channel().1,
+        transport_turns: crate::hardware::TransportTurns::default(),
+        sensor_dpis: crate::hardware::SensorDpis::default(),
+    }
+}
+
+/// Panics when `wait` stalls. The limit is longer than one HID++ request may
+/// take, so a request the mouse never answers fails with its own error first.
+pub(crate) async fn in_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish in time"))
+}
+
+/// Answers `0x0003` at a feature index no scripted device here uses.
 pub(crate) fn reporting_unit(
-    unit: Arc<Mutex<[u8; 4]>>,
+    unit: Arc<Mutex<UnitId>>,
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
     const DEVICE_INFORMATION: u8 = 0x0e;
@@ -31,59 +47,67 @@ pub(crate) fn reporting_unit(
             response[..4].copy_from_slice(&request[..4]);
             response[0] = 0x11;
             response[4] = 1;
-            response[5..9].copy_from_slice(&*unit.lock().unwrap());
+            response[5..9].copy_from_slice(unit.lock().unwrap().as_bytes());
             return Some(response);
         }
         responder(request)
     }
 }
 
-/// A `0x2201` mouse at `route` in `registry` with one sensor that lists 800
-/// and 1600 DPI and keeps the last DPI written. `accept` runs on each DPI
-/// write and says whether the mouse takes it. Answers the [`UNIT`] the
-/// returned cell holds through `0x0003`; a test changes it to stand another
-/// device in on the route.
+/// A test changes the returned [`UNIT`] cell to stand another device in on the
+/// route.
 pub(crate) async fn publish_dpi_mouse(
     registry: &ChannelRegistry,
     route: DeviceRoute,
     accept: impl Fn() -> bool + Send + Sync + 'static,
-) -> Arc<Mutex<[u8; 4]>> {
-    const DPI: u8 = 4;
-    const INVALID_ARGUMENT: u8 = 2;
+) -> Arc<Mutex<UnitId>> {
     let unit = Arc::new(Mutex::new(UNIT));
-    let current = Mutex::new(800u16);
-    openlogi_device::test_support::publish_scripted_channel(
-        registry,
-        "dpi-mouse",
-        route,
-        reporting_unit(Arc::clone(&unit), move |request| {
-            let mut response = vec![0; 20];
-            response[..4].copy_from_slice(request.get(..4)?);
-            response[0] = 0x11;
-            let mut current = current.lock().unwrap();
-            match (request[2], request[3] >> 4) {
-                (0, 1) => response[4] = 4,
-                (0, 0) => {
-                    response[4] = if request[4..6] == [0x22, 0x01] {
-                        DPI
-                    } else {
-                        0
-                    }
-                }
-                (DPI, 0) => response[4] = 1,
-                (DPI, 1) => response[5..9].copy_from_slice(&[0x03, 0x20, 0x06, 0x40]),
-                (DPI, 2) => response[5..7].copy_from_slice(&current.to_be_bytes()),
-                (DPI, 3) if accept() => {
-                    *current = u16::from_be_bytes([request[5], request[6]]);
-                }
-                (DPI, 3) => {
-                    response[2..6].copy_from_slice(&[0xff, DPI, request[3], INVALID_ARGUMENT]);
-                }
-                _ => return None,
-            }
-            Some(response)
-        }),
+    in_time(
+        "publishing the mouse",
+        openlogi_device::test_support::publish_scripted_channel(
+            registry,
+            "dpi-mouse",
+            route,
+            reporting_unit(Arc::clone(&unit), dpi_mouse(accept)),
+        ),
     )
     .await;
     unit
+}
+
+/// Starts at 800 DPI and lists only 800 and 1600; `accept` says whether it takes
+/// each DPI write.
+pub(crate) fn dpi_mouse(
+    accept: impl Fn() -> bool + Send + Sync + 'static,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    const DPI: u8 = 4;
+    const INVALID_ARGUMENT: u8 = 2;
+    let current = Mutex::new(800u16);
+    move |request| {
+        let mut response = vec![0; 20];
+        response[..4].copy_from_slice(request.get(..4)?);
+        response[0] = 0x11;
+        let mut current = current.lock().unwrap();
+        match (request[2], request[3] >> 4) {
+            (0, 1) => response[4] = 4,
+            (0, 0) => {
+                response[4] = if request[4..6] == [0x22, 0x01] {
+                    DPI
+                } else {
+                    0
+                }
+            }
+            (DPI, 0) => response[4] = 1,
+            (DPI, 1) => response[5..9].copy_from_slice(&[0x03, 0x20, 0x06, 0x40]),
+            (DPI, 2) => response[5..7].copy_from_slice(&current.to_be_bytes()),
+            (DPI, 3) if accept() => {
+                *current = u16::from_be_bytes([request[5], request[6]]);
+            }
+            (DPI, 3) => {
+                response[2..6].copy_from_slice(&[0xff, DPI, request[3], INVALID_ARGUMENT]);
+            }
+            _ => return None,
+        }
+        Some(response)
+    }
 }

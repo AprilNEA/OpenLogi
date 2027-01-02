@@ -1,9 +1,12 @@
-# Keep one project root so rules beside their owners retain repository-wide path selectors.
-# Placement and verification: .agents/rules/ci.md, "ast-grep rules".
+# Keep this file at the repository root. Rule `files` and `ignores` selectors match paths
+# relative to its directory; from anywhere else, a scan that runs in a crate directory or
+# takes an absolute path skips the path-scoped guards and still passes.
+# Placement and verification: .agents/skills/adding-ast-grep-guards/SKILL.md.
 ruleDirs:
-  - .ast-grep/rules
+  - .config/ast-grep/rules
   - crates/openlogi-agent-core/.ast-grep/rules
   - crates/openlogi-agent/.ast-grep/rules
+  - crates/openlogi-assets/.ast-grep/rules
   - crates/openlogi-camera/.ast-grep/rules
   - crates/openlogi-cli/.ast-grep/rules
   - crates/openlogi-core/.ast-grep/rules
@@ -11,9 +14,12 @@ ruleDirs:
   - crates/openlogi-device/.ast-grep/rules
   - crates/openlogi-device-registry/.ast-grep/rules
   - crates/openlogi-fixture/.ast-grep/rules
+  - crates/openlogi-flow/.ast-grep/rules
+  - crates/openlogi-hid/.ast-grep/rules
   - crates/openlogi-hidpp/.ast-grep/rules
   - crates/openlogi-hook/.ast-grep/rules
   - crates/openlogi-inject/.ast-grep/rules
   - crates/openlogi-ipc/.ast-grep/rules
+  - crates/openlogi-overlay/.ast-grep/rules
   - crates/openlogi-ui/.ast-grep/rules
   - xtask/.ast-grep/rules
