@@ -7,6 +7,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_foundation::{NSUserDefaults, ns_string};
 use openlogi_core::binding::ScrollDirection;
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::scroll::ScrollDelta;
 use std::sync::{LazyLock, Mutex};
 
@@ -89,6 +90,28 @@ pub fn zoom_gesture_engaged_by(event_flags: u64) -> bool {
         |_| NSEventModifierFlags::empty(),
         NSEventModifierFlags::from_bits_truncate,
     );
+    WheelEventKind::for_modifiers(held) == WheelEventKind::Zoom
+}
+
+/// [`zoom_gesture_engaged_by`] for a wheel report that comes with no event of
+/// its own, judged by the keys `held`.
+#[must_use]
+pub fn zoom_gesture_engaged_while(held: KeyModifiers) -> bool {
+    let KeyModifiers {
+        shift,
+        control,
+        option,
+        command,
+    } = held;
+    let held = [
+        (shift, NSEventModifierFlags::Shift),
+        (control, NSEventModifierFlags::Control),
+        (option, NSEventModifierFlags::Option),
+        (command, NSEventModifierFlags::Command),
+    ]
+    .into_iter()
+    .filter_map(|(down, flag)| down.then_some(flag))
+    .fold(NSEventModifierFlags::empty(), |all, flag| all | flag);
     WheelEventKind::for_modifiers(held) == WheelEventKind::Zoom
 }
 

@@ -1,8 +1,9 @@
-//! Per-device scroll inversion, wheel resolution and smooth wheel.
+//! Per-device scroll inversion, wheel resolution, smooth wheel and wheel
+//! zoom.
 
 use tracing::debug;
 
-use openlogi_core::config::{LinkSetting, MomentumScrolling};
+use openlogi_core::config::{LinkSetting, MomentumScrolling, WheelZoom};
 
 use crate::state::devices::DeviceRecord;
 
@@ -189,6 +190,32 @@ impl AppState {
         };
         self.commit_device_momentum_scrolling(&key, momentum)
     }
+    /// Off when no persistent device is selected.
+    #[must_use]
+    pub fn current_wheel_zoom(&self) -> WheelZoom {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map_or_else(WheelZoom::default, |key| self.config.wheel_zoom(key))
+    }
+
+    /// Committing the current value saves and reloads nothing.
+    pub fn commit_wheel_zoom(&mut self, zoom: WheelZoom) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .cloned()
+        else {
+            debug!("no persistent device key — wheel-zoom change ignored");
+            return events;
+        };
+        if !self.config.edit(|config| config.set_wheel_zoom(&key, zoom)) {
+            return events;
+        }
+        self.persist_and_reload("wheel zoom");
+        events
+    }
+
     /// Turning it off stays possible without `0x2121 HiResWheel` on the current
     /// link, so a setting made on another link can always be removed.
     pub fn commit_smooth_wheel(&mut self, enabled: bool) -> StateEvents {

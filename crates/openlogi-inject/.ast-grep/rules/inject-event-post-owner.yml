@@ -11,4 +11,5 @@ ignores:
 rule:
   any:
     - pattern: $EVENT.post($LOCATION)
+    - pattern: $EVENT.post_to_pid($PID)
     - pattern: CGEventSource::new($STATE)

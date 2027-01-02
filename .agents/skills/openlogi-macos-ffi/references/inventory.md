@@ -195,7 +195,8 @@ temporaries. The call sites that keep an explicit
 - `openlogi-inject`'s `ax_browser_navigate` — the action worker, where `to_str`
   borrows the current frontmost app's bundle id while validating the captured
   Safari process.
-- `openlogi-inject`'s menu-shortcut press — the action worker, where the
+- `openlogi-inject`'s menu-shortcut press and wheel-zoom tap — the action
+  worker, and for the tap the HID++ dispatch thread too, where the
   `NSWorkspace` frontmost-app reads autorelease temporaries.
 - `openlogi-inject`'s wheel-event zoom check — the scroll worker and hook
   threads, where the `NSUserDefaults` suite read autoreleases temporaries.

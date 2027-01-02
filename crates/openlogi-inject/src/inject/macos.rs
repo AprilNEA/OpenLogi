@@ -72,7 +72,7 @@ use dock::{app_expose, launchpad, mission_control, show_desktop};
 pub(super) use drag::{Drag, Glide};
 use event::SyntheticEvent;
 use keyboard::post_key;
-pub(super) use keyboard::{hold_keys, press_combo, type_text};
+pub(super) use keyboard::{hold_keys, press_combo, tap_under_held_modifiers, type_text};
 use keyboard_layout::layout_key;
 pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
@@ -80,8 +80,8 @@ pub(crate) use microphone::{
     changed_notification as microphone_changed, muted as microphone_muted,
 };
 use scroll::dispatch_scroll;
-pub use scroll::zoom_gesture_engaged_by;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
+pub use scroll::{zoom_gesture_engaged_by, zoom_gesture_engaged_while};
 pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};

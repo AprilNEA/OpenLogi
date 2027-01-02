@@ -17,7 +17,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
 use openlogi_core::config::{
-    Config, ConfigKey, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity,
+    Config, ConfigKey, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity, WheelZoomParams,
 };
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
@@ -72,6 +72,10 @@ pub struct DispatchPlan {
     /// which [`plan_for_device`] cannot see: the orchestrator fills it in, as it
     /// does `pointer`.
     pub invert_wheel: bool,
+    /// This device's wheel zoom, `None` while it is off: holding its
+    /// modifier turns each notch of the diverted main wheel into a zoom step
+    /// instead of scrolling.
+    pub wheel_zoom: Option<WheelZoomParams>,
     /// This device's effective momentum-scrolling settings (device override
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
@@ -470,6 +474,7 @@ pub fn plan_for_device(
             side_gesture_bindings,
             thumbwheel_sensitivity,
             invert_wheel: false,
+            wheel_zoom: config.wheel_zoom_for(config_key),
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),

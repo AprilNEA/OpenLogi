@@ -183,7 +183,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
 }
 
 /// Callers hold `LOCALE_LOCK`.
-fn open_device_detail(
+pub(super) fn open_device_detail(
     cx: &mut gpui::TestAppContext,
     inventory: openlogi_core::device::DeviceInventory,
     config: openlogi_core::config::Config,
