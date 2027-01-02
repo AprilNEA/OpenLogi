@@ -3,15 +3,17 @@
 
 use super::*;
 use crate::device_order::PhysicalDeviceKey;
+use crate::hid::HostSlot;
 
 const KEY: &str = "ed25519:0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978";
 const OTHER_KEY: &str = "ed25519:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-/// A valid `[flow]` section. Each rejection case changes one part of it.
+/// Each rejection case changes one part of it.
 const VALID: &str = r#"
 [flow]
 enabled = true
 require_modifier = false
+clipboard = false
 
 [[flow.peers]]
 name = "work-laptop"
@@ -31,7 +33,6 @@ fn parse(flow: &str) -> Result<Config, toml::de::Error> {
     toml::from_str(&format!("schema_version = {SCHEMA_VERSION}\n{flow}"))
 }
 
-/// Inserts `block` right before the first line that starts with `anchor`.
 fn insert_before(anchor: &str, block: &str) -> String {
     VALID.replacen(anchor, &format!("{block}\n{anchor}"), 1)
 }
@@ -42,6 +43,7 @@ fn full_flow_section_roundtrips() {
     let flow = &config.flow;
     assert!(flow.enabled);
     assert!(!flow.require_modifier);
+    assert!(!flow.clipboard);
 
     let [peer] = flow.peers() else {
         panic!("expected one peer, got {:?}", flow.peers());
@@ -73,8 +75,7 @@ fn full_flow_section_roundtrips() {
     assert_eq!(&reparsed.flow, flow);
 }
 
-/// The inventory keys a device in lowercase, so a device key in another case
-/// is stored the way the inventory writes it.
+/// The inventory keys a device in lowercase.
 #[test]
 fn device_keys_are_stored_in_lowercase() {
     for (written, stored) in [
@@ -99,6 +100,23 @@ fn empty_flow_section_uses_defaults() {
             "default Flow config should be omitted"
         );
     }
+}
+
+#[test]
+fn clipboard_sync_defaults_on_and_is_written_only_when_off() {
+    let mut config = parse("[flow]\nenabled = true\n").expect("the clipboard key is optional");
+    assert!(config.flow.clipboard, "clipboard sync must default to on");
+    let written = |config: &Config| toml::to_string_pretty(config).expect("serialize Flow config");
+    assert!(
+        !written(&config).contains("clipboard"),
+        "the default clipboard setting should be omitted"
+    );
+
+    config.flow.clipboard = false;
+    assert!(
+        written(&config).contains("clipboard = false"),
+        "a disabled clipboard setting must be written"
+    );
 }
 
 #[test]
@@ -139,6 +157,37 @@ fn parts_build_a_config_and_refuse_a_broken_edit() {
     );
 }
 
+/// Only who this computer connects to, and what the two agree on as they
+/// connect, needs a new connection.
+#[test]
+fn only_what_two_computers_agree_on_changes_the_connections() {
+    let before = parse(VALID).unwrap().flow;
+    let edited = |edit: fn(&mut FlowConfigParts)| {
+        let mut parts = before.clone().into_parts();
+        edit(&mut parts);
+        FlowConfig::try_from(parts).unwrap()
+    };
+
+    let same: [fn(&mut FlowConfigParts); 4] = [
+        |_| {},
+        |parts| parts.require_modifier = true,
+        |parts| parts.layout[0].edge = FlowEdge::Left,
+        |parts| parts.devices.clear(),
+    ];
+    for edit in same {
+        assert!(edited(edit).has_same_connections(&before));
+    }
+    let different: [fn(&mut FlowConfigParts); 4] = [
+        |parts| parts.enabled = false,
+        |parts| parts.clipboard = true,
+        |parts| parts.peers[0].addresses.clear(),
+        |parts| parts.peers[0].public_key = OTHER_KEY.parse().unwrap(),
+    ];
+    for edit in different {
+        assert!(!edited(edit).has_same_connections(&before));
+    }
+}
+
 #[test]
 fn value_constructors_reject_invalid_input() {
     for name in ["", "self", " padded", "padded ", "line\nbreak"] {
@@ -159,7 +208,9 @@ fn value_constructors_reject_invalid_input() {
             Err(FlowConfigError::InvalidPublicKey(key.clone()))
         );
     }
-    assert_eq!(FlowHostSlot::new(2).map(FlowHostSlot::get), Ok(2));
+    let slot = FlowHostSlot::new(2).unwrap();
+    assert_eq!(slot.get(), 2);
+    assert_eq!(HostSlot::from(slot).get(), 2);
     for slot in [3, 255] {
         assert_eq!(
             FlowHostSlot::new(slot),
@@ -168,8 +219,8 @@ fn value_constructors_reject_invalid_input() {
     }
 }
 
-/// Parses each `(case, flow, expected)` and checks the error names the
-/// expected failure, so a case cannot pass by failing for another reason.
+/// Checks the error names the expected failure, so a case cannot pass by
+/// failing for another reason.
 fn assert_rejected(cases: Vec<(&str, String, &str)>) {
     for (case, flow, expected) in cases {
         let error = parse(&flow).expect_err(case).to_string();
@@ -180,7 +231,6 @@ fn assert_rejected(cases: Vec<(&str, String, &str)>) {
     }
 }
 
-/// Shape and type errors from serde itself.
 #[test]
 fn malformed_flow_entries_are_rejected() {
     assert_rejected(vec![
@@ -216,7 +266,6 @@ fn malformed_flow_entries_are_rejected() {
     ]);
 }
 
-/// Keys, names, slots, and device keys outside their domain.
 #[test]
 fn invalid_flow_values_are_rejected() {
     assert_rejected(vec![
@@ -272,7 +321,6 @@ fn invalid_flow_values_are_rejected() {
     ]);
 }
 
-/// Duplicates and references to things that are not configured.
 #[test]
 fn inconsistent_flow_references_are_rejected() {
     let duplicate_peer = |name: &str, key: &str| {

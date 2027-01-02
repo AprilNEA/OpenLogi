@@ -1,7 +1,5 @@
-//! SmartShift write feedback against stale reads, and the re-read after the
-//! mouse changes its wheel mode itself, and the config floor on every write.
-
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
+use openlogi_core::device::UnitId;
 
 use super::fn_lock::drain;
 use super::*;
@@ -36,42 +34,115 @@ fn smartshift_write_feedback_requires_the_written_value() {
         smartshift_write_outcome(
             expected,
             Some(&Load::<Arc<SmartShiftStatus>>::Failed(
-                "timeout".to_string(),
+                WriteError::AgentUnavailable
             ))
         ),
         Some(ConfirmationOutcome::Failed)
     );
 }
 
-#[test]
-fn stale_smartshift_reads_do_not_resolve_newer_writes() {
-    let expected = SmartShiftStatus {
-        mode: SmartShiftMode::Ratchet,
-        auto_disengage: SmartShiftAutoDisengage::Threshold(SmartShiftThreshold::from_rounded(12.0)),
-        tunable_torque: None,
-    };
-    let mut write = SmartShiftDeviceState::default();
-    write.queue(expected, 2);
+#[gpui::test]
+fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+        ..Sources::in_memory(Config::default(), &resolver, commands)
+    });
+    install(state, cx);
+    answer_smartshift_read(&mut receiver, status(SmartShiftMode::Ratchet));
+    cx.run_until_parked();
 
+    cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Free)));
+    cx.run_until_parked();
+    let commands = drain(&mut receiver);
     assert!(
-        !smartshift_read_is_current(Some(2), Some(&write)),
-        "a tagged read cannot land before its confirmation request starts"
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::ReadSmartShift(_))),
+        "confirmation must wait for the write receipt"
     );
-    assert!(!smartshift_read_is_current(None, Some(&write)));
-    assert_eq!(write.begin_confirmation(), Some(2));
-    assert!(smartshift_read_is_current(Some(2), Some(&write)));
-    assert!(!smartshift_read_is_current(Some(1), Some(&write)));
-    assert!(!smartshift_read_is_current(None, Some(&write)));
-    write.reset();
-    assert!(!smartshift_read_is_current(Some(2), Some(&write)));
-    assert!(smartshift_read_is_current(None, None));
+    let first_write = commands
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetSmartShift(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            first_write.key.clone(),
+            first_write.route.clone(),
+            first_write.write,
+            Ok(()),
+        );
+    });
+    cx.run_until_parked();
+    let [first] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
+        .unwrap_or_else(|_| panic!("one first confirmation"));
+    cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Ratchet)));
+    cx.run_until_parked();
+    let commands = drain(&mut receiver);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::ReadSmartShift(_))),
+        "replacement confirmation must wait for its receipt"
+    );
+    let second_write = commands
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetSmartShift(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            first_write.key,
+            first_write.route,
+            first_write.write,
+            Ok(()),
+        );
+    });
+    cx.run_until_parked();
+    assert!(
+        smartshift_reads(&mut receiver).is_empty(),
+        "an old receipt cannot confirm a newer pick"
+    );
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            second_write.key,
+            second_write.route,
+            second_write.write,
+            Ok(()),
+        );
+    });
+    cx.run_until_parked();
+    let [second] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
+        .unwrap_or_else(|_| panic!("one replacement confirmation"));
+    let _ = first.reply.send(Ok(status(SmartShiftMode::Free)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| AppState::try_read(cx)
+            .unwrap()
+            .current_smartshift_write_status()),
+        Some(crate::state::SmartShiftWriteStatus::Applying)
+    );
+    let _ = second.reply.send(Ok(status(SmartShiftMode::Ratchet)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| AppState::try_read(cx)
+            .unwrap()
+            .current_smartshift_write_status()),
+        Some(crate::state::SmartShiftWriteStatus::Confirmed)
+    );
 }
 
-/// Firmware can report a threshold below the configuration floor (an MX Master 3
-/// reports `4`, #2079), and the free-spin pill writes the read threshold back.
-/// The write must not save a config the next launch refuses to parse: the
-/// device and the config both get the default instead. A threshold the config
-/// accepts, and permanent ratchet, pass through unchanged.
+/// An MX Master 3 reports a threshold of `4`, below the configuration floor
+/// (#2079).
 #[test]
 fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
     let threshold =
@@ -91,8 +162,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         drain(&mut receiver);
         let free_spin = SmartShiftStatus {
@@ -109,7 +180,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
 
         let persisted = state
             .config
-            .smartshift(KNOWN_MOUSE_KEY)
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smartshift
             .expect("the write is saved for the known mouse");
         assert!(
             SmartShift::accepts_auto_disengage(persisted.auto_disengage),
@@ -135,7 +207,6 @@ fn status(mode: SmartShiftMode) -> SmartShiftStatus {
     }
 }
 
-/// The SmartShift reads the state has queued. Every other read is dropped.
 fn smartshift_reads(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
 ) -> Vec<ReadSmartShift> {
@@ -148,8 +219,6 @@ fn smartshift_reads(
         .collect()
 }
 
-/// Answer the SmartShift read the state has queued, returning the route it
-/// was asked on. Every other read is left unanswered.
 fn answer_smartshift_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     status: SmartShiftStatus,
@@ -163,24 +232,7 @@ fn answer_smartshift_read(
     route
 }
 
-/// Install `state` with live swr-backed reads, as the app does, and have it
-/// read the selected mouse.
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
-}
-
-fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad {
+fn smartshift_load(cx: &gpui::TestAppContext, key: &ConfigKey) -> SmartShiftLoad {
     cx.read(|cx| {
         AppState::try_read(cx)
             .expect("state installed")
@@ -190,16 +242,15 @@ fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad
 
 /// The mouse's mode-shift button switches the wheel itself, and the mouse
 /// reports it with a `0x2121` ratchet switch, which the agent counts in
-/// `settings_revision`. The SmartShift card re-reads instead of showing the
-/// old mode.
+/// `settings_revision`.
 #[gpui::test]
 fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -225,15 +276,15 @@ fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppCon
 
 /// The mouse can change its mode while a SmartShift read is still out. That
 /// read may carry the old mode, so the change starts a new read instead of
-/// waiting for it, and a late answer to the old read does not win.
+/// waiting for it.
 #[gpui::test]
 fn a_mode_change_during_a_read_starts_a_new_read(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);

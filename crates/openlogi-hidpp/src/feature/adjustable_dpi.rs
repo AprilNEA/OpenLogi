@@ -3,17 +3,29 @@
 
 use openlogi_hidpp_derive::Feature;
 
-use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
+use crate::{
+    feature::{
+        FeatureEndpoint,
+        extended_dpi::{DpiRange, types::parse_range_words},
+    },
+    protocol::v20::Hidpp20Error,
+};
 
-/// The first feature version whose `getSensorDpi` reply carries the default
-/// DPI.
 const DEFAULT_DPI_MIN_VERSION: u8 = 1;
+
+/// The sensor and feature version for a default-DPI query.
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultDpiQuery {
+    /// Version reported for the AdjustableDpi feature.
+    pub feature_version: u8,
+    /// Sensor whose default DPI is requested.
+    pub sensor_index: u8,
+}
 
 /// Implements the `AdjustableDpi` / `0x2201` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2201, version = 0)]
 pub struct AdjustableDpiFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -23,15 +35,12 @@ impl AdjustableDpiFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Retrieves the supported DPI values for `sensor_index`.
-    ///
     /// `getSensorDpiList` takes the sensor index in the first parameter byte and
     /// returns the whole list in a single long response: the echoed sensor index
     /// followed by up to seven big-endian values, terminated by `0x0000` (the
     /// terminator is absent when the values fill the response). Each value is
     /// either an explicit DPI or a compact range marker (`0xe000 | step`) whose
-    /// start is the previous value and whose end is the next value. The returned
-    /// list is sorted and deduplicated.
+    /// start is the previous value and whose end is the next value.
     ///
     /// A reply echoing another sensor yields
     /// [`Hidpp20Error::UnsupportedResponse`], as in Logi Options+
@@ -49,8 +58,6 @@ impl AdjustableDpiFeature {
         parse_dpi_list_payload(&payload[1..])
     }
 
-    /// Retrieves the currently configured DPI for `sensor_index`.
-    ///
     /// Unlike the list, the echo is not checked: Options+ reads this value
     /// and accepts a write without comparing it either, so a firmware that
     /// answers these with another byte 0 keeps working.
@@ -64,10 +71,7 @@ impl AdjustableDpiFeature {
         Ok(u16::from_be_bytes([payload[1], payload[2]]))
     }
 
-    /// Retrieves the default DPI of `sensor_index`, or `None` when the device
-    /// reports none.
-    ///
-    /// `version` is the feature version the device reports for `0x2201`.
+    /// `query.feature_version` is the feature version reported for `0x2201`.
     /// The x2201 specification adds the default DPI in feature version 1,
     /// after the current DPI in bytes 3 and 4 of the `getSensorDpi` reply;
     /// version 0 reports no default there. So for version 0 this returns
@@ -77,15 +81,14 @@ impl AdjustableDpiFeature {
     /// too short to carry it as 0, so 0 means the firmware reports no default.
     pub async fn get_sensor_default_dpi(
         &self,
-        version: u8,
-        sensor_index: u8,
+        query: DefaultDpiQuery,
     ) -> Result<Option<u16>, Hidpp20Error> {
-        if version < DEFAULT_DPI_MIN_VERSION {
+        if query.feature_version < DEFAULT_DPI_MIN_VERSION {
             return Ok(None);
         }
         let payload = self
             .endpoint
-            .call(2, [sensor_index, 0x00, 0x00])
+            .call(2, [query.sensor_index, 0x00, 0x00])
             .await?
             .extend_payload();
         let default = u16::from_be_bytes([payload[3], payload[4]]);
@@ -104,48 +107,7 @@ impl AdjustableDpiFeature {
 }
 
 fn parse_dpi_list_payload(bytes: &[u8]) -> Result<Vec<u16>, Hidpp20Error> {
-    let mut values = Vec::new();
-    let mut offset = 0;
-
-    while offset + 1 < bytes.len() {
-        let value = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-        // `0x0000` terminates the list. A list that fills the whole response
-        // has no room for it, so absence of a terminator is not an error — we
-        // simply stop when the buffer runs out below.
-        if value == 0 {
-            break;
-        }
-
-        if value >> 13 == 0b111 {
-            let step = value & 0x1fff;
-            if step == 0 || offset + 3 >= bytes.len() {
-                return Err(Hidpp20Error::UnsupportedResponse);
-            }
-            // A range marker's start is the preceding explicit value; a leading
-            // marker with no predecessor is malformed.
-            let start = u32::from(*values.last().ok_or(Hidpp20Error::UnsupportedResponse)?);
-            let last = u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]);
-            if u32::from(last) < start {
-                return Err(Hidpp20Error::UnsupportedResponse);
-            }
-            let mut next = start + u32::from(step);
-            while next < u32::from(last) {
-                values.push(u16::try_from(next).map_err(|_| Hidpp20Error::UnsupportedResponse)?);
-                next += u32::from(step);
-            }
-            // The high endpoint is always supported, even when it is not an
-            // exact multiple of `step` from the low endpoint.
-            values.push(last);
-            offset += 4;
-        } else {
-            values.push(value);
-            offset += 2;
-        }
-    }
-
-    if values.is_empty() {
-        return Err(Hidpp20Error::UnsupportedResponse);
-    }
+    let mut values = DpiRange::expand(&parse_range_words(bytes)?)?;
     values.sort_unstable();
     values.dedup();
     Ok(values)
@@ -155,11 +117,12 @@ fn parse_dpi_list_payload(bytes: &[u8]) -> Result<Vec<u16>, Hidpp20Error> {
 mod tests {
     use std::assert_matches;
 
-    use super::parse_dpi_list_payload;
-    use crate::protocol::v20::Hidpp20Error;
+    use super::{DefaultDpiQuery, parse_dpi_list_payload};
+    use crate::protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    };
 
-    /// The result of `call` when the device answers its one request, to
-    /// function `function`, with the long payload `reply`.
     fn answer<T, F>(
         function: u8,
         call: impl FnOnce(super::AdjustableDpiFeature) -> F,
@@ -168,32 +131,12 @@ mod tests {
     where
         F: Future<Output = Result<T, Hidpp20Error>>,
     {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending = Box::pin(call(super::AdjustableDpiFeature::new(channel, 3, 8)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 8,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Long(header, reply).into())
-                .await;
-            pending.await
+        crate::channel::mock::feature_call(8, function, call, |header| {
+            crate::protocol::v20::Message::Long(header, reply)
         })
+        .0
     }
 
-    /// A `getSensorDpiList` reply for `sensor` listing 800 and 1600 DPI.
     fn dpi_list_reply(sensor: u8) -> [u8; 16] {
         let mut reply = [0; 16];
         reply[0] = sensor;
@@ -228,7 +171,13 @@ mod tests {
             reply[1..5].copy_from_slice(&[0x06, 0x40, 0x03, 0xe8]);
             let dpi = answer(
                 2,
-                |dpi| async move { dpi.get_sensor_default_dpi(version, 0).await },
+                |dpi| async move {
+                    dpi.get_sensor_default_dpi(DefaultDpiQuery {
+                        feature_version: version,
+                        sensor_index: 0,
+                    })
+                    .await
+                },
                 reply,
             );
             assert_matches!(dpi, Ok(Some(1000)), "version {version}");
@@ -241,7 +190,13 @@ mod tests {
         reply[1..3].copy_from_slice(&1600u16.to_be_bytes());
         let dpi = answer(
             2,
-            |dpi| async move { dpi.get_sensor_default_dpi(1, 0).await },
+            |dpi| async move {
+                dpi.get_sensor_default_dpi(DefaultDpiQuery {
+                    feature_version: 1,
+                    sensor_index: 0,
+                })
+                .await
+            },
             reply,
         );
         assert_matches!(dpi, Ok(None));
@@ -263,16 +218,28 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = super::AdjustableDpiFeature::new(channel, 3, 8);
+            let feature = super::AdjustableDpiFeature::new(
+                channel,
+                DeviceIndex::new(3),
+                FeatureIndex::new(8),
+            );
             let header = MessageHeader {
-                device_index: 3,
-                feature_index: 8,
+                device_index: DeviceIndex::new(3),
+                feature_index: FeatureIndex::new(8),
                 function_id: U4::from_lo(2),
                 software_id: U4::from_lo(1),
             };
             handle.queue_response(Message::Long(header, reply).into());
 
-            assert_matches!(feature.get_sensor_default_dpi(0, 0).await, Ok(None));
+            assert_matches!(
+                feature
+                    .get_sensor_default_dpi(DefaultDpiQuery {
+                        feature_version: 0,
+                        sensor_index: 0
+                    })
+                    .await,
+                Ok(None)
+            );
             assert!(
                 handle.written_reports().is_empty(),
                 "a version-0 default read sends no request"
@@ -345,6 +312,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_range_marker_as_the_high_endpoint() {
+        let mut reply = [0; 16];
+        reply[..7].copy_from_slice(&[1, 0x01, 0x90, 0xe0, 0x32, 0xe0, 0x64]);
+        assert_matches!(
+            answer(
+                1,
+                |dpi| async move { dpi.get_sensor_dpi_list(1).await },
+                reply
+            ),
+            Err(Hidpp20Error::UnsupportedResponse)
+        );
+    }
+
+    #[test]
     fn rejects_descending_range_marker() {
         let payload = [0x06, 0x40, 0xe0, 0x32, 0x01, 0x90, 0x00, 0x00];
 
@@ -368,8 +349,6 @@ mod tests {
 
     #[test]
     fn parses_full_list_without_terminator() {
-        // A list that fills the response leaves no room for a 0x0000
-        // terminator; the values are still valid.
         let payload = [0x01, 0x90, 0x03, 0x20, 0x06, 0x40];
 
         assert_eq!(parse_dpi_list_payload(&payload).unwrap(), [400, 800, 1600]);

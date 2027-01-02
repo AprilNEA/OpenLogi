@@ -16,7 +16,7 @@
 // Keep existing GPUI paths while resolving all types through the Kit facade.
 extern crate gpui_kit as gpui;
 
-/// Translate into a [`gpui::SharedString`]; declared here for crate-wide scope.
+/// Declared here for crate-wide scope.
 macro_rules! tr {
     ($($args:tt)*) => {
         // Catalog entries stay static; interpolated results are owned.
@@ -37,10 +37,8 @@ mod state;
 mod ui;
 mod windows;
 
-// Loads the Crowdin-managed `crates/openlogi-ui/locales/*.toml` files at compile
-// time and generates the `t!`/`tr!` lookup backend for this crate. `fallback =
-// "en"` matches the codes gpui-component ships, so the framework's own widgets
-// localize alongside ours.
+// `fallback = "en"` matches the codes gpui-component ships, so the framework's
+// own widgets localize alongside ours.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
 use anyhow::Result;
@@ -89,37 +87,29 @@ fn main() -> Result<()> {
         Err(error) => {
             warn!(error = %error, "could not load config.toml; disabling config writes");
             (
-                Config::ephemeral(),
+                Config::default(),
                 ConfigPersistence::ReadOnly(error.to_string()),
             )
         }
     };
 
-    // Resolve the UI locale before any menu or window is built so the first
-    // frame already renders in the right language.
+    // Before any menu or window is built, so the first frame already renders in the
+    // right language.
     i18n::apply(&initial_config.app_settings);
 
-    // The always-on agent owns the hook, the HID++ capture, and all device I/O.
-    // The GUI is a client: it observes inventory + status and forwards device
-    // commands over IPC. Started here so the first state is already on its way.
+    // Started here so the first state is already on its way.
     let ipc::Handle {
         updates,
         commands: ipc_commands,
     } = ipc::spawn();
 
-    // Manual asset actions (Settings → Assets): Refresh / Clear cache. The
-    // sender is published as a global so the Settings window can drive the
-    // sync that lives on the event loop.
     let (asset_ctrl_tx, asset_commands) = tokio::sync::mpsc::unbounded_channel::<AssetCommand>();
 
-    // `with_assets` registers the embedded app logo
-    // ([`app_assets`]) plus the lucide SVGs that back
-    // `gpui_kit::component::IconName`; without it `img()` / `Icon` would fail to load.
+    // Without `with_assets`, `img()` / `Icon` would fail to load.
     let app = gpui_kit::application().with_assets(app_assets::AppAssets);
 
-    // URL scheme: `open openlogi://open-settings` from the agent's tray or
-    // external apps. Works for both cold start (macOS launches the app then
-    // delivers the URL) and warm reactivation (delivered to the running app).
+    // Works for both cold start (macOS launches the app then delivers the URL) and
+    // warm reactivation (delivered to the running app).
     let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
     app.on_open_urls(move |urls| {
         for url in &urls {
@@ -131,7 +121,6 @@ fn main() -> Result<()> {
         }
     });
 
-    // Reopen the window when the app is relaunched with none open (dock click).
     app.on_reopen(windows::main_window::open);
 
     app.run(move |cx| {
@@ -140,28 +129,19 @@ fn main() -> Result<()> {
         theme::sync_scrollbar_mode(cx);
         app::menu::install(cx);
 
-        // Seed the Add Device window's initial state. Its buttons only send
-        // intents; the session itself is the agent's, and every observation
-        // republishes it into this global.
+        // The Add Device buttons only send intents; the session itself is the agent's,
+        // and every observation republishes it into this global.
         cx.set_global(windows::add_device::PairingUi::Idle);
 
-        // The Settings → Assets buttons drive the asset sync (which lives on
-        // the event loop) through this global.
         cx.set_global(AssetControl(asset_ctrl_tx));
 
-        // Publish the shared updater and, if the user opted in, run one
-        // check on launch. Done before `initial_config` is handed to the
-        // event loop below.
         platform::updater::install(cx, &initial_config.app_settings);
         platform::installation::install(cx);
 
-        // Wear the icon the user picked. An update replaces the bundle and
-        // takes the icon with it, so this is a repair as much as a restore.
         initial_config.app_settings.app_icon.restore();
 
-        // On-demand GUI: quit when the last window closes. The agent stays
-        // resident and keeps remapping (and hosts the menu-bar item from which
-        // the GUI is reopened), so nothing needs the GUI process to linger.
+        // The agent stays resident and keeps remapping (and hosts the menu-bar item
+        // from which the GUI is reopened), so nothing needs the GUI process to linger.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

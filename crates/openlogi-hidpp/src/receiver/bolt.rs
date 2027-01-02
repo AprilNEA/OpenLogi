@@ -13,30 +13,65 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::{FutureExt, pin_mut, select};
-use num_enum::{IntoPrimitive, TryFromPrimitive};
+use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 use openlogi_device_registry::receiver::{ReceiverProtocol, find_receiver};
 
-use super::{
-    NotificationFlags, RECEIVER_DEVICE_INDEX, ReceiverError, read_notification_flags,
-    write_notification_flags,
-};
+use super::{NotificationFlags, ReceiverError, read_notification_flags, write_notification_flags};
 use crate::{
     channel::{HidppChannel, MessageListenerGuard},
     emitter::EventEmitter,
-    protocol::v10::{self, Hidpp10Error},
+    protocol::{
+        DeviceIndex,
+        v10::{self, Hidpp10Error},
+    },
 };
 
-mod event;
+/// A paired Bolt slot's connection status.
+pub type DeviceConnection = super::DeviceConnection<DeviceKind>;
 
-pub use event::{
-    DeviceConnection, DeviceKind, Event, PairingPasskeyPressType, decode as decode_notification,
-};
+/// A notification emitted by a Bolt receiver.
+pub type Event = super::Event<DeviceKind>;
+
+/// Decode a Bolt device-connection notification.
+#[must_use]
+pub fn decode_notification(msg: &v10::Message) -> Option<Event> {
+    super::decode_notification(msg)
+}
+
+/// The device-kind nibble reported by a Bolt receiver.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, FromPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum DeviceKind {
+    /// Unmodelled kinds remain visible as unknown devices.
+    #[num_enum(default)]
+    Unknown = 0x00,
+    /// Keyboard device.
+    Keyboard = 0x01,
+    /// Mouse device.
+    Mouse = 0x02,
+    /// Numeric keypad device.
+    Numpad = 0x03,
+    /// Presenter device.
+    Presenter = 0x04,
+    /// Remote-control device.
+    Remote = 0x07,
+    /// Trackball device.
+    Trackball = 0x08,
+    /// Touchpad device.
+    Touchpad = 0x09,
+    /// Tablet device.
+    Tablet = 0x0a,
+    /// Gamepad device.
+    Gamepad = 0x0b,
+    /// Joystick device.
+    Joystick = 0x0c,
+    /// Headset device.
+    Headset = 0x0d,
+}
 
 /// All known registers of the Bolt receiver.
-///
-/// In most cases you should not need to access these manually, as [`Receiver`]
-/// implements many features.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -46,32 +81,12 @@ pub enum Register {
     Notifications = 0x00,
 
     /// Provides the amount of currently paired devices.
-    ///
-    /// This is exposed by [`Receiver::count_pairings`].
     Connections = 0x02,
 
     /// Provides information about the receiver and paired devices.
-    ///
-    /// It uses sub-registers, as defined in [`InfoSubRegister`], to
-    /// differentiate between different kinds of information.
     ReceiverInfo = 0xb5,
 
-    /// Provides support for discovering devices that are ready to pair.
-    ///
-    /// Use [`Receiver::discover_devices`] and
-    /// [`Receiver::cancel_device_discovery`] to control device discovery.
-    DeviceDiscovery = 0xc0,
-
-    /// Provides pairing and unpairing support.
-    ///
-    /// Use [`Receiver::pair_device`] and [`Receiver::unpair_device`] for
-    /// pairing and unpairing.
-    Pairing = 0xc1,
-
-    /// Exposes the unique ID of the receiver. This seems to differ from the
-    /// serial number.
-    ///
-    /// Use [`Receiver::get_unique_id`] to query this value.
+    /// The unique ID of the receiver. This seems to differ from the serial number.
     UniqueId = 0xfb,
 }
 
@@ -81,16 +96,10 @@ pub enum Register {
 #[non_exhaustive]
 #[repr(u8)]
 pub enum InfoSubRegister {
-    /// Provides information about a specific paired device. The device index (4
-    /// bits) has to be added to the register address.
-    ///
-    /// Exposed by [`Receiver::get_device_pairing_information`].
+    /// The device index (4 bits) has to be added to the register address.
     DevicePairingInformation = 0x50, // 0x5N with N = device index
 
-    /// Provides the name of a paired device. The device index (4
-    /// bits) has to be added to the register address.
-    ///
-    /// Exposed by [`Receiver::get_device_codename`].
+    /// The device index (4 bits) has to be added to the register address.
     DeviceCodename = 0x60, // 0x6N with N = device index
 }
 
@@ -104,12 +113,8 @@ pub struct Receiver {
 
 impl Receiver {
     /// Tries to initialize a new [`Receiver`] from a raw HID++ channel.
-    ///
-    /// If no receiver could be found, or if the vendor and product IDs don't
-    /// match the ones of any known Bolt receiver, this function will return
-    /// [`ReceiverError::UnknownReceiver`].
     pub fn new(chan: Arc<HidppChannel>) -> Result<Self, ReceiverError> {
-        if find_receiver(chan.vendor_id, chan.product_id)
+        if find_receiver(chan.usb_id())
             .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Bolt)
         {
             return Err(ReceiverError::UnknownReceiver);
@@ -127,7 +132,7 @@ impl Receiver {
                     return;
                 }
 
-                if let Some(event) = event::decode(&v10::Message::from(raw)) {
+                if let Some(event) = decode_notification(&v10::Message::from(raw)) {
                     emitter.emit(event);
                 }
             }
@@ -151,9 +156,8 @@ impl Receiver {
         Ok(read_notification_flags(&self.chan).await?)
     }
 
-    /// Configures which notifications are enabled. Edit the value from
-    /// [`Self::get_notification_flags`]: the write replaces every bit,
-    /// including ones other host software set.
+    /// Edit the value from [`Self::get_notification_flags`]: the write replaces
+    /// every bit, including ones other host software set.
     pub async fn set_notification_flags(
         &self,
         flags: NotificationFlags,
@@ -161,14 +165,13 @@ impl Receiver {
         Ok(write_notification_flags(&self.chan, flags).await?)
     }
 
-    /// Counts the amount of devices currently paired to this receiver. The
-    /// devices don't have to be online to be included here as pairings are
+    /// The devices don't have to be online to be included here as pairings are
     /// persistent.
     pub async fn count_pairings(&self) -> Result<u8, ReceiverError> {
         let response = self
             .chan
             .read_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0u8; 3],
             )
@@ -177,15 +180,12 @@ impl Receiver {
         Ok(response[1])
     }
 
-    /// Triggers device arrival notifications for all devices currently
-    /// connected to the receiver. This is useful for device enumeration.
-    ///
     /// Check [`Self::get_notification_flags`] first to make sure that
     /// [`NotificationFlags::WIRELESS`] is enabled.
     pub async fn trigger_device_arrival(&self) -> Result<(), ReceiverError> {
         self.chan
             .write_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0x02, 0x00, 0x00],
             )
@@ -194,47 +194,11 @@ impl Receiver {
         Ok(())
     }
 
-    /// Collects information about all paired devices by calling
-    /// [`Self::trigger_device_arrival`] and collecting incoming
-    /// [`Event::DeviceConnection`] events.
-    ///
-    /// Check [`Self::get_notification_flags`] first to make sure that
-    /// [`NotificationFlags::WIRELESS`] is enabled.
-    pub async fn collect_paired_devices(&self) -> Result<Vec<DeviceConnection>, ReceiverError> {
-        // The idea here is that, when triggering fake device arrival notifications, the
-        // receiver will send the register write confirmation message only AFTER sending
-        // all arrival notifications.
-        // So we will trigger device arrival notifications and continue collecting those
-        // until the original future has completed.
-
-        let mut devices = vec![];
-
-        let rx = self.listen();
-        let fin = self.trigger_device_arrival().fuse();
-        pin_mut!(fin);
-
-        loop {
-            select! {
-                _ = fin => break,
-                res = rx.recv().fuse() => {
-                    let Ok(Event::DeviceConnection(connection)) = res else {
-                        continue;
-                    };
-
-                    devices.push(connection);
-                }
-            }
-        }
-
-        Ok(devices)
-    }
-
-    /// Retrieves the unique ID of the receiver. This is not the same as the
-    /// serial number.
+    /// This is not the same as the serial number.
     pub async fn get_unique_id(&self) -> Result<String, ReceiverError> {
         let response = self
             .chan
-            .read_long_register(RECEIVER_DEVICE_INDEX, Register::UniqueId.into(), [0u8; 3])
+            .read_long_register(DeviceIndex::RECEIVER, Register::UniqueId.into(), [0u8; 3])
             .await?;
 
         // When decoding the last 8 bytes of the response to their ASCII representation
@@ -251,18 +215,17 @@ impl Receiver {
             .to_string())
     }
 
-    /// Provides the pairing information of a specific paired device by its
-    /// index.
+    /// Provides the pairing information of a specific paired device.
     pub async fn get_device_pairing_information(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<DevicePairingInformation, ReceiverError> {
         let response = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
-                u8::from(InfoSubRegister::DevicePairingInformation) + (device_index & 0x0f),
+                u8::from(InfoSubRegister::DevicePairingInformation) + (device_index.get() & 0x0f),
                 [0x00, 0x00],
             )
             .await?;
@@ -278,8 +241,6 @@ impl Receiver {
         })
     }
 
-    /// Provides the codename of a specific paired device by its index.
-    ///
     /// The first read (param `0x01`) carries the name's length and its first
     /// 13 bytes. A longer name is completed by a second read (param `0x02`),
     /// whose reply is `[sub_reg, 0x02]` followed by the next 14 name bytes
@@ -287,13 +248,16 @@ impl Receiver {
     /// MX Anywhere 3S paired (#1962). Only those two reads are confirmed, so a
     /// name past their 27 bytes stays truncated rather than guessing a third.
     /// If the second read fails, times out after a short wait, or does not
-    /// echo its chunk, the first 13 bytes are returned, as before.
-    pub async fn get_device_codename(&self, device_index: u8) -> Result<String, ReceiverError> {
-        let sub_register = u8::from(InfoSubRegister::DeviceCodename) + (device_index & 0x0f);
+    /// echo its chunk, the first 13 bytes are returned.
+    pub async fn get_device_codename(
+        &self,
+        device_index: DeviceIndex,
+    ) -> Result<String, ReceiverError> {
+        let sub_register = u8::from(InfoSubRegister::DeviceCodename) + (device_index.get() & 0x0f);
         let first = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
                 sub_register,
                 [0x01, 0x00],
@@ -302,7 +266,7 @@ impl Receiver {
         let second = if codename_continues(&first) {
             self.chan
                 .read_long_sub_register_with_timeout(
-                    RECEIVER_DEVICE_INDEX,
+                    DeviceIndex::RECEIVER,
                     Register::ReceiverInfo.into(),
                     sub_register,
                     [0x02, 0x00],
@@ -316,114 +280,30 @@ impl Receiver {
 
         Ok(assemble_codename(&first, second.as_ref()).ok_or(Hidpp10Error::UnsupportedResponse)?)
     }
-
-    /// Unpairs a device from the receiver by its index.
-    pub async fn unpair_device(&self, device_index: u8) -> Result<(), ReceiverError> {
-        let mut payload = [0u8; 16];
-        payload[0] = 0x03;
-        payload[1] = device_index;
-
-        self.chan
-            .write_long_register(RECEIVER_DEVICE_INDEX, Register::Pairing.into(), payload)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Starts the pairing process for a new device.
-    ///
-    /// The required `address` and `authentication` values are usually
-    /// discovered from the [`Event::DeviceDiscoveryDeviceDetails`] event which
-    /// is emitted regularly when actively discovering available devices
-    /// ([`Self::discover_devices`]).
-    ///
-    /// `entropy` specifies how complex the authentication passkey should be.
-    /// For mice, this defines the amount of keypresses (left or right) the user
-    /// has to perform. Not all values seem to be supported.
-    pub async fn pair_device(
-        &self,
-        slot: u8,
-        address: [u8; 6],
-        authentication: u8,
-        entropy: u8,
-    ) -> Result<(), ReceiverError> {
-        let mut payload = [0u8; 16];
-        payload[0] = 0x01;
-        payload[1] = slot;
-        payload[2..=7].copy_from_slice(&address);
-        payload[8] = authentication;
-        payload[9] = entropy;
-
-        self.chan
-            .write_long_register(RECEIVER_DEVICE_INDEX, Register::Pairing.into(), payload)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Starts device discovery for `timeout` seconds ([`None`] = default, seems
-    /// to be 30s). The maximum supported value is 60s.
-    ///
-    /// While device discovery is enabled,
-    /// [`Event::DeviceDiscoveryDeviceDetails`] and
-    /// [`Event::DeviceDiscoveryDeviceName`] events are emitted for every
-    /// discovered device.
-    pub async fn discover_devices(&self, timeout: Option<u8>) -> Result<(), ReceiverError> {
-        self.chan
-            .write_register(
-                RECEIVER_DEVICE_INDEX,
-                Register::DeviceDiscovery.into(),
-                [timeout.unwrap_or(0x00), 0x01, 0x00],
-            )
-            .await?;
-
-        Ok(())
-    }
-
-    /// Cancels the device discovery process.
-    pub async fn cancel_device_discovery(&self) -> Result<(), ReceiverError> {
-        self.chan
-            .write_register(
-                RECEIVER_DEVICE_INDEX,
-                Register::DeviceDiscovery.into(),
-                [0x00, 0x02, 0x00],
-            )
-            .await?;
-
-        Ok(())
-    }
 }
 
-/// Name bytes the first `DeviceCodename` chunk carries, after
-/// `[sub_reg, chunk, length]`.
+/// After `[sub_reg, chunk, length]`.
 const FIRST_CHUNK_NAME_BYTES: usize = 13;
 
-/// Name bytes a second `DeviceCodename` chunk carries, after `[sub_reg, chunk]`.
+/// After `[sub_reg, chunk]`.
 const SECOND_CHUNK_NAME_BYTES: usize = 14;
 
-/// How long the optional second `DeviceCodename` read may wait. The receiver
-/// answers its own registers in milliseconds, and this read runs in the
-/// sequential register pass before any slot's feature walk, inside the
-/// receiver probe budget. A lost reply costs this wait plus the channel's
-/// [`STALE_REPLY_GRACE`](crate::channel::STALE_REPLY_GRACE) on the next
-/// register read, so it is kept short: the first 13 bytes are still a usable
-/// name, and the five-second default would push a slot falling back on its
-/// cached data past the receiver's budget.
+/// The receiver answers its own registers in milliseconds, and this optional
+/// read runs in the sequential register pass before any slot's feature walk,
+/// inside the receiver probe budget. A lost reply costs this wait plus the
+/// channel's [`STALE_REPLY_GRACE`](crate::channel::STALE_REPLY_GRACE) on the
+/// next register read, so it is kept short: the first 13 bytes are still a
+/// usable name, and the five-second default would push a slot falling back on
+/// its cached data past the receiver's budget.
 const CODENAME_CONTINUATION_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Whether the first `DeviceCodename` chunk reports a name longer than it holds.
 fn codename_continues(first: &[u8; 16]) -> bool {
     usize::from(first[2]) > FIRST_CHUNK_NAME_BYTES
 }
 
-/// Join a `DeviceCodename` read into the name.
-///
-/// `first[2]` is the device-reported name length, and `first[3..]` holds up
-/// to 13 of its bytes. `second`, when present and echoing chunk `0x02`,
-/// supplies the next 14 from `second[2..]`. A length past what the chunks
+/// `first[2]` is the device-reported name length. A length past what the chunks
 /// carry is clamped, and must not panic. The bytes are joined before UTF-8
-/// decoding, so a character split across the two chunks survives. `None` for
-/// non-UTF-8 bytes.
+/// decoding, so a character split across the two chunks survives.
 fn assemble_codename(first: &[u8; 16], second: Option<&[u8; 16]>) -> Option<String> {
     let len = usize::from(first[2]);
     let mut name = first[3..3 + len.min(FIRST_CHUNK_NAME_BYTES)].to_vec();
@@ -437,9 +317,6 @@ fn assemble_codename(first: &[u8; 16], second: Option<&[u8; 16]>) -> Option<Stri
 }
 
 /// Represents information about a paired device.
-///
-/// This information can be queried using
-/// [`Receiver::get_device_pairing_information`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

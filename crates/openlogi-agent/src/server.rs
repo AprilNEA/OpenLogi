@@ -2,8 +2,8 @@
 //! agent-core device-I/O helpers, listening on the agent's local IPC socket
 //! (a Unix-domain socket on Unix, a named pipe on Windows).
 //!
-//! The agent owns all device I/O, so the GUI never opens a device — it routes
-//! "apply now" / "read" commands here, and polls snapshots.
+//! The agent owns all HID I/O, so the GUI never opens a HID device — it routes
+//! "apply now" / "read" commands here, and observes snapshots.
 
 pub(crate) mod backlight;
 mod haptic_restore;
@@ -22,6 +22,7 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
@@ -30,18 +31,16 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    ActionRingCommandError, ActionRingInvocation, ActionRingSessionId, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MicrophoneMuteState,
+    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 
 use self::haptic_restore::RestoreLedger;
 use crate::pairing::PairingManager;
-// Brings `Listener::accept` into scope for the concrete listener `transport::bind`
-// returns; `as _` keeps it anonymous (method resolution only).
 use interprocess::local_socket::traits::tokio::Listener as _;
 use openlogi_hook::Hook;
 use tarpc::context::Context;
@@ -54,8 +53,8 @@ use tracing::{debug, info, warn};
 pub struct AgentServer {
     pub orchestrator: Arc<Mutex<Orchestrator>>,
     pub shared: SharedHandles,
-    /// Everything the GUI observes, answered from here rather than recomposed
-    /// per request: reads take no orchestrator lock and no permission syscall.
+    /// Everything the GUI observes is answered from here rather than recomposed per
+    /// request: reads take no orchestrator lock and no permission syscall.
     pub observable: Arc<ObservableState>,
     pub pairing: Arc<PairingManager>,
     pub event_monitor: SharedEventMonitor,
@@ -66,10 +65,39 @@ pub struct AgentServer {
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
+    /// Held by one reload from its read of the file to its last effect.
+    reloads: Arc<Mutex<()>>,
 }
 
 impl AgentServer {
-    /// Build a server and start the coalescing Actions Ring haptic worker.
+    async fn microphone_indicator_state(&self) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let (enabled, appearance, language) = self
+            .orchestrator
+            .lock()
+            .await
+            .microphone_indicator_settings();
+        #[cfg(target_os = "macos")]
+        let muted = if enabled {
+            match openlogi_inject::microphone_muted() {
+                Ok(true) => MicrophoneMuteState::Muted,
+                Ok(false) => MicrophoneMuteState::Unmuted,
+                Err(_) => MicrophoneMuteState::Unavailable,
+            }
+        } else {
+            MicrophoneMuteState::Unavailable
+        };
+        #[cfg(not(target_os = "macos"))]
+        let muted = {
+            let _ = enabled;
+            MicrophoneMuteState::Unavailable
+        };
+        openlogi_ipc::MicrophoneIndicatorObservation {
+            state: muted,
+            language,
+            appearance,
+        }
+    }
+
     /// The second return is the demand channel the dormancy gate drains.
     #[expect(
         clippy::too_many_arguments,
@@ -99,20 +127,35 @@ impl AgentServer {
                 ring_haptics,
                 backlight_overlay,
                 demand,
+                reloads: Arc::default(),
             },
             declarations,
         )
     }
 
-    /// Re-read `config.toml` for [`Agent::reload_config`], or for
-    /// [`Agent::reload_saved_config`] when the GUI's save is given. The
-    /// revision is that of the text the config is parsed from, so an edit
-    /// that lands after the read cannot pass for the save.
+    /// The revision is that of the text the config is parsed from, so an edit that
+    /// lands after the read cannot pass for the save.
     async fn reload(
         &self,
         saved: Option<&SavedConfig>,
     ) -> Result<ConfigRevision, ConfigReloadError> {
-        match ConfigFile::load_or_default() {
+        self.reload_from(saved, ConfigFile::load_or_default).await
+    }
+
+    async fn reload_from(
+        &self,
+        saved: Option<&SavedConfig>,
+        load: impl FnOnce() -> Result<
+            (openlogi_core::config::Config, ConfigFile),
+            openlogi_core::config::ConfigError,
+        >,
+    ) -> Result<ConfigRevision, ConfigReloadError> {
+        // Concurrent RPCs and Flow pairing must read in the same order they
+        // apply and publish, including the effects below. The orchestrator is
+        // locked only to apply: an effect can wait for the OS, and device work
+        // must not wait with it.
+        let _reload = self.reloads.lock().await;
+        match load() {
             Ok((config, file)) => {
                 let revision = file.revision();
                 let launch_at_login = config.app_settings.launch_at_login;
@@ -146,9 +189,7 @@ impl AgentServer {
                 // item now rather than at the next agent launch.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_visible(show_in_menu_bar, app_icon);
-                // And the interface language: re-resolve the process locale.
-                // Both tray menus rebuild each time they open and pick it up
-                // alone.
+                // Both tray menus rebuild each time they open and pick the language up alone.
                 openlogi_core::locale::activate(language.as_deref());
                 Ok(revision)
             }
@@ -162,7 +203,6 @@ impl AgentServer {
     }
 }
 
-/// Decide whether the agent reloaded the exact revision the GUI saved.
 fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedConfigVerdict {
     if saved.revision == revision {
         SavedConfigVerdict::Accepted
@@ -179,6 +219,34 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
               future off a dozen of them with `std::future::ready`"
 )]
 impl Agent for AgentServer {
+    async fn microphone_indicator(
+        self,
+        _: Context,
+        previous: openlogi_ipc::MicrophoneIndicatorObservation,
+    ) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        // Subscribe before reading so a reload between the read and wait cannot be lost.
+        let mut updates = self.observable.subscribe();
+        let revision = updates.borrow_and_update().snapshot.config_revision;
+        #[cfg(target_os = "macos")]
+        let audio_change = openlogi_inject::microphone_changed();
+        let current = self.microphone_indicator_state().await;
+        if current != previous {
+            return current;
+        }
+        #[cfg(target_os = "macos")]
+        tokio::select! {
+            _ = updates.wait_for(|observation| observation.snapshot.config_revision != revision) => {}
+            () = audio_change => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        tokio::select! {
+            _ = updates.wait_for(|observation| observation.snapshot.config_revision != revision) => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        self.microphone_indicator_state().await
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }
@@ -412,7 +480,7 @@ impl Agent for AgentServer {
         self,
         _: Context,
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         self.shared
@@ -420,12 +488,17 @@ impl Agent for AgentServer {
             .await
     }
 
-    async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+    async fn switch_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host: HostSlot,
+    ) -> Result<(), WriteError> {
         self.shared
             .device(&route)
             .run(HidppOperation::ChangeHost, |c| async move {
                 let changed = openlogi_hid::switch_host_on(&c, host).await?;
-                info!(%route, host, changed, "switch_host");
+                info!(%route, %host, changed, "switch_host");
                 Ok(())
             })
             .await
@@ -538,12 +611,12 @@ impl Agent for AgentServer {
     async fn action_ring_hover(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         if let Some(hover) = self.action_ring.hover(session_id, slot)? {
             self.ring_haptics
-                .play(hover.haptic_route, HapticWaveform::SubtleCollision, "hover");
+                .play(hover.haptic_route, RingFeedback::Hover);
         }
         Ok(())
     }
@@ -551,7 +624,7 @@ impl Agent for AgentServer {
     async fn action_ring_activate(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         let activation = self.action_ring.activate(session_id, slot)?;
@@ -559,7 +632,7 @@ impl Agent for AgentServer {
         Ok(())
     }
 
-    async fn action_ring_cancel(self, _: Context, session_id: u64) {
+    async fn action_ring_cancel(self, _: Context, session_id: ActionRingSessionId) {
         self.action_ring.cancel(session_id);
         self.ring_haptics.end_session(session_id);
     }
@@ -595,81 +668,80 @@ impl Agent for AgentServer {
     async fn action_ring_unhover(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
     }
 }
 
-/// Run the action a ring session closed on, whether a click on the overlay
-/// or the release of a held trigger chose it, and confirm it with a buzz.
 pub(crate) fn run_ring_activation(
     dispatcher: &ActionDispatcher,
     haptics: &RingHapticPlayer,
-    session_id: u64,
+    session_id: ActionRingSessionId,
     activation: ActionRingActivation,
 ) {
     dispatcher.dispatch(&activation.action, Some(&activation.device_key));
-    haptics.play(
-        activation.haptic_route,
-        HapticWaveform::DampStateChange,
-        "activation",
-    );
+    haptics.play(activation.haptic_route, RingFeedback::Activation);
     // After the confirmation buzz, so it plays before the engine is handed
     // back.
     haptics.end_session(session_id);
 }
 
-/// Coalescing Actions Ring haptic player: at most one waveform is in flight,
-/// and while it plays only the newest queued request survives (latest wins).
-///
-/// Spawning one task per hover let a fast pointer queue HID++ plays faster
-/// than the receiver drains them; the backlog then times out every
-/// transaction on the channel for seconds at a time — dead haptics, and
-/// collateral timeouts for unrelated writes (DPI, SmartShift) on the same
-/// receiver. A stale hover buzz has no value, so dropping superseded requests
-/// is strictly better than queueing them.
-///
-/// The worker also owns the device-wide enable flag that arming may turn on
-/// for a session: [`haptic_restore::RestoreLedger`] records each enable
-/// arming made, and the worker hands it back once that session is over.
+/// Spawning one task per hover let a fast pointer queue HID++ plays faster than
+/// the receiver drains them; the backlog then times out every transaction on
+/// the channel for seconds at a time — dead haptics, and collateral timeouts
+/// for unrelated writes (DPI, SmartShift) on the same receiver. A stale hover
+/// buzz has no value, so dropping superseded requests is strictly better than
+/// queueing them.
 #[derive(Clone)]
 pub struct RingHapticPlayer {
-    tx: tokio::sync::watch::Sender<Option<(DeviceRoute, HapticWaveform, &'static str)>>,
+    tx: tokio::sync::watch::Sender<Option<(DeviceRoute, RingFeedback)>>,
     sessions: Arc<std::sync::Mutex<Sessions>>,
-    /// Wakes the worker for a closed session without touching the play slot:
-    /// an activation buzz queued just before must still play first, and a
-    /// buzz that already played must not play again.
+    /// Does not touch the play slot: an activation buzz queued just before must
+    /// still play first, and a buzz that already played must not play again.
     closed: tokio::sync::watch::Sender<()>,
 }
 
-/// What the worker shares with the trigger, the IPC handlers, and the
-/// lifecycle.
+#[derive(Clone, Copy)]
+enum RingFeedback {
+    Hover,
+    Activation,
+}
+
+impl RingFeedback {
+    fn waveform(self) -> HapticWaveform {
+        match self {
+            Self::Hover => HapticWaveform::SubtleCollision,
+            Self::Activation => HapticWaveform::DampStateChange,
+        }
+    }
+
+    fn interaction(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Activation => "activation",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Sessions {
-    /// What the worker has not looked at yet.
     news: SessionNews,
-    /// While set, no session arms the engine: the agent is leaving, or
-    /// handing over to a replacement, and an enable made now could not be
-    /// handed back.
+    /// The agent is leaving, or handing over to a replacement, and an enable made
+    /// now could not be handed back.
     paused: bool,
 }
 
-/// What the trigger and the IPC handlers have reported about ring sessions
-/// since the worker last looked. Only the newest of each matters: session ids
-/// only grow, and one session is open at a time.
+/// Only the newest of each matters: session ids only grow, and one session is
+/// open at a time.
 #[derive(Debug, Default)]
 struct SessionNews {
-    /// The newest session that opened with haptic feedback, and its device.
-    opened: Option<(u64, DeviceRoute)>,
-    /// The newest session that closed.
-    closed: Option<u64>,
-    /// Hand every engine back now, then answer here.
+    opened: Option<(ActionRingSessionId, DeviceRoute)>,
+    closed: Option<ActionRingSessionId>,
+    /// Answered once every engine is handed back.
     hand_back: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-/// How long every attempt at one buzz may take together.
-///
 /// The write path bounds a single call at its own 5 s, which is sized for a
 /// user-visible setting write, not for feedback: three attempts of it outlast
 /// the ring's own 15 s lifetime, so one hover on a lossy channel could consume
@@ -678,32 +750,21 @@ struct SessionNews {
 /// of seconds a buzz is not feedback any more anyway.
 const PLAY_BUDGET: Duration = Duration::from_secs(2);
 
-/// How long the firmware arming check may take before the first buzz.
-///
 /// Arming is a repair: a play works without it on any device that never lost
 /// the state, so it must not be the thing that makes a session feel dead. Two
 /// attempts at the write path's budget put 10 s in front of the first buzz.
 const ARM_BUDGET: Duration = Duration::from_secs(1);
 
-/// How long one attempt to hand a device's engine back may take.
-///
 /// A restore runs after its session, but the worker is single-flight: the
 /// next session's arming and buzzes wait behind it. An attempt that does not
 /// finish in time is owed again, see [`haptic_restore::RESTORE_RETRY`].
 const RESTORE_BUDGET: Duration = Duration::from_secs(1);
 
-/// How long the agent's exit or replacement waits for engines to be handed
-/// back.
-///
 /// Enough for a buzz already in flight plus one restore. Nothing owed — the
 /// usual case — answers at once; a device that does not answer in time keeps
 /// the engine on, as it would if the agent crashed.
 const FINISH_BUDGET: Duration = PLAY_BUDGET.saturating_add(RESTORE_BUDGET);
 
-/// Re-assert the firmware haptic engine before the session's first buzz,
-/// within [`ARM_BUDGET`]. Returns the restore owed when this turned the
-/// engine on.
-///
 /// Best-effort by design: a device that never lost the state plays fine
 /// without this, so a silent channel must cost the session a bounded delay
 /// rather than its whole haptic budget. An arming whose reply is lost cannot
@@ -746,19 +807,15 @@ async fn arm_firmware_haptics(
     None
 }
 
-/// Whether a restore attempt settled the debt or left it owed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RestoreAttempt {
-    /// Restored, left alone because another writer changed it or another
-    /// device answers on the route, or refused by the device: nothing
-    /// further to try.
+    /// Also when another writer changed it, another device answers on the route, or
+    /// the device refused: nothing further to try.
     Settled,
-    /// The device was not reached; a later attempt can still restore it.
+    /// A later attempt can still restore it.
     Unreached,
 }
 
-/// Hand the engine that `restore` proves OpenLogi turned on back to off,
-/// within [`RESTORE_BUDGET`].
 async fn restore_firmware_haptics(
     shared: &SharedHandles,
     route: &DeviceRoute,
@@ -801,8 +858,6 @@ async fn restore_firmware_haptics(
     }
 }
 
-/// Play one waveform, retrying within [`PLAY_BUDGET`].
-///
 /// A busy receiver drops HID++ replies under concurrent pointer traffic, so a
 /// single attempt fails exactly when the user is actively hovering. Retrying
 /// is worth it — but only until either the budget is gone or a newer request
@@ -810,11 +865,11 @@ async fn restore_firmware_haptics(
 /// single-flight.
 async fn play_within_budget(
     shared: &SharedHandles,
-    rx: &tokio::sync::watch::Receiver<Option<(DeviceRoute, HapticWaveform, &'static str)>>,
+    rx: &tokio::sync::watch::Receiver<Option<(DeviceRoute, RingFeedback)>>,
     route: &DeviceRoute,
-    waveform: HapticWaveform,
-    interaction: &'static str,
+    feedback: RingFeedback,
 ) -> PlayOutcome {
+    let interaction = feedback.interaction();
     let budget = Budget::starting_at(Instant::now(), PLAY_BUDGET);
     for attempt in 1..=3u8 {
         let Some(remaining) = budget.remaining(Instant::now()) else {
@@ -829,7 +884,7 @@ async fn play_within_budget(
             shared
                 .device(route)
                 .run(HidppOperation::PlayHaptic, |c| async move {
-                    openlogi_hid::play_haptic_on(&c, waveform).await
+                    openlogi_hid::play_haptic_on(&c, feedback.waveform()).await
                 }),
         )
         .await
@@ -855,21 +910,18 @@ async fn play_within_budget(
     PlayOutcome::Failed
 }
 
-/// What one interaction's play came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlayOutcome {
     Played,
-    /// Refused before anything was sent: the device does not advertise the
-    /// waveform. Says nothing about the link.
+    /// Refused before anything was sent, so it says nothing about the link.
     Skipped,
     /// Lost, refused by the device, or out of budget.
     Failed,
 }
 
-/// The circuit breaker over lost plays. When replies keep getting lost,
-/// further attempts only keep the channel saturated (and starve unrelated
-/// writes), so haptics pause for a short cool-down while the pipe drains;
-/// feedback resumes on the next buzz after.
+/// When replies keep getting lost, further attempts only keep the channel
+/// saturated (and starve unrelated writes), so haptics pause for a short
+/// cool-down while the pipe drains.
 #[derive(Debug, Default)]
 struct HapticBreaker {
     consecutive_failures: u32,
@@ -880,7 +932,6 @@ impl HapticBreaker {
     const TRIP_AFTER: u32 = 3;
     const COOL_DOWN: Duration = Duration::from_secs(4);
 
-    /// Whether a play may be attempted at `now`. An expired cool-down ends.
     fn allows(&mut self, now: Instant) -> bool {
         match self.cooldown_until {
             Some(until) if now < until => false,
@@ -892,9 +943,9 @@ impl HapticBreaker {
         }
     }
 
-    /// Count `outcome`; returns whether it opened a cool-down. A skipped play
-    /// neither counts nor resets the streak: no request went out, so it says
-    /// nothing about whether replies are getting through.
+    /// `true` when it opened a cool-down. A skipped play neither counts nor resets
+    /// the streak: no request went out, so it says nothing about whether replies
+    /// are getting through.
     fn record(&mut self, outcome: PlayOutcome, now: Instant) -> bool {
         match outcome {
             PlayOutcome::Played => {
@@ -915,10 +966,10 @@ impl HapticBreaker {
     }
 }
 
-/// Whether a failed play can succeed on a retry. A waveform the device does
-/// not advertise, and a play while the device reports a non-zero haptic
-/// status, are refused before anything is sent, so retrying either would
-/// only spend the budget the next interaction is waiting on.
+/// A waveform the device does not advertise, and a play while the device
+/// reports a non-zero haptic status, are refused before anything is sent, so
+/// retrying either would only spend the budget the next interaction is waiting
+/// on.
 fn is_worth_retrying(error: &WriteError) -> bool {
     !matches!(
         error,
@@ -926,8 +977,6 @@ fn is_worth_retrying(error: &WriteError) -> bool {
     )
 }
 
-/// A wall-clock allowance shared by every attempt at one interaction.
-///
 /// The worker is single-flight, so time one buzz spends retrying is time the
 /// next interaction spends waiting. Attempts therefore share a budget rather
 /// than each getting the write path's full one.
@@ -943,8 +992,6 @@ impl Budget {
         }
     }
 
-    /// How long the next attempt may take, or `None` when nothing is left.
-    ///
     /// A spent budget is deliberately `None` rather than `Some(ZERO)`:
     /// `timeout(ZERO, …)` elapses before the call it wraps can run, which
     /// would log a device failure that never happened.
@@ -955,11 +1002,9 @@ impl Budget {
 }
 
 impl RingHapticPlayer {
-    /// Spawn the single-flight worker. Must be called from a tokio runtime.
+    /// Must be called from a tokio runtime.
     pub fn spawn(shared: SharedHandles) -> Self {
-        let (tx, mut rx) = tokio::sync::watch::channel::<
-            Option<(DeviceRoute, HapticWaveform, &'static str)>,
-        >(None);
+        let (tx, mut rx) = tokio::sync::watch::channel::<Option<(DeviceRoute, RingFeedback)>>(None);
         let (closed, mut closed_rx) = tokio::sync::watch::channel(());
         let sessions = Arc::new(std::sync::Mutex::new(Sessions::default()));
         let worker_sessions = Arc::clone(&sessions);
@@ -1010,14 +1055,13 @@ impl RingHapticPlayer {
                 // its close, so it plays before the engine is handed back.
                 if woke_for_play || rx.has_changed().unwrap_or(false) {
                     let request = rx.borrow_and_update().clone();
-                    if let Some((route, waveform, interaction)) = request
+                    if let Some((route, feedback)) = request
                         && breaker.allows(Instant::now())
                     {
-                        let outcome =
-                            play_within_budget(&shared, &rx, &route, waveform, interaction).await;
+                        let outcome = play_within_budget(&shared, &rx, &route, feedback).await;
                         if breaker.record(outcome, Instant::now()) {
                             info!(
-                                interaction,
+                                interaction = feedback.interaction(),
                                 "ring haptics cooling down after repeated HID++ loss"
                             );
                         }
@@ -1048,12 +1092,9 @@ impl RingHapticPlayer {
         }
     }
 
-    /// Report that ring session `session` opened. With a haptic route, the
-    /// worker arms the device's engine before the session's first buzz and
-    /// owes back any enable that arming made. The wake-up send also clears
-    /// any stale not-yet-played waveform from a previous session so it
-    /// cannot replay.
-    pub fn begin_session(&self, session: u64, route: Option<DeviceRoute>) {
+    /// The wake-up send also clears any stale not-yet-played waveform from a
+    /// previous session so it cannot replay.
+    pub fn begin_session(&self, session: ActionRingSessionId, route: Option<DeviceRoute>) {
         let Some(route) = route else {
             return;
         };
@@ -1061,11 +1102,8 @@ impl RingHapticPlayer {
         let _ = self.tx.send(None);
     }
 
-    /// Report that ring session `session` closed, after queueing any buzz it
-    /// still plays. An enable its arming made is handed back once that buzz
-    /// has played. A close older than a device's newest session leaves that
-    /// device's engine alone.
-    pub fn end_session(&self, session: u64) {
+    /// Call after queueing any buzz the session still plays.
+    pub fn end_session(&self, session: ActionRingSessionId) {
         {
             let mut sessions = self.sessions();
             sessions.news.closed = sessions.news.closed.max(Some(session));
@@ -1073,9 +1111,7 @@ impl RingHapticPlayer {
         let _ = self.closed.send(());
     }
 
-    /// End every session as the agent leaves or hands over to a replacement:
-    /// hand back each enable still owed, within [`FINISH_BUDGET`], and arm no
-    /// session until [`Self::resume`]. Call it while inventory still
+    /// Arms no session until [`Self::resume`]. Call it while inventory still
     /// publishes the channels the restores need.
     pub async fn finish(&self) {
         let (done, handed_back) = tokio::sync::oneshot::channel();
@@ -1103,24 +1139,17 @@ impl RingHapticPlayer {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queue `waveform`, replacing any not-yet-played request.
-    fn play(
-        &self,
-        route: Option<DeviceRoute>,
-        waveform: HapticWaveform,
-        interaction: &'static str,
-    ) {
+    fn play(&self, route: Option<DeviceRoute>, feedback: RingFeedback) {
         let Some(route) = route else {
             return;
         };
-        let _ = self.tx.send(Some((route, waveform, interaction)));
+        let _ = self.tx.send(Some((route, feedback)));
     }
 }
 
-/// Bind the agent's IPC socket and serve [`Agent`] requests until the process
-/// exits. A stale socket left by a prior crash is reclaimed by the listener —
-/// `main` holds the single-instance lock (`agent.lock`), so no other live agent
-/// owns this socket and any leftover is from a dead instance.
+/// A stale socket left by a prior crash is reclaimed by the listener — `main`
+/// holds the single-instance lock (`agent.lock`), so no other live agent owns
+/// this socket and any leftover is from a dead instance.
 pub async fn run(server: AgentServer) {
     tokio::spawn(reload_after_flow_pairing(server.clone()));
     let listener = match transport::bind() {
@@ -1142,18 +1171,28 @@ pub async fn run(server: AgentServer) {
         };
         let server = server.clone();
         let channel = BaseChannel::with_defaults(transport::wrap(stream));
-        tokio::spawn(
-            channel
-                .execute(server.serve())
-                .for_each(|response| async move {
-                    tokio::spawn(response);
-                }),
-        );
+        tokio::spawn(execute_requests(channel.execute(server.serve())));
     }
 }
 
-/// Reload `config.toml` each time Flow pairing saved a peer in it, so the
-/// peer reaches Flow and the snapshot the way a saved edit would.
+async fn execute_requests<S, F>(requests: S)
+where
+    S: futures::Stream<Item = F>,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    requests
+        .for_each(|response| async move {
+            // Handlers reserve setting tickets before their first wait. Admit
+            // them in transport order before handing work to Tokio's scheduler.
+            let mut response = Box::pin(response);
+            if futures::poll!(response.as_mut()).is_pending() {
+                tokio::spawn(response);
+            }
+        })
+        .await;
+}
+
+/// A saved peer reaches Flow and the snapshot the way a saved edit would.
 async fn reload_after_flow_pairing(server: AgentServer) {
     let mut saved = server.shared.flow.pairing().saved();
     while saved.changed().await.is_ok() {
@@ -1174,6 +1213,69 @@ mod tests {
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn batched_writes_keep_arrival_order_without_blocking_other_requests() {
+        use openlogi_hid::SidetoneLevel;
+        let observable = Arc::new(ObservableState::new("order-test".into()));
+        let shared = Orchestrator::new(Config::default(), observable).shared();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb019,
+        };
+        let level = std::sync::Mutex::new(0u8);
+        let _channel = publish_scripted_channel(
+            &shared.channel_registry,
+            "ordered-headset",
+            route.clone(),
+            move |request| {
+                let mut response = vec![0; 7];
+                response[0] = 0x10;
+                response[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0, 1) => response[4] = 4,
+                    (0, 0) if request[4..6] == [0x83, 0] => response[4] = 7,
+                    (7, function) => {
+                        let mut level = level.lock().unwrap();
+                        if function == 1 {
+                            *level = request[4];
+                        }
+                        response[4] = *level;
+                    }
+                    _ => return None,
+                }
+                Some(response)
+            },
+        )
+        .await;
+        let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
+        let shared_for_requests = shared.clone();
+        let route_for_requests = route.clone();
+        tokio::spawn(async move {
+            let responses = [10, 70].map(|level| {
+                let shared = shared_for_requests.clone();
+                let route = route_for_requests.clone();
+                let done = done.clone();
+                async move {
+                    done.send(
+                        shared
+                            .set_sidetone(&route, SidetoneLevel::try_new(level).unwrap())
+                            .await,
+                    )
+                    .unwrap();
+                }
+            });
+            super::execute_requests(futures::stream::iter(responses)).await;
+        })
+        .await
+        .unwrap();
+        finished.recv().await.unwrap().unwrap();
+        finished.recv().await.unwrap().unwrap();
+        assert_eq!(
+            shared.read_sidetone(&route).await.unwrap(),
+            SidetoneLevel::try_new(70).unwrap()
+        );
+    }
 
     fn disable_keys_response(request: &[u8]) -> Option<Vec<u8>> {
         if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
@@ -1228,6 +1330,112 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn concurrent_reloads_leave_the_latest_file_applied_and_published() {
+        const CHILD: &str = "OPENLOGI_RELOAD_ORDER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::tests::concurrent_reloads_leave_the_latest_file_applied_and_published",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", directory.path().join("config"))
+                .env("XDG_DATA_HOME", directory.path().join("data"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "isolated reload test failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let observable = Arc::new(ObservableState::new("reload-test".into()));
+        let orchestrator = Arc::new(tokio::sync::Mutex::new(Orchestrator::new(
+            Config::default(),
+            Arc::clone(&observable),
+        )));
+        let shared = orchestrator.lock().await.shared();
+        let (requests, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut runtime = openlogi_agent_core::runtime::ActionRuntime::new(
+            shared.dpi_cycle.clone(),
+            shared.pointer_speeds(),
+            shared.device_access(),
+            requests,
+        )
+        .unwrap();
+        let pairing = Arc::new(crate::pairing::PairingManager::new(
+            shared.clone(),
+            Arc::clone(&observable),
+        ));
+        let (server, _demand) = super::AgentServer::new(
+            orchestrator,
+            shared,
+            Arc::clone(&observable),
+            pairing,
+            Arc::new(openlogi_agent_core::event_monitor::EventMonitor::default()),
+            Arc::default(),
+            runtime.dispatcher(),
+            openlogi_agent_core::backlight_overlay::BacklightOverlayManager::default(),
+        );
+        let path = openlogi_core::paths::config_path().unwrap();
+        let mut config = Config::default();
+        config.app_settings.microphone_indicator_show_text = false;
+        config.save_to_path(&path).unwrap();
+        let (read, was_read) = tokio::sync::oneshot::channel();
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let older_server = server.clone();
+        let older_release = Arc::clone(&release);
+        let older = tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(older_server.reload_from(None, || {
+                    let loaded = ConfigFile::load_or_default();
+                    read.send(()).unwrap();
+                    // An OS thread can be descheduled after reading, before it applies.
+                    older_release.wait();
+                    loaded
+                }))
+            })
+            .await
+            .unwrap()
+        });
+        was_read.await.unwrap();
+        config.app_settings.microphone_indicator_show_text = true;
+        config.save_to_path(&path).unwrap();
+        let (_, latest) = ConfigFile::load_from_path(&path).unwrap();
+        let saved = SavedConfig {
+            revision: latest.revision(),
+            chosen: Vec::new(),
+        };
+        let newer = server.reload(Some(&saved));
+        tokio::pin!(newer);
+        let first_poll = futures::poll!(newer.as_mut());
+        release.wait();
+        older.await.unwrap().unwrap();
+        let applied = match first_poll {
+            std::task::Poll::Ready(result) => result.unwrap(),
+            std::task::Poll::Pending => newer.await.unwrap(),
+        };
+        assert_eq!(applied, latest.revision());
+        let (_, appearance, _) = server
+            .orchestrator
+            .lock()
+            .await
+            .microphone_indicator_settings();
+        assert!(
+            appearance.show_text,
+            "the older load must not undo the newer one"
+        );
+        assert_eq!(observable.snapshot().config_revision, latest.revision());
+        runtime.shutdown();
+    }
+
     #[tokio::test]
     async fn disable_keys_real_server_route_uses_only_keyboard_channel() {
         let route = DeviceRoute::Direct {
@@ -1274,9 +1482,8 @@ mod tests {
         assert!(!keyboard_reports.written_reports().is_empty());
     }
 
-    /// Attempts share one allowance, so the second gets what the first left —
-    /// not another full one, which is how three retries came to outlast the
-    /// ring they were giving feedback for.
+    /// The second attempt gets what the first left — not another full one, which is
+    /// how three retries came to outlast the ring they were giving feedback for.
     #[test]
     fn a_partly_spent_budget_offers_only_the_remainder() {
         let start = Instant::now();
@@ -1289,8 +1496,6 @@ mod tests {
         assert_eq!(left, Duration::from_millis(500));
     }
 
-    /// `timeout(ZERO, …)` elapses before the call it wraps can run, so a spent
-    /// budget has to read as "stop", not as "you have no time".
     #[test]
     fn a_spent_budget_offers_nothing_rather_than_zero() {
         let start = Instant::now();
@@ -1329,13 +1534,13 @@ mod tests {
         .shared();
         let player = super::RingHapticPlayer::spawn(shared);
         player.begin_session(
-            1,
+            openlogi_ipc::ActionRingSessionId::new(1),
             Some(openlogi_hid::DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb042,
             }),
         );
-        player.end_session(1);
+        player.end_session(openlogi_ipc::ActionRingSessionId::new(1));
         tokio::time::timeout(Duration::from_secs(1), player.finish())
             .await
             .expect("the worker answers the exit itself");
@@ -1380,7 +1585,6 @@ mod tests {
         assert!(breaker.record(PlayOutcome::Failed, now), "the third trips");
         assert!(!breaker.allows(now + Duration::from_millis(3999)));
         assert!(breaker.allows(now + HapticBreaker::COOL_DOWN));
-        // The window ended and the streak restarted from zero.
         assert!(breaker.allows(now + HapticBreaker::COOL_DOWN));
         assert!(!breaker.record(PlayOutcome::Failed, now + HapticBreaker::COOL_DOWN));
     }

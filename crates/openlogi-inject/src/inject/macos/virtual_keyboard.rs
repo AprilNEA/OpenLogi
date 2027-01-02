@@ -14,11 +14,11 @@
 //! The device exists while a [`VirtualKeyboard`] lives. While it does, a key
 //! edge goes through it when the key has a HID usage and the six-key
 //! rollover has room. Otherwise, and for an up edge whose down edge the
-//! device did not carry, the caller posts the `CGEvent` as before, so a key
-//! is always released on the path that pressed it. A report the device
-//! rejects removes the device for the rest of the process. The removal
-//! reports every key released, so the keys held chords still own go down
-//! again as `CGEvent`s, where their release will go.
+//! device did not carry, the caller posts a `CGEvent`, so a key is always
+//! released on the path that pressed it. A report the device rejects removes
+//! the device for the rest of the process. The removal reports every key
+//! released, so the keys held chords still own go down again as `CGEvent`s,
+//! where their release will go.
 //!
 //! The device holds a key down only while a held chord owns it: a tap
 //! reports the key's release before it returns, and removal reports every
@@ -36,16 +36,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use core_graphics::event::CGEventFlags;
+use openlogi_device_registry::UsbId;
 
-use super::KeyPhase;
+use super::super::KeyPhase;
+use super::keyboard::post_cg_key_phase;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
 use device::Device;
 
 #[cfg(test)]
 use tests::Recorder;
 
-/// Where key reports go in the installed slot: the real device, or a recorder
-/// in tests that need an installed virtual keyboard without IOKit.
+/// The recorder serves tests that need an installed virtual keyboard without
+/// IOKit.
 #[cfg(test)]
 enum SlotSink {
     Device(Device),
@@ -73,26 +75,23 @@ const _: () = {
     let _ = assert_send_sync::<Recorder>;
 };
 
-/// Serialises tests that install a fake virtual keyboard into the process slot.
 #[cfg(test)]
 static FAKE_VK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// The device's `Product` property. The hook reads it to recognise the
-/// device's keys as OpenLogi's own output.
+/// The hook reads the device's `Product` property to recognise its keys as
+/// OpenLogi's own output.
 const PRODUCT: &str = "OpenLogi Virtual Keyboard";
 
-/// The device's `VendorID` property: Apple's USB vendor ID, which
-/// Karabiner-Elements' virtual keyboard reports too. Built-in keyboards on
-/// the FIFO transport report vendor and product ID 0, and tools that tell
-/// keyboards apart by these IDs, Karabiner-Elements among them, take a
-/// device without IDs for the built-in keyboard. Not Logitech's ID, which
-/// `openlogi-hid` would open as a HID++ candidate.
+/// Apple's USB vendor ID, which Karabiner-Elements' virtual keyboard reports
+/// too. Built-in keyboards on the FIFO transport report vendor and product ID
+/// 0, and tools that tell keyboards apart by these IDs, Karabiner-Elements
+/// among them, take a device without IDs for the built-in keyboard. Not
+/// Logitech's ID, which `openlogi-hid` would open as a HID++ candidate.
 const VENDOR_ID: u16 = 0x05ac;
 
-/// The device's `ProductID` property, "OL" in ASCII. No Apple product in
-/// the USB ID database and no macOS driver personality uses it, so the
-/// device keeps the generic HID event driver instead of an Apple keyboard
-/// driver.
+/// "OL" in ASCII. No Apple product in the USB ID database and no macOS driver
+/// personality uses it, so the device keeps the generic HID event driver
+/// instead of an Apple keyboard driver.
 const PRODUCT_ID: u16 = 0x4f4c;
 
 /// A boot-protocol keyboard input report without a report ID: the modifier
@@ -125,40 +124,45 @@ const REPORT_DESCRIPTOR: &[u8] = &[
     0xc0, // End Collection
 ];
 
-/// Keys a report can carry at once besides the modifiers.
 const KEY_SLOTS: usize = 6;
-/// Bytes in one input report.
 const REPORT_LEN: usize = 2 + KEY_SLOTS;
 
-/// The usages of the modifier bitmap's bits, Left Control through Right GUI.
+/// Left Control through Right GUI.
 const MODIFIER_USAGES: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 
-/// Modifier bitmap bits, as the usages `0xe0..=0xe3` number them.
-const LEFT_CONTROL: u8 = 1 << 0;
-const LEFT_SHIFT: u8 = 1 << 1;
-const LEFT_OPTION: u8 = 1 << 2;
-const LEFT_COMMAND: u8 = 1 << 3;
+bitflags::bitflags! {
+    /// The boot-keyboard report's eight modifier bits, in usage order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct HidModifiers: u8 {
+        const LEFT_CONTROL = 1 << 0;
+        const LEFT_SHIFT = 1 << 1;
+        const LEFT_OPTION = 1 << 2;
+        const LEFT_COMMAND = 1 << 3;
+        const RIGHT_CONTROL = 1 << 4;
+        const RIGHT_SHIFT = 1 << 5;
+        const RIGHT_OPTION = 1 << 6;
+        const RIGHT_COMMAND = 1 << 7;
+    }
+}
 
-/// Each `CGEvent` modifier flag and the modifier bitmap bit of its left key.
-const MODIFIER_FLAGS: [(CGEventFlags, u8); 4] = [
-    (CGEventFlags::CGEventFlagControl, LEFT_CONTROL),
-    (CGEventFlags::CGEventFlagShift, LEFT_SHIFT),
-    (CGEventFlags::CGEventFlagAlternate, LEFT_OPTION),
-    (CGEventFlags::CGEventFlagCommand, LEFT_COMMAND),
+const MODIFIER_FLAGS: [(CGEventFlags, HidModifiers); 4] = [
+    (CGEventFlags::CGEventFlagControl, HidModifiers::LEFT_CONTROL),
+    (CGEventFlags::CGEventFlagShift, HidModifiers::LEFT_SHIFT),
+    (
+        CGEventFlags::CGEventFlagAlternate,
+        HidModifiers::LEFT_OPTION,
+    ),
+    (CGEventFlags::CGEventFlagCommand, HidModifiers::LEFT_COMMAND),
 ];
 
-/// Whether a keyboard whose HID `Product` property is `product` is
-/// OpenLogi's virtual keyboard. Its keys are OpenLogi's own output, which
-/// the hook must not remap again, as with a `CGEvent` stamped with
+/// The virtual keyboard's keys are OpenLogi's own output, which the hook must
+/// not remap again, as with a `CGEvent` stamped with
 /// [`SYNTHETIC_EVENT_USER_DATA`](crate::SYNTHETIC_EVENT_USER_DATA).
 #[must_use]
 pub fn is_virtual_keyboard_product(product: &str) -> bool {
     product == PRODUCT
 }
 
-/// Routes OpenLogi's key synthesis through a virtual HID keyboard for as
-/// long as it lives.
-///
 /// The device is process-wide. Dropping the value reports every key it holds
 /// released and then removes the device; key synthesis after that posts
 /// `CGEvent`s again. Keep it alive until every worker that can press a key
@@ -166,25 +170,28 @@ pub fn is_virtual_keyboard_product(product: &str) -> bool {
 #[derive(Debug)]
 #[must_use = "dropping the value removes the virtual keyboard again"]
 pub struct VirtualKeyboard {
-    /// The installation this value removes on drop. A device that failed
-    /// and was replaced by a later installation is not this value's to
-    /// remove.
+    /// A device that failed and was replaced by a later installation is not this
+    /// value's to remove.
     id: u64,
 }
 
 impl VirtualKeyboard {
-    /// Create the device and route key synthesis through it.
-    ///
-    /// Returns `None` when the process may not create a virtual HID device
-    /// (it lacks the entitlement) or when a [`VirtualKeyboard`] is already
-    /// installed. Key synthesis then keeps posting `CGEvent`s.
+    /// `None` when the process may not create a virtual HID device (it lacks the
+    /// entitlement) or when a [`VirtualKeyboard`] is already installed.
     pub fn install() -> Option<Self> {
         let mut slot = lock_slot();
         if slot.is_some() {
             tracing::warn!("a virtual HID keyboard is already installed");
             return None;
         }
-        let Some(device) = Device::create(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR) else {
+        let Some(device) = Device::create(
+            PRODUCT,
+            UsbId {
+                vendor: VENDOR_ID,
+                product: PRODUCT_ID,
+            },
+            REPORT_DESCRIPTOR,
+        ) else {
             tracing::info!(
                 "virtual HID keyboard unavailable (no com.apple.developer.hid.virtual.device \
                  entitlement?); synthesized keys use CGEventPost"
@@ -200,8 +207,7 @@ impl VirtualKeyboard {
         Some(Self { id })
     }
 
-    /// Whether this installation's device still carries key synthesis. It
-    /// stops for good once the device rejects a report and is removed.
+    /// Stops for good once the device rejects a report and is removed.
     #[must_use]
     pub fn is_active(&self) -> bool {
         holds(lock_slot().as_ref(), self.id)
@@ -220,15 +226,11 @@ impl Drop for VirtualKeyboard {
     }
 }
 
-/// Whether `slot` holds the installation `id`. A device that failed and was
-/// replaced by a later installation is not that installation's.
 fn holds<S: Sink>(slot: Option<&Installed<S>>, id: u64) -> bool {
     slot.is_some_and(|installed| installed.id == id)
 }
 
-/// Offer one edge of the key with virtual keycode `vk` to the installed
-/// device. `true` when the device carried it; on `false` the caller posts
-/// the edge as a `CGEvent`.
+/// On `false` the caller posts the edge as a `CGEvent`.
 pub(super) fn edge(vk: u16, phase: KeyPhase) -> bool {
     let Some(usage) = macos_to_hid_usage(vk) else {
         return false;
@@ -238,9 +240,7 @@ pub(super) fn edge(vk: u16, phase: KeyPhase) -> bool {
     settle(offered, slot)
 }
 
-/// Offer a press and release of `vk` with `flags`' modifiers to the
-/// installed device. `true` when the device carried it; on `false` the
-/// caller posts the pair as `CGEvent`s.
+/// On `false` the caller posts the pair as `CGEvent`s.
 pub(super) fn tap(vk: u16, flags: CGEventFlags) -> bool {
     let Some(usage) = macos_to_hid_usage(vk) else {
         return false;
@@ -251,20 +251,19 @@ pub(super) fn tap(vk: u16, flags: CGEventFlags) -> bool {
     settle(offered, slot)
 }
 
-/// Press the keys `offered` stranded again as `CGEvent`s, then release the
-/// slot. Holding the slot until then keeps every other edge, including the
-/// release of a stranded key, behind the press it must follow.
+/// Holding the slot until the stranded keys are pressed again keeps every other
+/// edge, including the release of a stranded key, behind the press it must
+/// follow.
 fn settle(offered: Offer, slot: MutexGuard<'_, Option<Installed<SlotSink>>>) -> bool {
     for (vk, flags) in repress_edges(offered.stranded) {
-        super::post_cg_key_phase(vk, flags, KeyPhase::Down);
+        post_cg_key_phase(vk, flags, KeyPhase::Down);
     }
     drop(slot);
     offered.carried
 }
 
-/// The `CGEvent` down edges that press `stranded` again, as a keyboard
-/// would: each modifier with the flags of those down so far, then each key
-/// with all of them.
+/// As a keyboard would: each modifier with the flags of those down so far, then
+/// each key with all of them.
 fn repress_edges(stranded: Pressed) -> Vec<(u16, CGEventFlags)> {
     let mut flags = CGEventFlags::CGEventFlagNull;
     let mut edges = Vec::new();
@@ -280,7 +279,6 @@ fn repress_edges(stranded: Pressed) -> Vec<(u16, CGEventFlags)> {
     edges
 }
 
-/// The process's device, while one is installed.
 static SLOT: Mutex<Option<Installed<SlotSink>>> = Mutex::new(None);
 
 #[cfg(test)]
@@ -293,7 +291,6 @@ fn slot_sink(device: Device) -> SlotSink {
     device
 }
 
-/// The identity the next installation takes.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn lock_slot() -> MutexGuard<'static, Option<Installed<SlotSink>>> {
@@ -302,18 +299,14 @@ fn lock_slot() -> MutexGuard<'static, Option<Installed<SlotSink>>> {
     SLOT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// An installed device and the installation it belongs to.
 struct Installed<S: Sink> {
     id: u64,
     keyboard: Keyboard<S>,
 }
 
-/// What became of an input offered to the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 struct Offer {
-    /// Whether the device carried the input. If not, the caller posts it as
-    /// a `CGEvent`.
     carried: bool,
     /// Keys that other inputs hold and that the removal of a failed device
     /// released. They must go down again as `CGEvent`s, because their
@@ -330,8 +323,6 @@ impl Offer {
     }
 }
 
-/// Run `apply` against the installed keyboard. A keyboard whose device
-/// rejected a report is removed, which reports its keys released.
 fn offer<S: Sink>(
     slot: &mut Option<Installed<S>>,
     apply: impl FnOnce(&mut Keyboard<S>) -> Routed,
@@ -361,26 +352,22 @@ fn offer<S: Sink>(
     }
 }
 
-/// The modifier bitmap bits for `flags`' Command, Shift, Control and Option.
-fn modifier_bits(flags: CGEventFlags) -> u8 {
+fn modifier_bits(flags: CGEventFlags) -> HidModifiers {
     MODIFIER_FLAGS
         .into_iter()
         .filter(|&(flag, _)| flags.contains(flag))
-        .fold(0, |bits, (_, bit)| bits | bit)
+        .fold(HidModifiers::empty(), |bits, (_, bit)| bits | bit)
 }
 
-/// The `CGEvent` flags of the modifier bitmap `bits`, the inverse of
-/// [`modifier_bits`].
-fn modifier_flags(bits: u8) -> CGEventFlags {
+fn modifier_flags(bits: HidModifiers) -> CGEventFlags {
     MODIFIER_FLAGS
         .into_iter()
-        .filter(|&(_, bit)| bits & bit != 0)
+        .filter(|&(_, bit)| bits.contains(bit))
         .fold(CGEventFlags::CGEventFlagNull, |flags, (flag, _)| {
             flags | flag
         })
 }
 
-/// One input report, laid out as [`REPORT_DESCRIPTOR`] declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Report([u8; REPORT_LEN]);
 
@@ -390,31 +377,28 @@ impl Report {
     }
 }
 
-/// The keys the device reports as down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pressed {
-    modifiers: u8,
+    modifiers: HidModifiers,
     /// Key usages in press order; `0` marks a free slot, and free slots
     /// follow the used ones.
     keys: [u8; KEY_SLOTS],
 }
 
 impl Pressed {
-    /// No key down.
     const EMPTY: Self = Self {
-        modifiers: 0,
+        modifiers: HidModifiers::empty(),
         keys: [0; KEY_SLOTS],
     };
 
     fn holds(self, usage: u8) -> bool {
         match modifier_bit(usage) {
-            Some(bit) => self.modifiers & bit != 0,
+            Some(bit) => self.modifiers.contains(bit),
             None => self.keys.contains(&usage),
         }
     }
 
-    /// Report `usage` down. `false`, leaving the state unchanged, when all
-    /// key slots are taken.
+    /// `false`, leaving the state unchanged, when all key slots are taken.
     fn press(&mut self, usage: u8) -> bool {
         if let Some(bit) = modifier_bit(usage) {
             self.modifiers |= bit;
@@ -432,7 +416,6 @@ impl Pressed {
         }
     }
 
-    /// Report `usage` up, keeping the remaining keys in press order.
     fn release(&mut self, usage: u8) {
         if let Some(bit) = modifier_bit(usage) {
             self.modifiers &= !bit;
@@ -453,8 +436,7 @@ impl Pressed {
         self == Self::EMPTY
     }
 
-    /// The usages down: the modifiers in bitmap order, then the keys in
-    /// press order.
+    /// The modifiers in bitmap order, then the keys in press order.
     fn usages(self) -> impl Iterator<Item = u8> {
         MODIFIER_USAGES
             .filter(move |&usage| self.holds(usage))
@@ -463,20 +445,18 @@ impl Pressed {
 
     fn report(self) -> Report {
         let mut bytes = [0; REPORT_LEN];
-        bytes[0] = self.modifiers;
+        bytes[0] = self.modifiers.bits();
         bytes[2..].copy_from_slice(&self.keys);
         Report(bytes)
     }
 }
 
-/// The modifier bitmap bit of `usage`, if it is a modifier.
-fn modifier_bit(usage: u8) -> Option<u8> {
+fn modifier_bit(usage: u8) -> Option<HidModifiers> {
     MODIFIER_USAGES
         .contains(&usage)
-        .then(|| 1 << (usage - MODIFIER_USAGES.start()))
+        .then(|| HidModifiers::from_bits_retain(1 << (usage - MODIFIER_USAGES.start())))
 }
 
-/// Where reports go: the device, or a recorder in tests.
 trait Sink {
     fn send(&self, report: Report) -> Result<(), SendError>;
 }
@@ -485,12 +465,9 @@ trait Sink {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SendError(i32);
 
-/// What the keyboard did with an edge or tap offered to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routed {
-    /// The device carried it.
     Sent,
-    /// Not the device's to carry; the caller posts a `CGEvent`.
     Declined,
     /// A report failed, so the keyboard must be removed. `delivered` is
     /// whether the offered input still took effect: removal releases every
@@ -504,15 +481,12 @@ enum Routed {
     },
 }
 
-/// A device and the keys it reports as down.
-///
 /// Dropping it reports every key released, so no removal path leaves a key
 /// held.
 struct Keyboard<S: Sink> {
     sink: S,
     pressed: Pressed,
-    /// Whether the device is known to report [`Self::pressed`]; `false`
-    /// after a failed send, when the device's state is unknown.
+    /// `false` after a failed send, when the device's state is unknown.
     synced: bool,
 }
 
@@ -525,7 +499,6 @@ impl<S: Sink> Keyboard<S> {
         }
     }
 
-    /// One edge of a held key.
     fn edge(&mut self, usage: u8, phase: KeyPhase) -> Routed {
         let mut stranded = self.pressed;
         stranded.release(usage);
@@ -553,13 +526,11 @@ impl<S: Sink> Keyboard<S> {
         }
     }
 
-    /// Press and release `usage` with the `modifiers` bitmap held.
-    ///
     /// Modifiers a held chord already holds stay down afterwards; the rest
     /// are pressed before the key and released after it, as a keyboard
     /// reports them. A key the device already holds is declined, because
     /// tapping it would release it under the chord that holds it.
-    fn tap(&mut self, usage: u8, modifiers: u8) -> Routed {
+    fn tap(&mut self, usage: u8, modifiers: HidModifiers) -> Routed {
         if self.pressed.holds(usage) {
             return Routed::Declined;
         }
@@ -587,7 +558,6 @@ impl<S: Sink> Keyboard<S> {
         Routed::Sent
     }
 
-    /// Send `next` as the device's state, unless it already is.
     fn report(&mut self, next: Pressed) -> Result<(), SendError> {
         if self.synced && next == self.pressed {
             return Ok(());
@@ -614,8 +584,6 @@ impl<S: Sink> Drop for Keyboard<S> {
     }
 }
 
-/// A fake installed virtual keyboard that records HID reports for tests.
-///
 /// Holds [`FAKE_VK_TEST_LOCK`] for its whole lifetime so parallel routing
 /// tests cannot contend for the process slot.
 #[cfg(test)]

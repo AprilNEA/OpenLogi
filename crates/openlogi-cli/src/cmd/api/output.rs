@@ -8,16 +8,48 @@ use serde_json::{Value, json};
 
 use crate::agent::CallFailure;
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Code {
+    AgentUnavailable,
+    HandshakeFailed,
+    VersionMismatch,
+    Timeout,
+    Disconnected,
+    InventoryNotReady,
+    DeviceOffline,
+    DeviceNotFound,
+    AmbiguousDevice,
+    ConfigError,
+    IdentityUnavailable,
+    InvalidValue,
+    ConfigConflict,
+    ConfigBusy,
+    ConfigSaveFailed,
+    ConfigReloadFailed,
+    ConfigReloadUnknown,
+    ReadbackMismatch,
+    UnsupportedFeature,
+    DeviceError,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Persistence {
+    Saved,
+    NotSaved,
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct ApiError {
-    code: &'static str,
+    code: Code,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    persistence: Option<&'static str>,
+    persistence: Option<Persistence>,
 }
 
 impl ApiError {
-    pub(super) fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -25,7 +57,7 @@ impl ApiError {
         }
     }
 
-    pub(super) fn after_write(mut self, persistence: &'static str) -> Self {
+    pub(super) fn after_write(mut self, persistence: Persistence) -> Self {
         self.persistence = Some(persistence);
         self
     }
@@ -34,10 +66,10 @@ impl ApiError {
 impl From<ConnectError> for ApiError {
     fn from(error: ConnectError) -> Self {
         let code = match &error {
-            ConnectError::Endpoint(_) => "agent_unavailable",
-            ConnectError::Handshake(_) => "handshake_failed",
-            ConnectError::Skew(_) => "version_mismatch",
-            ConnectError::Timeout => "timeout",
+            ConnectError::Endpoint(_) => Code::AgentUnavailable,
+            ConnectError::Handshake(_) => Code::HandshakeFailed,
+            ConnectError::Skew(_) => Code::VersionMismatch,
+            ConnectError::Timeout => Code::Timeout,
         };
         Self::new(code, error.to_string())
     }
@@ -46,8 +78,8 @@ impl From<ConnectError> for ApiError {
 impl From<CallFailure> for ApiError {
     fn from(error: CallFailure) -> Self {
         match error {
-            CallFailure::TimedOut => Self::new("timeout", "agent call timed out"),
-            CallFailure::Disconnected => Self::new("disconnected", "agent connection lost"),
+            CallFailure::TimedOut => Self::new(Code::Timeout, "agent call timed out"),
+            CallFailure::Disconnected => Self::new(Code::Disconnected, "agent connection lost"),
         }
     }
 }
@@ -120,7 +152,7 @@ pub(super) fn devices(snapshot: &AgentSnapshot) -> Vec<Value> {
 pub(super) fn select_device(snapshot: &AgentSnapshot, id: &str) -> Result<DeviceRoute, ApiError> {
     if snapshot.status.inventory != InventoryHealth::Ready {
         return Err(ApiError::new(
-            "inventory_not_ready",
+            Code::InventoryNotReady,
             "agent inventory is not ready; no device operation was attempted",
         ));
     }
@@ -132,15 +164,15 @@ pub(super) fn select_device(snapshot: &AgentSnapshot, id: &str) -> Result<Device
     match matches.as_slice() {
         [(route, true)] => Ok(route.clone()),
         [(_, false)] => Err(ApiError::new(
-            "device_offline",
+            Code::DeviceOffline,
             "selected device is offline",
         )),
         [] => Err(ApiError::new(
-            "device_not_found",
+            Code::DeviceNotFound,
             "no device has this exact ID; refresh api devices",
         )),
         _ => Err(ApiError::new(
-            "ambiguous_device",
+            Code::AmbiguousDevice,
             "the ID addresses multiple devices; no operation was attempted",
         )),
     }

@@ -34,10 +34,6 @@ const CAPABLE_OF_SUPERSPEED: u32 = 1 << 1;
 const OPERATING_AT_SUPERSPEED_PLUS: u32 = 1 << 2;
 const CAPABLE_OF_SUPERSPEED_PLUS: u32 = 1 << 3;
 
-/// The link a hub's two answers describe: the connection's `speed` and, when
-/// the hub could be asked, the V2 `flags`. `None` for a speed that is not one
-/// a hub reports.
-///
 /// The `speed` of the first answer is `SPEED_HIGH` for a device running at
 /// SuperSpeed too: only the flags tell the two apart, so they are read first.
 /// Without them the camera is reported as running at its speed and declaring
@@ -68,14 +64,10 @@ fn link_from(speed: u8, flags: Option<u32>) -> Option<UsbLink> {
     Some(UsbLink { speed, capable })
 }
 
-/// The device-instance id the Configuration Manager knows the device behind a
-/// USB device-interface path by: the path with its `\\?\` prefix and its
-/// trailing `#{interface-class-guid}\reference` removed, and the `#`
-/// separators back to the `\` an instance id has.
-///
 /// `\\?\usb#vid_046d&pid_0893&mi_00#9&56d9c30&0&0000#{…}\global` is
-/// `usb\vid_046d&pid_0893&mi_00\9&56d9c30&0&0000`. `None` for a path that is
-/// not a USB device's.
+/// `usb\vid_046d&pid_0893&mi_00\9&56d9c30&0&0000`, the device-instance id the
+/// Configuration Manager knows the device by. `None` for a path that is not a
+/// USB device's.
 fn instance_id(interface_path: &str) -> Option<String> {
     let path = interface_path
         .strip_prefix(r"\\?\")
@@ -84,9 +76,8 @@ fn instance_id(interface_path: &str) -> Option<String> {
     id.to_ascii_lowercase().starts_with(r"usb\").then_some(id)
 }
 
-/// Whether `instance_id` is one function of a composite device (`&MI_00`)
-/// rather than the USB device itself. The port number belongs to the device,
-/// which is then the function's parent.
+/// One function of a composite device (`&MI_00`) is not the USB device itself.
+/// The port number belongs to the device, which is then the function's parent.
 fn is_function(instance_id: &str) -> bool {
     instance_id.to_ascii_lowercase().contains("&mi_")
 }
@@ -94,8 +85,7 @@ fn is_function(instance_id: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub(crate) use hub::observe_links;
 
-/// Everything that talks to Windows. The pure decisions above stay testable
-/// without it.
+/// The pure decisions above stay testable without Windows.
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
@@ -128,13 +118,10 @@ mod hub {
 
     /// `USB_PROTOCOLS.Usb300`: the caller understands the V2 answer.
     const USB_300: u32 = 1 << 2;
-    /// Pipes' worth of room after the connection record. The hub appends one
-    /// `USB_PIPE_INFO` per open pipe and a buffer too small for them can fail
-    /// the call, so this is as generous as the SDK's USBView sample.
+    /// The hub appends one `USB_PIPE_INFO` per open pipe and a buffer too small for
+    /// them can fail the call, so this is as generous as the SDK's USBView sample.
     const PIPE_ROOM: usize = 30 * size_of::<USB_PIPE_INFO>();
 
-    /// Record the link of every Logitech camera in `cameras`.
-    ///
     /// A camera whose link cannot be read is left out, and so reports no link
     /// rather than a wrong one.
     pub(crate) fn observe_links(cameras: &[Camera]) {
@@ -146,9 +133,8 @@ mod hub {
         remember_links(found);
     }
 
-    /// The link of the camera at `interface_path`.
-    fn link_of(interface_path: &str) -> Option<UsbLink> {
-        let id = instance_id(interface_path)?;
+    fn link_of(interface_path: &crate::CameraId) -> Option<UsbLink> {
+        let id = instance_id(interface_path.as_ref())?;
         let node = dev_node(&id)?;
         let device = if is_function(&id) {
             parent(node)?
@@ -160,7 +146,6 @@ mod hub {
         link_from(hub.speed(port)?, hub.superspeed_flags(port))
     }
 
-    /// The Configuration Manager's handle for the present device `id`.
     fn dev_node(id: &str) -> Option<u32> {
         let wide = nul_terminated(id);
         let mut node = 0u32;
@@ -176,7 +161,6 @@ mod hub {
         (status == CR_SUCCESS).then_some(node)
     }
 
-    /// The device node above `node`.
     fn parent(node: u32) -> Option<u32> {
         let mut above = 0u32;
         // SAFETY: `above` is a valid out-pointer; the flags must be zero.
@@ -184,7 +168,6 @@ mod hub {
         (status == CR_SUCCESS).then_some(above)
     }
 
-    /// The port of its hub that the USB device `node` is attached to.
     fn port_number(node: u32) -> Option<u32> {
         let mut port = 0u32;
         let mut len = u32::try_from(size_of::<u32>()).ok()?;
@@ -203,7 +186,7 @@ mod hub {
         (status == CR_SUCCESS).then_some(port)
     }
 
-    /// The instance id of `node`, NUL-terminated.
+    /// NUL-terminated.
     fn device_id(node: u32) -> Option<Vec<u16>> {
         let mut len = 0u32;
         // SAFETY: `len` is a valid out-pointer; the flags must be zero.
@@ -219,7 +202,7 @@ mod hub {
         (status == CR_SUCCESS).then_some(id)
     }
 
-    /// The device-interface path that opens the hub `node`, NUL-terminated.
+    /// NUL-terminated.
     fn hub_interface(node: u32) -> Option<Vec<u16>> {
         let id = device_id(node)?;
         let hub_class = GUID_DEVINTERFACE_USB_HUB;
@@ -258,16 +241,14 @@ mod hub {
         Some(list)
     }
 
-    /// `text` as UTF-16 with the terminator Windows APIs read to.
     fn nul_terminated(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
     }
 
-    /// An open USB hub, closed on drop.
     struct Hub(HANDLE);
 
     impl Hub {
-        /// Open the hub at `interface_path` (NUL-terminated) to query it.
+        /// `interface_path` is NUL-terminated.
         fn open(interface_path: &[u16]) -> Option<Self> {
             // SAFETY: `interface_path` is NUL-terminated and outlives the call.
             // A hub is opened for a query only: write access is what its
@@ -287,8 +268,7 @@ mod hub {
             .map(Self)
         }
 
-        /// The `USB_DEVICE_SPEED` of the device on `port`, when one is
-        /// connected there.
+        /// `USB_DEVICE_SPEED`, or `None` when nothing is connected on `port`.
         fn speed(&self, port: u32) -> Option<u8> {
             /// The connection record, and the room for the pipes after it.
             #[repr(C)]
@@ -312,9 +292,7 @@ mod hub {
             (status == DeviceConnected).then_some(connection.info.Speed)
         }
 
-        /// The V2 flags of the device on `port`: whether it runs at, and
-        /// whether it is capable of, SuperSpeed and SuperSpeed Plus. `None`
-        /// when the hub does not answer the V2 question (before Windows 8).
+        /// `None` when the hub does not answer the V2 question (before Windows 8).
         fn superspeed_flags(&self, port: u32) -> Option<u32> {
             let mut connection = USB_NODE_CONNECTION_INFORMATION_EX_V2 {
                 ConnectionIndex: port,
@@ -330,8 +308,8 @@ mod hub {
             Some(unsafe { connection.Flags.ul })
         }
 
-        /// One synchronous IOCTL with `record` as both its input and its
-        /// output, the shape both connection queries take.
+        /// `record` is both the input and the output, the shape both connection queries
+        /// take.
         fn query<T>(&self, code: u32, record: *mut T) -> Option<()> {
             let len = u32::try_from(size_of::<T>()).ok()?;
             let mut returned = 0u32;
@@ -436,7 +414,6 @@ mod tests {
         let link = link_from(SPEED_HIGH, Some(OPERATING_AT_SUPERSPEED)).unwrap();
         assert_eq!(link.speed, UsbSpeed::Super);
 
-        // The hub's own speed still counts when the flags are silent.
         let link = link_from(SPEED_SUPER, Some(0)).unwrap();
         assert_eq!(link.speed, UsbSpeed::Super);
     }

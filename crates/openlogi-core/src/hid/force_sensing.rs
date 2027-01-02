@@ -1,14 +1,7 @@
-//! Press-force read-back snapshot of a force-sensing button — pure data, no
-//! I/O.
-//!
-//! The HID++ `0x19c0` reads and writes that produce a [`ForceSensingInfo`]
-//! live in `openlogi_device::write::force_sensing`.
+//! Press-force read-back snapshot of a force-sensing button.
 
 use serde::{Deserialize, Serialize};
 
-/// The press force a force-sensing button needs before it clicks, such as
-/// the MX Master 4's Haptic Sense Panel, and the range the device accepts.
-///
 /// Forces are raw device values with no physical unit: a lower value is a
 /// lighter press. The range differs from unit to unit, so it is always the
 /// one the device reported, never a fixed one.
@@ -18,8 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForceSensingInfo {
-    /// Whether the device lets software change the force. When `false` the
-    /// device layer refuses every write.
+    /// Whether the device lets software change the force.
     pub changeable: bool,
     /// The force the button starts at out of the box.
     pub default: u16,
@@ -32,8 +24,8 @@ pub struct ForceSensingInfo {
 }
 
 impl ForceSensingInfo {
-    /// The force nearest to `force` inside the device's range: a saved value
-    /// from another unit, or a hand-edited one, lands on the nearer end.
+    /// A saved value from another unit, or a hand-edited one, lands on the
+    /// nearer end.
     #[must_use]
     pub fn clamp(&self, force: u16) -> u16 {
         // The device layer never builds an inverted range; ordering the ends

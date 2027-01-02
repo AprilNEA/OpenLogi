@@ -1,5 +1,3 @@
-//! Semantic selectable cards for bespoke pickers.
-
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, Interactivity, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
@@ -10,13 +8,8 @@ use gpui_kit::component::{Disableable, Selectable};
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// A controlled radio-card that keeps custom layout and styling while using
-/// the shared semantic button primitive for focus, keyboard activation, and
-/// accessibility state.
-///
-/// A card is a column: its children stack top to bottom and stretch to the
-/// card's width, so a preview sits above its label and a full-width row can
-/// space its ends apart. Callers refine that with their own `Styled` calls.
+/// Keeps custom layout and styling while using the shared semantic button
+/// primitive for focus, keyboard activation, and accessibility state.
 #[derive(IntoElement)]
 pub(crate) struct ChoiceCard {
     base: BaseButton,
@@ -226,7 +219,6 @@ mod tests {
 
     type PaintedBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-    /// A card holding two full-width probes that record where they are painted.
     struct StackHarness {
         first: PaintedBounds,
         second: PaintedBounds,

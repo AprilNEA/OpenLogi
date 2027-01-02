@@ -43,18 +43,16 @@ const DESCRIPTOR_BOS: u16 = 0x0F00;
 /// Room for a BOS descriptor. They are a few tens of bytes; a device that
 /// declares more is read as far as this goes.
 const BOS_CAPACITY: u16 = 256;
-/// How long the device gets to answer the BOS request, in milliseconds. Bounded
-/// because it runs during enumeration, which holds up every control seize.
+/// In milliseconds. Bounded because it runs during enumeration, which holds up
+/// every control seize.
 const BOS_TIMEOUT_MS: u32 = 250;
 
-/// A reference to an IOKit object this process owns, released on drop.
-///
 /// IOKit spells "no object" as `0`, so [`NonZeroU32`] turns that sentinel into
 /// `None` rather than a handle that would later be released as if it were real.
 pub(super) struct IoObject(NonZeroU32);
 
 impl IoObject {
-    /// Adopt a reference IOKit created for us, or `None` for its null object.
+    /// Adopts a reference IOKit created for us.
     fn adopt(raw: io_object_t) -> Option<Self> {
         NonZeroU32::new(raw).map(Self)
     }
@@ -70,9 +68,6 @@ impl Drop for IoObject {
     }
 }
 
-/// The services an IOKit iterator yields. Each one arrives as its own
-/// [`IoObject`], and the iterator handle is released when this is dropped.
-///
 /// A matching lookup that succeeds with nothing to report hands back IOKit's
 /// null iterator, which is held here as `None` and simply yields no services.
 pub(super) struct IoServices(Option<IoObject>);
@@ -85,8 +80,6 @@ impl Iterator for IoServices {
     }
 }
 
-/// Every `IOUSBDevice` currently attached.
-///
 /// # Errors
 /// The name of the IOKit call that failed, for a caller that reports it — an
 /// empty iterator means "no such device", which is not the same thing.
@@ -110,8 +103,6 @@ pub(super) fn usb_devices() -> Result<IoServices, &'static str> {
     Ok(IoServices(IoObject::adopt(iterator)))
 }
 
-/// One property of a registry entry, as the CoreFoundation type IOKit stored
-/// it under. Callers narrow it with `CFRetained::downcast`.
 pub(super) fn registry_property(entry: &IoObject, key: &CFString) -> Option<CFRetained<CFType>> {
     // SAFETY: `entry` holds a live reference for the whole call, and `key` is a
     // live CFString — the key IOKit dereferences with no null check of its own.
@@ -135,8 +126,6 @@ const USB_DEVICE_INTERFACE_ID_182: [u8; 16] = [
     0x15, 0x2f, 0xc4, 0x96, 0x48, 0x91, 0x11, 0xd5, 0x9d, 0x52, 0x00, 0x0a, 0x27, 0x80, 0x1e, 0x86,
 ];
 
-/// The constant CFUUID for `b`, which CoreFoundation spells one byte per
-/// argument.
 fn uuid(b: [u8; 16]) -> Option<CFRetained<CFUUID>> {
     CFUUID::constant_uuid_with_bytes(
         None, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12],
@@ -144,15 +133,11 @@ fn uuid(b: [u8; 16]) -> Option<CFRetained<CFUUID>> {
     )
 }
 
-/// A retained `IOUSBDeviceInterface182`, released on drop.
-///
-/// The device is not open yet: this is the interface IOKit's USB plug-in hands
-/// back, and it answers the read-only queries (vendor id, location id) on its
-/// own. Opening it for control transfers is [`UsbInterface::seize`].
+/// The device is not open yet: the interface answers the read-only queries
+/// (vendor id, location id) on its own.
 pub(super) struct UsbInterface(NonNull<*mut IOUSBDeviceInterface182>);
 
 impl UsbInterface {
-    /// Ask IOKit's USB plug-in for `service`'s device interface.
     pub(super) fn open(service: &IoObject) -> Option<Self> {
         let user_client = uuid(USB_DEVICE_USER_CLIENT_TYPE_ID)?;
         let plugin_type = uuid(CF_PLUGIN_INTERFACE_ID)?;
@@ -201,7 +186,6 @@ impl UsbInterface {
         NonNull::new(device.cast::<*mut IOUSBDeviceInterface182>()).map(Self)
     }
 
-    /// The vtable IOKit installed for this interface.
     fn vtable(&self) -> &IOUSBDeviceInterface182 {
         // SAFETY: `self.0` is the interface pointer IOKit returned — valid
         // until `Release`, which only `Drop` calls — and a COM-style interface
@@ -209,13 +193,12 @@ impl UsbInterface {
         unsafe { &**self.0.as_ptr() }
     }
 
-    /// The `this` argument every vtable entry takes: per the IOKit plug-in ABI
-    /// that is the interface pointer itself, not the vtable it points at.
+    /// Per the IOKit plug-in ABI, `this` is the interface pointer itself, not the
+    /// vtable it points at.
     fn this(&self) -> *mut c_void {
         self.0.as_ptr().cast()
     }
 
-    /// The device's USB vendor id, without opening it.
     pub(super) fn vendor_id(&self) -> Option<u16> {
         let get = self.vtable().GetDeviceVendor?;
         let mut vendor = 0u16;
@@ -224,7 +207,6 @@ impl UsbInterface {
         (unsafe { get(self.this(), &raw mut vendor) } == SUCCESS).then_some(vendor)
     }
 
-    /// The device's USB location id, without opening it.
     pub(super) fn location_id(&self) -> Option<u32> {
         let get = self.vtable().GetLocationID?;
         let mut location = 0u32;
@@ -232,8 +214,6 @@ impl UsbInterface {
         (unsafe { get(self.this(), &raw mut location) } == SUCCESS).then_some(location)
     }
 
-    /// Open the device for control transfers.
-    ///
     /// Seize rather than a plain open, so a transfer lands even while the
     /// kernel video driver holds the camera for streaming — in this app or
     /// another one.
@@ -246,8 +226,6 @@ impl UsbInterface {
         Some(SeizedDevice(self))
     }
 
-    /// Ask the device for its BOS descriptor.
-    ///
     /// Over a shared open, not [`Self::seize`]: a plain open leaves the kernel
     /// video driver attached, so a camera that is streaming keeps streaming,
     /// and the read is all this needs.
@@ -289,9 +267,7 @@ impl UsbInterface {
     }
 }
 
-/// What asking a device for its BOS descriptor came back with.
 pub(super) enum BosRead {
-    /// The descriptor, as the device sent it.
     Descriptor(Vec<u8>),
     /// The device answered that it has none: it is plainly a USB 2.0 device.
     Absent,
@@ -300,7 +276,6 @@ pub(super) enum BosRead {
     Unreachable,
 }
 
-/// A [`UsbInterface`] opened without seizing, closed on drop.
 struct SharedOpen<'a>(&'a UsbInterface);
 
 impl<'a> SharedOpen<'a> {
@@ -333,16 +308,13 @@ impl Drop for UsbInterface {
     }
 }
 
-/// A [`UsbInterface`] opened with `USBDeviceOpenSeize`. Closes on drop, after
-/// which the interface it wraps releases itself.
 pub(super) struct SeizedDevice(UsbInterface);
 
 impl SeizedDevice {
-    /// Send a request on the device's default control pipe, reporting whether
-    /// the device answered it (a camera NAKs controls it does not implement).
+    /// `false` when the camera NAKs a control it does not implement.
     ///
-    /// The pipe is not owned by the streaming driver, so this works while the
-    /// camera is live.
+    /// The default control pipe is not owned by the streaming driver, so this works
+    /// while the camera is live.
     #[must_use]
     pub(super) fn control_request(&self, request: &mut IOUSBDevRequest) -> bool {
         let Some(device_request) = self.0.vtable().DeviceRequest else {
@@ -354,7 +326,6 @@ impl SeizedDevice {
         unsafe { device_request(self.0.this(), &raw mut *request) == SUCCESS }
     }
 
-    /// How many configurations the device's descriptor advertises.
     pub(super) fn configuration_count(&self) -> Option<u8> {
         let get = self.0.vtable().GetNumberOfConfigurations?;
         let mut count = 0u8;
@@ -362,9 +333,6 @@ impl SeizedDevice {
         (unsafe { get(self.0.this(), &raw mut count) } == SUCCESS).then_some(count)
     }
 
-    /// Configuration descriptor `index` as the blob IOKit cached for the
-    /// device, bounded by the `wTotalLength` in its own header.
-    ///
     /// Borrowed from the open device, so it cannot outlive the seize.
     pub(super) fn configuration_descriptor(&self, index: u8) -> Option<&[u8]> {
         let get = self.0.vtable().GetConfigurationDescriptorPtr?;

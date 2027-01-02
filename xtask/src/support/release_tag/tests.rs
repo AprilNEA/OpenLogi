@@ -3,12 +3,10 @@ use semver::Version;
 
 use super::{BuildVersion, ReleaseTag};
 
-fn tags(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| (*name).to_owned()).collect()
+fn tags(names: &[&str]) -> Vec<ReleaseTag> {
+    ReleaseTag::list(names)
 }
 
-/// `tag`'s build version, with `merged` the tags reachable from it and, for a
-/// beta, `commits` the commits from its stable release to it.
 fn build_version(tag: &str, merged: &[&str], commits: u64) -> anyhow::Result<String> {
     let tag = ReleaseTag::parse(tag)?;
     let merged = tags(merged);
@@ -22,6 +20,26 @@ fn a_stable_tag_is_its_version_on_the_stable_channel() {
     assert_eq!(tag.channel(), UpdateChannel::Stable);
     assert_eq!(tag.version(), &Version::new(0, 8, 16));
     assert_eq!(tag.to_string(), "v0.8.16");
+    assert_eq!(ReleaseTag::from_version(tag.version()).unwrap(), tag);
+}
+
+#[test]
+fn tag_lists_sort_numeric_betas_and_skip_unrelated_names() {
+    let listed = ReleaseTag::list([
+        "v0.8.18",
+        "v0.8.18-beta.12",
+        "vnext",
+        "v0.8.18-beta.3",
+        "v0.8.18-beta.12",
+        "v0.8.18-rc.1",
+    ]);
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|tag| tag.to_string())
+            .collect::<Vec<_>>(),
+        ["v0.8.18-beta.3", "v0.8.18-beta.12", "v0.8.18"]
+    );
 }
 
 #[test]
@@ -92,7 +110,7 @@ fn a_beta_builds_as_the_stable_release_before_it_and_its_number() {
     );
     let tag = ReleaseTag::parse("v0.8.17-beta.12").unwrap();
     let base = tag.beta_base(&tags(&merged)).unwrap().unwrap();
-    assert_eq!(base.tag, "v0.8.16");
+    assert_eq!(base.tag.to_string(), "v0.8.16");
 }
 
 #[test]
@@ -245,13 +263,18 @@ fn a_stable_release_notes_compare_with_the_stable_release_before_it() {
         "v0.8.17-beta.12",
         "v0.8.17",
     ]);
-    let base = |tag: &str| ReleaseTag::parse(tag).unwrap().notes_base(&merged);
+    let base = |tag: &str| {
+        ReleaseTag::parse(tag)
+            .unwrap()
+            .notes_base(&merged)
+            .map(ToString::to_string)
+    };
     assert_eq!(
         base("v0.8.17"),
-        Some("v0.8.16"),
+        Some("v0.8.16".into()),
         "a stable release skips its betas"
     );
-    assert_eq!(base("v0.8.16"), Some("v0.8.15"));
+    assert_eq!(base("v0.8.16"), Some("v0.8.15".into()));
     assert_eq!(
         base("v0.8.15"),
         None,
@@ -262,14 +285,19 @@ fn a_stable_release_notes_compare_with_the_stable_release_before_it() {
 #[test]
 fn a_beta_notes_compare_with_the_release_just_before_it() {
     let merged = tags(&["v0.8.16", "v0.8.17-beta.3", "v0.8.17-beta.12", "v0.8.17"]);
-    let base = |tag: &str| ReleaseTag::parse(tag).unwrap().notes_base(&merged);
+    let base = |tag: &str| {
+        ReleaseTag::parse(tag)
+            .unwrap()
+            .notes_base(&merged)
+            .map(ToString::to_string)
+    };
     assert_eq!(
         base("v0.8.17-beta.12"),
-        Some("v0.8.17-beta.3"),
+        Some("v0.8.17-beta.3".into()),
         "beta numbers compare as numbers, not text"
     );
-    assert_eq!(base("v0.8.17-beta.3"), Some("v0.8.16"));
-    assert_eq!(base("v0.8.18-beta.2"), Some("v0.8.17"));
+    assert_eq!(base("v0.8.17-beta.3"), Some("v0.8.16".into()));
+    assert_eq!(base("v0.8.18-beta.2"), Some("v0.8.17".into()));
 }
 
 #[test]
@@ -282,7 +310,7 @@ fn release_notes_skip_tags_that_are_not_release_tags() {
         "0.8.17",
     ]);
     let base = ReleaseTag::parse("v0.8.18").unwrap().notes_base(&merged);
-    assert_eq!(base, Some("v0.8.16"));
+    assert_eq!(base.map(ToString::to_string).as_deref(), Some("v0.8.16"));
 }
 
 #[test]

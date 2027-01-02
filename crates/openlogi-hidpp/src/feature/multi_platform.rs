@@ -12,8 +12,6 @@ use crate::{
 };
 
 bitflags::bitflags! {
-    /// Capabilities reported by `MultiPlatform`.
-    ///
     /// The values are the big-endian `u16` read from reply bytes 0-1, the way
     /// Logi Options+ 2.8 reads them (`Feature4531MultiPlatform::GetFeatureInfos`).
     /// Options+ lets software set a host platform only while `0x0200` is set
@@ -32,8 +30,6 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// Operating systems covered by a platform descriptor.
-    ///
     /// The values are the big-endian `u16` read from descriptor bytes 2-3.
     /// Logitech's documentation lists the OSes from the high bit down as
     /// webOS, iOS, macOS, Android, Chrome, Linux, Windows Embedded, Windows
@@ -168,46 +164,10 @@ pub struct HostPlatform {
     pub auto_descriptor_index: Option<u8>,
 }
 
-/// A host-platform change the device reported on its own, such as after the
-/// user pressed a platform key combination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub struct PlatformChange {
-    /// Host slot whose platform changed.
-    pub host_index: HostIndex,
-    /// Platform now selected, or `None` when undefined.
-    pub platform_index: Option<u8>,
-    /// Source of the new selection, or `None` for a value this crate does not
-    /// know.
-    pub source: Option<PlatformSource>,
-}
-
-impl PlatformChange {
-    /// Decodes an unsolicited `MultiPlatform` report.
-    ///
-    /// Logi Options+ 2.8 (`Feature4531MultiPlatform::onFeatureReport`) treats
-    /// every unsolicited report on this feature as a platform change, whatever
-    /// its function, and reads the host, platform and source from bytes 0-2.
-    /// It refuses a report shorter than three bytes, and so does this.
-    #[must_use]
-    pub fn decode(payload: &[u8]) -> Option<Self> {
-        let [host, platform, source, ..] = *payload else {
-            return None;
-        };
-        Some(Self {
-            host_index: HostIndex::from(host),
-            platform_index: optional_index(platform),
-            source: PlatformSource::try_from(source).ok(),
-        })
-    }
-}
-
 /// Implements the `MultiPlatform` / `0x4531` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x4531, version = 1)]
 pub struct MultiPlatformFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -249,11 +209,9 @@ impl MultiPlatformFeature {
         })
     }
 
-    /// Selects `platform_index` for `host` (function 3).
-    ///
-    /// Logi Options+ 2.8 sends `[host, platform]` and does not read the reply
-    /// (`Feature4531MultiPlatform::setHostPlatform`), so this does not either:
-    /// read the slot back with [`Self::get_host_platform`] to confirm it.
+    /// Function 3. Logi Options+ 2.8 sends `[host, platform]` and does not read
+    /// the reply (`Feature4531MultiPlatform::setHostPlatform`), so this does not
+    /// either: read the slot back with [`Self::get_host_platform`] to confirm it.
     pub async fn set_host_platform(
         &self,
         host: HostIndex,

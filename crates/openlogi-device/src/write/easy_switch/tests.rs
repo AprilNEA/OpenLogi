@@ -4,25 +4,22 @@ use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::DeviceRoute;
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
-/// The `0x1815` feature index on the scripted keyboard.
 const HOSTS_INDEX: u8 = 0x0c;
-/// HID++ 2.0 `InvalidFunctionId`.
 const INVALID_FUNCTION: u8 = 0x07;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// One host slot as the scripted keyboard stores it.
 #[derive(Clone)]
 struct Slot {
     /// `getHostInfo` status: 0 empty, 1 paired.
     status: u8,
-    /// `getHostInfo` bus type.
     bus: u8,
-    /// The stored name buffer, `max` bytes long.
+    /// `max` bytes long.
     name: Vec<u8>,
-    /// The name length `getHostInfo` reports.
     name_len: u8,
     /// The longest name the slot stores.
     max: u8,
@@ -56,7 +53,6 @@ impl Slot {
     }
 }
 
-/// A three-slot Easy-Switch keyboard.
 struct Keyboard {
     /// `getFeatureInfos` byte 0.
     capabilities: u8,
@@ -67,23 +63,19 @@ struct Keyboard {
     declines: Vec<u8>,
     /// A function answered with `Busy`.
     busy: Option<u8>,
-    /// Whether a name write changes the stored name.
     takes_writes: bool,
     /// A function, 3 or 7, whose replies name the next slot.
     echoes_next_slot: Option<u8>,
-    /// Whether name replies name the next chunk's offset.
     echoes_next_offset: bool,
-    /// Every name read, as `(slot, offset)`.
+    /// `(slot, offset)`.
     name_reads: Vec<(u8, u8)>,
-    /// Every OS read, by slot.
     os_reads: Vec<u8>,
-    /// Every name write, as `(slot, offset, bytes)`.
+    /// `(slot, offset, bytes)`.
     writes: Vec<(u8, u8, Vec<u8>)>,
 }
 
 /// macOS 15.2.3.
 const MACOS_15_2: [u8; 6] = [6, 15, 0, 2, 0, 3];
-/// Windows 10.0.
 const WINDOWS_10: [u8; 6] = [1, 10, 0, 0, 0, 0];
 
 impl Keyboard {
@@ -109,85 +101,79 @@ impl Keyboard {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        if request[2] == HOSTS_INDEX {
-            if self.declines.contains(&function) {
-                return Some(feature_error(request, INVALID_FUNCTION));
-            }
-            if self.busy == Some(function) {
-                return Some(feature_error(request, BUSY));
-            }
-        }
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if u16::from_be_bytes([request[4], request[5]]) == 0x1815 {
-                    payload[0] = HOSTS_INDEX;
+        let feature = Some(ScriptedFeature {
+            id: 0x1815,
+            index: HOSTS_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            if request[2] == HOSTS_INDEX {
+                if self.declines.contains(&function) {
+                    return Some(feature_error(request, INVALID_FUNCTION));
+                }
+                if self.busy == Some(function) {
+                    return Some(feature_error(request, BUSY));
                 }
             }
-            (HOSTS_INDEX, 0x00) => {
-                payload[..4].copy_from_slice(&[
-                    self.capabilities,
-                    0b1000,
-                    u8::try_from(self.slots.len()).expect("a few slots"),
-                    self.current,
-                ]);
-            }
-            (HOSTS_INDEX, 0x01) => {
-                let slot = self.slots.get(usize::from(request[4]))?;
-                payload[..6].copy_from_slice(&[
-                    request[4],
-                    slot.status,
-                    slot.bus,
-                    1,
-                    slot.name_len,
-                    slot.max,
-                ]);
-            }
-            (HOSTS_INDEX, 0x03) => {
-                let (index, offset) = (request[4], request[5]);
-                self.name_reads.push((index, offset));
-                let slot = self.slots.get(usize::from(index))?;
-                payload[0] = index + u8::from(self.echoes_next_slot == Some(0x03));
-                payload[1] = offset + 14 * u8::from(self.echoes_next_offset);
-                for (to, from) in payload[2..]
-                    .iter_mut()
-                    .zip(slot.name.iter().skip(offset.into()))
-                {
-                    *to = *from;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (HOSTS_INDEX, 0x00) => {
+                    payload[..4].copy_from_slice(&[
+                        self.capabilities,
+                        0b1000,
+                        u8::try_from(self.slots.len()).expect("a few slots"),
+                        self.current,
+                    ]);
                 }
-            }
-            (HOSTS_INDEX, 0x04) => {
-                let (index, offset) = (request[4], request[5]);
-                let bytes = request[6..20].to_vec();
-                self.writes.push((index, offset, bytes.clone()));
-                if self.takes_writes {
-                    let slot = self.slots.get_mut(usize::from(index))?;
-                    for (to, from) in slot.name.iter_mut().skip(offset.into()).zip(bytes) {
-                        *to = from;
+                (HOSTS_INDEX, 0x01) => {
+                    let slot = self.slots.get(usize::from(request[4]))?;
+                    payload[..6].copy_from_slice(&[
+                        request[4],
+                        slot.status,
+                        slot.bus,
+                        1,
+                        slot.name_len,
+                        slot.max,
+                    ]);
+                }
+                (HOSTS_INDEX, 0x03) => {
+                    let (index, offset) = (request[4], request[5]);
+                    self.name_reads.push((index, offset));
+                    let slot = self.slots.get(usize::from(index))?;
+                    payload[0] = index + u8::from(self.echoes_next_slot == Some(0x03));
+                    payload[1] = offset + 14 * u8::from(self.echoes_next_offset);
+                    for (to, from) in payload[2..]
+                        .iter_mut()
+                        .zip(slot.name.iter().skip(offset.into()))
+                    {
+                        *to = *from;
                     }
-                    // Report the whole buffer, so only the zero padding ends
-                    // the name.
-                    slot.name_len = slot.max;
                 }
+                (HOSTS_INDEX, 0x04) => {
+                    let (index, offset) = (request[4], request[5]);
+                    let bytes = request[6..20].to_vec();
+                    self.writes.push((index, offset, bytes.clone()));
+                    if self.takes_writes {
+                        let slot = self.slots.get_mut(usize::from(index))?;
+                        for (to, from) in slot.name.iter_mut().skip(offset.into()).zip(bytes) {
+                            *to = from;
+                        }
+                        // Report the whole buffer, so only the zero padding ends
+                        // the name.
+                        slot.name_len = slot.max;
+                    }
+                }
+                (HOSTS_INDEX, 0x07) => {
+                    self.os_reads.push(request[4]);
+                    let slot = self.slots.get(usize::from(request[4]))?;
+                    payload[0] = request[4] + u8::from(self.echoes_next_slot == Some(0x07));
+                    payload[1..7].copy_from_slice(&slot.os);
+                }
+                _ => return None,
             }
-            (HOSTS_INDEX, 0x07) => {
-                self.os_reads.push(request[4]);
-                let slot = self.slots.get(usize::from(request[4]))?;
-                payload[0] = request[4] + u8::from(self.echoes_next_slot == Some(0x07));
-                payload[1..7].copy_from_slice(&slot.os);
-            }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
@@ -199,7 +185,7 @@ async fn keyboard_channel(keyboard: &Arc<Mutex<Keyboard>>) -> SharedChannel {
     SharedChannel::new(
         scripted_channel(raw).await,
         DeviceRoute::Bolt {
-            receiver_uid: "BOLT".to_string(),
+            receiver_uid: "BOLT".into(),
             slot: 1,
         },
     )
@@ -213,7 +199,7 @@ fn slot(
     os: Option<HostOsInfo>,
 ) -> EasySwitchSlot {
     EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection,
         name: name.map(str::to_owned),
@@ -244,7 +230,7 @@ async fn reads_every_slot_with_its_name_and_os() {
     assert_eq!(
         hosts,
         EasySwitchHosts {
-            current: Some(1),
+            current: HostSlot::new(1),
             slots: vec![
                 slot(
                     0,
@@ -270,6 +256,22 @@ async fn reads_every_slot_with_its_name_and_os() {
     // is not asked for a name or an OS.
     assert_eq!(keyboard.name_reads, [(0, 0), (1, 0), (1, 14)]);
     assert_eq!(keyboard.os_reads, [0, 1]);
+}
+
+#[tokio::test]
+async fn a_named_slot_with_empty_status_is_paired_and_can_be_renamed() {
+    let keyboard = Arc::new(Mutex::new(Keyboard::new()));
+    keyboard.lock().expect("keyboard lock").slots[0].status = 0;
+    let shared = keyboard_channel(&keyboard).await;
+    let hosts = get_easy_switch_hosts_on(&shared).await.expect("the read");
+    assert!(hosts.slots[0].paired);
+    assert_eq!(hosts.slots[0].name.as_deref(), Some("MacBook Pro"));
+    assert!(!hosts.slots[2].paired);
+
+    let renamed = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio")
+        .await
+        .expect("a named slot can be renamed despite its status");
+    assert_eq!(renamed.slots[0].name.as_deref(), Some("Studio"));
 }
 
 #[tokio::test]
@@ -328,7 +330,7 @@ async fn a_busy_name_read_fails_the_read() {
 async fn a_rename_writes_the_whole_buffer_zero_padded_and_reads_it_back() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
-    let hosts = rename_easy_switch_host_on(&shared, 1, "  Studio ")
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(1).unwrap(), "  Studio ")
         .await
         .expect("the keyboard keeps the name");
     assert_eq!(hosts.slots[1].name.as_deref(), Some("Studio"));
@@ -350,7 +352,7 @@ async fn a_name_longer_than_one_chunk_spans_chunks() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
     let name = "Living-room-iMac-2024";
-    let hosts = rename_easy_switch_host_on(&shared, 0, name)
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), name)
         .await
         .expect("the keyboard keeps the name");
     assert_eq!(hosts.slots[0].name.as_deref(), Some(name));
@@ -367,7 +369,7 @@ async fn a_name_longer_than_one_chunk_spans_chunks() {
 async fn renaming_to_the_current_name_writes_nothing() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
-    let hosts = rename_easy_switch_host_on(&shared, 0, "MacBook Pro")
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "MacBook Pro")
         .await
         .expect("nothing to change");
     assert_eq!(hosts.slots[0].name.as_deref(), Some("MacBook Pro"));
@@ -383,7 +385,7 @@ async fn a_rename_is_checked_before_anything_is_written() {
     }));
     let shared = keyboard_channel(&read_only).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HostRenameUnsupported)
     );
     assert!(read_only.lock().expect("keyboard lock").writes.is_empty());
@@ -391,19 +393,23 @@ async fn a_rename_is_checked_before_anything_is_written() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 2, "Studio").await,
-        Err(WriteError::HostSlotEmpty { slot: 2 })
+        rename_easy_switch_host_on(&shared, HostSlot::new(2).unwrap(), "Studio").await,
+        Err(WriteError::HostSlotEmpty {
+            slot: HostSlot::new(2).unwrap()
+        })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 3, "Studio").await,
-        Err(WriteError::HostSlotEmpty { slot: 3 })
+        rename_easy_switch_host_on(&shared, HostSlot::new(3).unwrap(), "Studio").await,
+        Err(WriteError::HostSlotEmpty {
+            slot: HostSlot::new(3).unwrap()
+        })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, &"x".repeat(25)).await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), &"x".repeat(25)).await,
         Err(WriteError::HostNameRejected { max_len: 24 })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, " ").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), " ").await,
         Err(WriteError::HostNameRejected { max_len: 24 })
     );
     assert!(keyboard.lock().expect("keyboard lock").writes.is_empty());
@@ -417,7 +423,7 @@ async fn a_name_the_keyboard_does_not_keep_fails_the_rename() {
     }));
     let shared = keyboard_channel(&keyboard).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HostNameNotApplied {
             requested: "Studio".to_owned(),
             actual: Some("MacBook Pro".to_owned()),
@@ -433,7 +439,7 @@ async fn a_failed_name_write_fails_as_a_rename() {
     }));
     let shared = keyboard_channel(&keyboard).await;
     assert_matches!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HidppFeature {
             operation: HidppOperation::RenameHost,
             feature_hex: 0x1815,
@@ -492,8 +498,6 @@ async fn a_current_slot_outside_the_slots_is_no_current_slot() {
     assert_eq!(hosts.slots.len(), 3);
 }
 
-/// Reads whose replies answer another request: the name of the next slot,
-/// the next chunk of the name, and the OS of the next slot.
 #[tokio::test]
 async fn a_reply_for_another_slot_or_offset_fails_the_read() {
     let keyboards = [

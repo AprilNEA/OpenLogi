@@ -10,14 +10,11 @@ use tracing::{debug, warn};
 
 use super::poll;
 
-/// Recovery after the native event path has been quiet.
-///
-/// This is deliberately not a foreground polling cadence: every delivered
-/// native event defers it. It remains armed because native observers and event
-/// transports can miss a change without disconnecting their callback.
+/// Deliberately not a foreground polling cadence: every delivered native event
+/// defers it. It remains armed because native observers and event transports can
+/// miss a change without disconnecting their callback.
 const IDLE_RECOVERY_PERIOD: Duration = Duration::from_secs(30);
 
-/// Retry cadence only while native observer setup or health is failing.
 const OBSERVER_RETRY_PERIOD: Duration = Duration::from_secs(2);
 
 fn next_idle_recovery_deadline(now: Instant) -> Instant {
@@ -47,9 +44,8 @@ const fn idle_recovery() -> IdleRecovery {
     }
 }
 
-/// Channel item: `Some(app)` when an app is frontmost; `None` for "no
-/// foreground app" (rare on macOS — Finder is usually frontmost even when
-/// nothing else is).
+/// `None` is "no foreground app" (rare on macOS — Finder is usually frontmost
+/// even when nothing else is).
 pub type ForegroundUpdate = Option<ForegroundApp>;
 
 /// Watch foreground application changes.
@@ -78,9 +74,8 @@ pub fn spawn() -> mpsc::UnboundedReceiver<ForegroundUpdate> {
     }
 }
 
-/// The last value published to the orchestrator, used only to suppress
-/// duplicate snapshots. The native platform source, not this adapter, remains
-/// the source of truth for the current application.
+/// Used only to suppress duplicate snapshots. The native platform source, not
+/// this adapter, remains the source of truth for the current application.
 #[derive(Default)]
 struct ForegroundChanges {
     published: Option<ForegroundUpdate>,
@@ -96,11 +91,6 @@ impl ForegroundChanges {
     }
 }
 
-/// Treat native callbacks as invalidations, then read the hook crate's current
-/// application SSOT. After 30 seconds without an event, a health check and
-/// authoritative read recover from a missed event or silent observer failure.
-/// Linux first renews its observer because its active source owns the native
-/// transport and serves reads from the last event publication.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn spawn_native() -> mpsc::UnboundedReceiver<ForegroundUpdate> {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -224,7 +214,7 @@ mod tests {
     use super::*;
 
     fn app(id: &str) -> ForegroundApp {
-        ForegroundApp::unnamed(id.to_owned())
+        ForegroundApp::unnamed(id.into())
     }
 
     #[test]

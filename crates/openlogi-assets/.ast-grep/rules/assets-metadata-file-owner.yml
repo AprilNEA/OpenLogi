@@ -1,0 +1,14 @@
+id: assets-metadata-file-owner
+language: rust
+severity: error
+message: openlogi_assets::METADATA_FILES owns metadata filename precedence; reuse that list instead of defining another.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-assets/src/index.rs
+rule:
+  all:
+    - kind: array_expression
+    - regex: '"core_metadata.json"'
+    - regex: '"metadata_full.json"'
+    - regex: '"metadata.json"'

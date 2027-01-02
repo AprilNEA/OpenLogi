@@ -1,8 +1,4 @@
-//! Sidetone: a release writes the headset through the agent, nothing is
-//! saved, and the slider shows the headset's own reading.
-
 use super::fn_lock::drain;
-use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
 use crate::state::SidetoneLoad;
@@ -12,9 +8,9 @@ fn level(raw: u8) -> SidetoneLevel {
     SidetoneLevel::try_new(raw).expect("a level in range")
 }
 
-/// A direct device with the G535's capabilities: sidetone only, or none.
+/// The G535's capabilities: sidetone only.
 fn headset_inventory(sidetone: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].capabilities = Some(Capabilities {
         sidetone,
@@ -24,17 +20,9 @@ fn headset_inventory(sidetone: bool) -> DeviceInventory {
 }
 
 fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[headset_inventory(sidetone)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[headset_inventory(sidetone)])
 }
 
-/// Answer the sidetone read the state has queued, returning the route it was
-/// asked on. Every other read is left unanswered.
 fn answer_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: SidetoneLevel,
@@ -75,6 +63,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             level: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -96,11 +85,9 @@ fn a_release_is_inert_on_a_device_without_sidetone() {
     assert!(drain(&mut receiver).is_empty());
 }
 
-/// A wireless headset that is switched off keeps its dongle's route: the
-/// slider hides and a release writes nothing.
 #[test]
 fn an_offline_headset_is_not_written() {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].online = false;
     inventory.paired[0].capabilities = Some(Capabilities {
@@ -111,7 +98,7 @@ fn an_offline_headset_is_not_written() {
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     drain(&mut receiver);
     let record = state.current_record().expect("the headset is selected");
@@ -135,7 +122,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Ok(level(25)))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Ok(level(25)))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
@@ -143,7 +131,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);
@@ -157,8 +146,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(25))));
 }
 
-/// The agent changed the sidetone itself — from the menu-bar menu — and
-/// moved the headset's settings revision, so the slider reads it again.
+/// The agent changed the sidetone itself — from the menu-bar menu — and moved
+/// the headset's settings revision.
 #[gpui::test]
 fn a_moved_settings_revision_reads_the_headset_again(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = headset_state(true);
@@ -177,4 +166,57 @@ fn a_moved_settings_revision_reads_the_headset_again(cx: &mut gpui::TestAppConte
     assert_eq!(answer_read(&mut receiver, level(75)), route);
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(level(75))));
+}
+
+#[gpui::test]
+fn device_changes_fence_pending_sidetone_reads_and_write_receipts(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = headset_state(true);
+    let key = state.current_record().unwrap().device_key();
+    install(state, cx);
+    let old = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::ReadSidetone(read) => Some(read),
+            _ => None,
+        })
+        .unwrap();
+    let mut inventory = headset_inventory(true);
+    inventory.paired[0].settings_revision = 1;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory.clone()], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    answer_read(&mut receiver, level(75));
+    let _ = old.reply.send(Ok(level(10)));
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(75))));
+
+    cx.update(|cx| AppState::apply(cx, |state| state.commit_sidetone(level(40))));
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetSidetone(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    inventory.paired[0].settings_revision = 2;
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.refresh_inventories(&[inventory], &[], &AssetResolver::new(), &[])
+        });
+    });
+    cx.run_until_parked();
+    answer_read(&mut receiver, level(60));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.apply_sidetone_written(&key, write.write, Ok(level(40)))
+        });
+    });
+    cx.run_until_parked();
+    answer_read(&mut receiver, level(60));
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), Load::Ready(Arc::new(level(60))));
 }

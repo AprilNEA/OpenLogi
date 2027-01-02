@@ -60,14 +60,9 @@ pub(super) fn validate_light_command(
     match command {
         LightCommand::Power(_) if capabilities.power => Ok(()),
         LightCommand::Power(_) => Err(light_unsupported(command)),
-        LightCommand::BrightnessPercent(value) => {
+        LightCommand::BrightnessPercent(_) => {
             if capabilities.brightness.is_none() {
                 Err(light_unsupported(command))
-            } else if value > 100 {
-                Err(WriteError::InvalidLightValue {
-                    control: "brightness_percent".to_string(),
-                    value: u16::from(value),
-                })
             } else {
                 Ok(())
             }

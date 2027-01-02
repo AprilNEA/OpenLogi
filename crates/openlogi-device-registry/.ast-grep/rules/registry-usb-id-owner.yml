@@ -1,0 +1,20 @@
+id: registry-usb-id-owner
+language: rust
+severity: error
+message: Use openlogi_device_registry::UsbId for a USB vendor/product pair; keep serialized fields flat.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - all:
+        - kind: parameters
+        - regex: '\bvendor(_id)?\s*:\s*u16\s*,\s*product(_id)?\s*:\s*u16'
+    - all:
+        - pattern: 'UsbId { vendor: $X.vendor_id, product: $X.product_id }'
+        - not:
+            inside:
+              kind: function_item
+              has:
+                field: name
+                regex: '^usb_id$'
+              stopBy: end

@@ -1,9 +1,8 @@
 //! macOS Input Monitoring (TCC) status for the HID++ transport.
 //!
-//! `openlogi-hid` opens Logitech HID nodes through `IOHIDManager` (via
-//! `async-hid`), which macOS gates behind the Input Monitoring privacy
-//! permission — without it, every `IOHIDDeviceOpen` is silently denied and no
-//! HID++ device ever appears, with no error surfaced beyond a debug log.
+//! macOS gates `IOHIDManager` behind the Input Monitoring privacy permission —
+//! without it, every `IOHIDDeviceOpen` is silently denied and no HID++ device
+//! ever appears, with no error surfaced beyond a debug log.
 //!
 //! Checking never prompts; [`request_access`] is the prompting call, and it
 //! must run in this process (the agent), not the GUI — a TCC grant is scoped
@@ -32,8 +31,6 @@ mod macos {
     }
 }
 
-/// Whether this process currently holds Input Monitoring access.
-///
 /// Always `true` off macOS, where HID access has no privacy gate.
 #[must_use]
 pub fn has_access() -> bool {
@@ -43,9 +40,9 @@ pub fn has_access() -> bool {
     }
 }
 
-/// Raise the macOS Input Monitoring consent dialog if not yet determined, so
-/// this process (and not whichever process last called it) is the one listed
-/// under System Settings → Privacy & Security → Input Monitoring.
+/// Asks from this process so that it (and not whichever process last asked) is
+/// the one listed under System Settings → Privacy & Security → Input
+/// Monitoring.
 ///
 /// Blocks the calling thread until the user responds — run it off the async
 /// runtime (e.g. `tokio::task::spawn_blocking`). No-op off macOS.

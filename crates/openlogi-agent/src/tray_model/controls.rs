@@ -14,7 +14,7 @@
 use openlogi_agent_core::orchestrator::SettingError;
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    ConfigError, DeviceEditError, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
+    ConfigError, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
 };
 use openlogi_core::device::LightCapabilities;
 use openlogi_core::hid::{
@@ -25,14 +25,19 @@ use rust_i18n::t;
 
 use super::{DeviceRow, DeviceState};
 
-/// The sidetone levels the submenu offers, in percent.
+/// In percent.
 const SIDETONE_LEVELS: [u8; 5] = [0, 25, 50, 75, 100];
-/// The brightness levels the submenu offers a light, in percent of its range.
-const LIGHT_BRIGHTNESS_LEVELS: [u8; 4] = [25, 50, 75, 100];
+/// In percent of the light's range.
+const LIGHT_BRIGHTNESS_LEVELS: [openlogi_core::hid::Percent; 4] = [
+    openlogi_core::hid::Percent::clamped(25),
+    openlogi_core::hid::Percent::clamped(50),
+    openlogi_core::hid::Percent::clamped(75),
+    openlogi_core::hid::Percent::MAX,
+];
 
-/// `steps` with `current` added in its place when it falls between them, and
-/// that added value. The settings app sets values the submenu does not offer;
-/// showing one in its place keeps the checkmark on what the device holds.
+/// The settings app sets values the submenu does not offer; showing one in its
+/// place keeps the checkmark on what the device holds. The second value is the
+/// one added.
 fn with_between(steps: &[u8], current: Option<u8>) -> (Vec<u8>, Option<u8>) {
     let between = current.filter(|value| !steps.contains(value));
     let mut all = steps.to_vec();
@@ -52,12 +57,11 @@ fn with_between(steps: &[u8], current: Option<u8>) -> (Vec<u8>, Option<u8>) {
 pub struct Controls {
     /// The DPI choices, for a device with adjustable DPI.
     pub dpi: Option<DpiControl>,
-    /// Whether the device may have a SmartShift wheel, which only reading it
-    /// settles.
+    /// The device may have a SmartShift wheel, which only reading it settles.
     pub wheel: bool,
-    /// The wheel the config saved for the device's current link.
+    /// For the device's current link.
     pub saved_wheel: Option<SmartShiftStatus>,
-    /// Whether OpenLogi manages the device, for a mouse or keyboard.
+    /// `None` for a device that is neither a mouse nor a keyboard.
     pub managed: Option<bool>,
     /// Whether the keyboard has Fn lock.
     pub fn_lock: bool,
@@ -74,7 +78,6 @@ pub struct Controls {
 }
 
 impl Controls {
-    /// Whether any change is saved to apply at the next reconnect.
     fn saves_offline(&self) -> bool {
         self.dpi.is_some() || self.wheel || self.managed.is_some()
     }
@@ -83,9 +86,9 @@ impl Controls {
 /// A device's DPI choices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DpiControl {
-    /// The user's presets, in their order; empty when they set none.
+    /// In the user's order.
     pub presets: Vec<Dpi>,
-    /// The DPI the config saved for the device's current link.
+    /// For the device's current link.
     pub saved: Option<Dpi>,
 }
 
@@ -94,19 +97,17 @@ pub struct DpiControl {
 pub struct DeviceMemory {
     /// What the device last answered.
     pub reading: Reading,
-    /// Why the last change made from the menu did not take, until the
-    /// submenu has shown it.
+    /// Kept until the submenu has shown it.
     pub failure: Option<Failure>,
     phase: ReadPhase,
 }
 
-/// Whether a read of a device is under way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum ReadPhase {
     #[default]
     Idle,
-    /// A read is under way. `changed` holds the values changes from the
-    /// menu set since it began, which its answer leaves alone.
+    /// `changed` holds the values changes from the menu set since the read began,
+    /// which its answer leaves alone.
     Reading { changed: Reads },
 }
 
@@ -128,25 +129,23 @@ impl DeviceMemory {
         matches!(self.phase, ReadPhase::Reading { .. })
     }
 
-    /// Take what the read of `reads` answered. A value a change set while
-    /// it ran stays: the read may have reached the device before the change.
-    /// An answer with no read under way is not taken.
+    /// A value a change set while the read ran stays: the read may have reached the
+    /// device before the change.
     pub fn finish_reading(&mut self, reads: Reads, fresh: Reading) {
         if let ReadPhase::Reading { changed } = std::mem::take(&mut self.phase) {
-            self.reading.merge(reads.without(changed), fresh);
+            self.reading.merge(reads - changed, fresh);
         }
     }
 
-    /// Take what a change made from the menu came to: the change the device
-    /// and config took, `None` when a newer write superseded it — the next
-    /// read shows where that write left the device — or why it failed.
+    /// `None` when a newer write superseded the change: the next read shows where
+    /// that write left the device.
     pub fn changed(&mut self, outcome: Result<Option<Change>, Failure>) {
         match outcome {
             Ok(change) => {
                 if let Some(change) = change {
                     self.reading.record(change);
                     if let ReadPhase::Reading { changed } = &mut self.phase {
-                        *changed = changed.or(change.reads());
+                        *changed |= change.reads();
                     }
                 }
                 self.failure = None;
@@ -156,8 +155,8 @@ impl DeviceMemory {
     }
 }
 
-/// What the agent last read back from one device. Each value outlives the
-/// submenu it was read for, so the next opening shows it at once.
+/// Each value outlives the submenu it was read for, so the next opening shows
+/// it at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reading {
     /// Its DPI.
@@ -182,20 +181,31 @@ impl Reading {
                 *old = new;
             }
         }
-        take(reads.dpi, &mut self.dpi, fresh.dpi);
-        take(reads.wheel, &mut self.wheel, fresh.wheel);
-        take(reads.fn_lock, &mut self.fn_lock, fresh.fn_lock);
-        take(reads.backlight, &mut self.backlight, fresh.backlight);
+        take(reads.contains(Reads::DPI), &mut self.dpi, fresh.dpi);
+        take(reads.contains(Reads::WHEEL), &mut self.wheel, fresh.wheel);
         take(
-            reads.disabled_keys,
+            reads.contains(Reads::FN_LOCK),
+            &mut self.fn_lock,
+            fresh.fn_lock,
+        );
+        take(
+            reads.contains(Reads::BACKLIGHT),
+            &mut self.backlight,
+            fresh.backlight,
+        );
+        take(
+            reads.contains(Reads::DISABLED_KEYS),
             &mut self.disabled_keys,
             fresh.disabled_keys,
         );
-        take(reads.sidetone, &mut self.sidetone, fresh.sidetone);
+        take(
+            reads.contains(Reads::SIDETONE),
+            &mut self.sidetone,
+            fresh.sidetone,
+        );
     }
 
-    /// Take a change the device and config just took, so the next opening
-    /// shows it before the device is read again.
+    /// Lets the next opening show the change before the device is read again.
     pub fn record(&mut self, change: Change) {
         match change {
             Change::Dpi(dpi) => self.dpi = Read::Value(dpi),
@@ -261,78 +271,36 @@ impl<T> Read<T> {
     }
 }
 
-/// The reads a submenu asks of its device when it opens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one independent flag per HID++ read, mirroring `Reading`"
-)]
-pub struct Reads {
-    /// Its DPI.
-    pub dpi: bool,
-    /// Its SmartShift wheel.
-    pub wheel: bool,
-    /// Its Fn lock.
-    pub fn_lock: bool,
-    /// Its keyboard backlight.
-    pub backlight: bool,
-    /// Its disabled keys.
-    pub disabled_keys: bool,
-    /// Its sidetone.
-    pub sidetone: bool,
-}
-
-impl Reads {
-    /// Whether there is anything to read.
-    #[must_use]
-    pub const fn any(self) -> bool {
-        self.dpi
-            || self.wheel
-            || self.fn_lock
-            || self.backlight
-            || self.disabled_keys
-            || self.sidetone
-    }
-
-    /// The reads in either.
-    const fn or(self, other: Self) -> Self {
-        Self {
-            dpi: self.dpi || other.dpi,
-            wheel: self.wheel || other.wheel,
-            fn_lock: self.fn_lock || other.fn_lock,
-            backlight: self.backlight || other.backlight,
-            disabled_keys: self.disabled_keys || other.disabled_keys,
-            sidetone: self.sidetone || other.sidetone,
-        }
-    }
-
-    /// These reads, except those in `other`.
-    const fn without(self, other: Self) -> Self {
-        Self {
-            dpi: self.dpi && !other.dpi,
-            wheel: self.wheel && !other.wheel,
-            fn_lock: self.fn_lock && !other.fn_lock,
-            backlight: self.backlight && !other.backlight,
-            disabled_keys: self.disabled_keys && !other.disabled_keys,
-            sidetone: self.sidetone && !other.sidetone,
-        }
+bitflags::bitflags! {
+    /// The reads a submenu asks of its device when it opens.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Reads: u8 {
+        /// Its DPI.
+        const DPI = 1 << 0;
+        /// Its SmartShift wheel.
+        const WHEEL = 1 << 1;
+        /// Its Fn lock.
+        const FN_LOCK = 1 << 2;
+        /// Its keyboard backlight.
+        const BACKLIGHT = 1 << 3;
+        /// Its disabled keys.
+        const DISABLED_KEYS = 1 << 4;
+        /// Its sidetone.
+        const SIDETONE = 1 << 5;
     }
 }
 
 impl Change {
-    /// The read whose value this change sets.
     fn reads(self) -> Reads {
-        let mut reads = Reads::default();
         match self {
-            Self::Dpi(_) => reads.dpi = true,
-            Self::Wheel(_) => reads.wheel = true,
-            Self::FnLock(_) => reads.fn_lock = true,
-            Self::Backlight(_) => reads.backlight = true,
-            Self::DisabledKeys(_) => reads.disabled_keys = true,
-            Self::Sidetone(_) => reads.sidetone = true,
-            Self::Managed(_) | Self::Light(_) => {}
+            Self::Dpi(_) => Reads::DPI,
+            Self::Wheel(_) => Reads::WHEEL,
+            Self::FnLock(_) => Reads::FN_LOCK,
+            Self::Backlight(_) => Reads::BACKLIGHT,
+            Self::DisabledKeys(_) => Reads::DISABLED_KEYS,
+            Self::Sidetone(_) => Reads::SIDETONE,
+            Self::Managed(_) | Self::Light(_) => Reads::empty(),
         }
-        reads
     }
 }
 
@@ -349,7 +317,7 @@ pub enum Change {
     FnLock(bool),
     /// Change the keyboard backlight.
     Backlight(BacklightChange),
-    /// Disable exactly these keys and save them.
+    /// Disables exactly these keys.
     DisabledKeys(DisableKeysMask),
     /// Set the sidetone.
     Sidetone(SidetoneLevel),
@@ -364,8 +332,7 @@ pub enum Entry {
     Header(String),
     /// A line that only informs.
     Note(String),
-    /// An item with a checkmark or none. Clicking makes `change`; an item
-    /// with none is greyed out.
+    /// An item with no `change` is greyed out.
     Choice {
         /// What it says.
         title: String,
@@ -388,12 +355,9 @@ pub enum Entry {
 /// Why a change made from the menu did not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// Another writer saved `config.toml` since it was read, so nothing was
-    /// saved. Trying again reads the new file.
+    /// Another writer saved `config.toml` since it was read. Trying again reads the
+    /// new file.
     Conflict,
-    /// The device's current link has its own value for the setting, which
-    /// a device-wide value would not replace.
-    LinkOverride,
     /// The device did not take the change, or did not answer.
     Device,
     /// The change was not saved for another reason.
@@ -407,7 +371,6 @@ impl Failure {
     #[must_use]
     pub fn of(error: &SettingError) -> Self {
         match error {
-            SettingError::Refused(DeviceEditError::LinkOverride) => Self::LinkOverride,
             SettingError::NotSaved(ConfigError::Conflict { .. }) => Self::Conflict,
             SettingError::UnknownDevice(_) | SettingError::Write(_) => Self::Device,
             SettingError::Refused(_) | SettingError::NotSaved(_) => Self::NotSaved,
@@ -420,7 +383,6 @@ impl Failure {
     pub fn text(self) -> String {
         match self {
             Self::Conflict => t!("tray.change_conflict"),
-            Self::LinkOverride => t!("tray.change_link_override"),
             Self::Device => t!("tray.change_device_failed"),
             Self::NotSaved => t!("tray.change_not_saved"),
             Self::NotReloaded => t!("tray.change_not_reloaded"),
@@ -429,14 +391,12 @@ impl Failure {
     }
 }
 
-/// Which of the three wheel behaviours `status` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wheel {
     /// Ratchet that releases into free spin past a speed.
     SmartShift,
     /// Ratchet that never releases.
     Ratchet,
-    /// Free spin.
     Free,
 }
 
@@ -451,9 +411,7 @@ impl Wheel {
         }
     }
 
-    /// `status` turned into this behaviour, keeping its torque and the speed
-    /// SmartShift releases at — or the default speed, when `status` has none
-    /// a config can hold.
+    /// Falls back on the default speed when `status` has none a config can hold.
     fn from(self, status: SmartShiftStatus) -> SmartShiftStatus {
         let status = SmartShiftStatus {
             auto_disengage: match status.auto_disengage {
@@ -495,7 +453,6 @@ impl Wheel {
     }
 }
 
-/// What a key is called in the menu.
 fn key_title(key: DisableKey) -> String {
     match key {
         DisableKey::CapsLock => t!("keyboard.caps_lock"),
@@ -521,14 +478,18 @@ impl DeviceRow {
             return Reads::default();
         }
         let controls = &self.controls;
-        Reads {
-            dpi: controls.dpi.is_some(),
-            wheel: controls.wheel,
-            fn_lock: controls.fn_lock,
-            backlight: controls.backlight,
-            disabled_keys: controls.disable_keys,
-            sidetone: controls.sidetone,
+        let mut reads = Reads::empty();
+        for (read, supported) in [
+            (Reads::DPI, controls.dpi.is_some()),
+            (Reads::WHEEL, controls.wheel),
+            (Reads::FN_LOCK, controls.fn_lock),
+            (Reads::BACKLIGHT, controls.backlight),
+            (Reads::DISABLED_KEYS, controls.disable_keys),
+            (Reads::SIDETONE, controls.sidetone),
+        ] {
+            reads.set(read, supported);
         }
+        reads
     }
 
     /// The items its submenu offers, as what the tray remembers of the
@@ -565,19 +526,17 @@ impl DeviceRow {
         entries
     }
 
-    /// `change` to a setting the config saves, which changes while the
-    /// device is offline too.
+    /// For a setting the config saves, which changes while the device is offline
+    /// too.
     fn saved(&self, change: Change) -> Option<Change> {
         self.route.is_some().then_some(change)
     }
 
-    /// `change` to a setting only the device holds, which needs it online.
+    /// For a setting only the device holds, which needs it online.
     fn live(&self, change: Change) -> Option<Change> {
         (self.route.is_some() && self.online()).then_some(change)
     }
 
-    /// The lines that say why the last change did not take, that changes
-    /// wait for a reconnect, or how reading the device went.
     fn status(&self, memory: &DeviceMemory) -> Vec<Entry> {
         let reading = &memory.reading;
         let mut status = Vec::new();
@@ -588,14 +547,16 @@ impl DeviceRow {
             status.push(Entry::Note(t!("tray.offline_changes_saved").into_owned()));
         }
         let reads = self.reads();
-        // What each read the submenu asks for last answered.
         let answers = [
-            (reads.dpi, reading.dpi.state()),
-            (reads.wheel, reading.wheel.state()),
-            (reads.fn_lock, reading.fn_lock.state()),
-            (reads.backlight, reading.backlight.state()),
-            (reads.disabled_keys, reading.disabled_keys.state()),
-            (reads.sidetone, reading.sidetone.state()),
+            (reads.contains(Reads::DPI), reading.dpi.state()),
+            (reads.contains(Reads::WHEEL), reading.wheel.state()),
+            (reads.contains(Reads::FN_LOCK), reading.fn_lock.state()),
+            (reads.contains(Reads::BACKLIGHT), reading.backlight.state()),
+            (
+                reads.contains(Reads::DISABLED_KEYS),
+                reading.disabled_keys.state(),
+            ),
+            (reads.contains(Reads::SIDETONE), reading.sidetone.state()),
         ];
         if memory.reading_now() && answers.contains(&(true, Read::Unread)) {
             status.push(Entry::Note(t!("tray.reading").into_owned()));
@@ -701,8 +662,8 @@ impl DeviceRow {
         group
     }
 
-    /// The keys the keyboard can disable, each toggled alone. Which keys it
-    /// can is the keyboard's to say, so the group waits for a reading.
+    /// Which keys it can disable is the keyboard's to say, so the group waits for a
+    /// reading.
     fn disabled_keys_group(&self, reading: &Reading) -> Vec<Entry> {
         let Read::Value(keys) = reading.disabled_keys else {
             return Vec::new();
@@ -753,8 +714,7 @@ impl DeviceRow {
         group
     }
 
-    /// A light's power, brightness and colour temperature, which change only
-    /// while it is online and read back.
+    /// These change only while the light is online and read back.
     fn light_groups(&self, capabilities: LightCapabilities) -> Vec<Vec<Entry>> {
         let light = match &self.state {
             DeviceState::Light(light) if self.route.is_some() => Some(*light),

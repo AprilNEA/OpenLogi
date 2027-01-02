@@ -1,16 +1,10 @@
-//! Implements the `AdcMeasurement` feature (ID `0x1F20`) that reports a
-//! device's battery as a measured voltage plus a link/charging flags byte.
+//! Implements the `AdcMeasurement` feature (ID `0x1F20`).
 //!
 //! Wireless G-series headsets expose `0x1F20` and none of `0x1000` / `0x1001`
 //! / `0x1004` (verified on a G733; the Linux kernel reads a G935 the same
 //! way), so without this feature the inventory probe finds no battery source
 //! for them. Like `BatteryVoltage` (`0x1001`) the feature reports no
 //! percentage — callers estimate one from the voltage.
-//!
-//! `getAdcMeasurement` (function `0`) reads the battery. The firmware also
-//! broadcasts the same payload unsolicited as event `0` when the reading or
-//! the link changes, which
-//! [`AdcMeasurementFeature::is_status_broadcast`] recognizes.
 //!
 //! The wire layout is not in a public Logitech spec: the voltage as a
 //! big-endian millivolt `u16` followed by one flags byte was
@@ -30,14 +24,11 @@ use crate::{
 #[derive(Feature)]
 #[creatable(id = 0x1f20, version = 0)]
 pub struct AdcMeasurementFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl AdcMeasurementFeature {
-    /// Whether an unsolicited message with `function_id` is this feature's
-    /// status broadcast (event `0`), sent when the reading or the link
-    /// changes.
+    /// Event `0`, sent when the reading or the link changes.
     ///
     /// Deliberately independent of the payload: the broadcast announces a
     /// change even when its flags value is one [`AdcMeasurement::from_wire`]
@@ -48,8 +39,7 @@ impl AdcMeasurementFeature {
         function_id == 0
     }
 
-    /// Reads the measured battery voltage and link/charging state (function
-    /// `0`, `getAdcMeasurement`).
+    /// Function `0`, `getAdcMeasurement`.
     ///
     /// A `LogitechInternal` (`0x05`) error answer is [`AdcMeasurement::Unlinked`]:
     /// a G733 dongle whose headset is switched off answers that instead of a
@@ -65,15 +55,12 @@ impl AdcMeasurementFeature {
     }
 }
 
-/// A reading from the `0x1F20` `getAdcMeasurement` function, or its event `0`
-/// broadcast.
+/// A reading from `getAdcMeasurement` or its event `0` broadcast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum AdcMeasurement {
-    /// The battery-powered end is not linked — flags bit `0` clear, or the
-    /// `LogitechInternal` error a G733 dongle answers while its headset is
-    /// off — so there is no reading.
+    /// Flags bit `0` clear, or the `LogitechInternal` error: there is no reading.
     Unlinked,
     /// A live battery reading.
     Linked {
@@ -85,8 +72,7 @@ pub enum AdcMeasurement {
 }
 
 impl AdcMeasurement {
-    /// Decodes a `getAdcMeasurement` response payload: voltage as a big-endian
-    /// millivolt `u16` in bytes `0`–`1`, the flags in byte `2`.
+    /// Decodes a `getAdcMeasurement` response payload.
     ///
     /// # Errors
     ///
@@ -124,7 +110,6 @@ mod tests {
     use super::{AdcChargingStatus, AdcMeasurement};
     use crate::protocol::v20::Hidpp20Error;
 
-    /// Builds a 16-byte payload from the 3 meaningful bytes.
     fn payload(voltage_mv: u16, flags: u8) -> [u8; 16] {
         let mut payload = [0; 16];
         payload[..2].copy_from_slice(&voltage_mv.to_be_bytes());

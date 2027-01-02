@@ -1,22 +1,18 @@
-//! How the light watcher schedules its watches. What a watched light reports
-//! is covered at the device layer, next to the HID++ `0x1990` light fixture.
 use std::sync::Arc;
 use std::time::Duration;
 
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::replay::{
     NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode, ReplayTopology,
 };
-use openlogi_hid::{
-    DeviceRoute, LITRA_GLOW_PRODUCT_ID, LitraModel, NodeId, NodeInfo, device_io_channel,
-};
+use openlogi_hid::{DeviceRoute, LITRA_GLOW_PRODUCT_ID, NodeId, NodeInfo, device_io_channel};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::{LightEvent, ManagerCompletion, WatchedLight, manage};
 use crate::hardware::HardwareContext;
 
-/// A manager running in the test's runtime, so paused time drives its
-/// retries.
+/// The manager runs in the test's runtime, so paused time drives its retries.
 struct Running {
     backend: Arc<ReplayBackend>,
     node: NodeId,
@@ -28,18 +24,19 @@ struct Running {
 }
 
 impl Running {
-    /// Watch one Litra Glow whose HID++ open has `outcome`. `serial` must be
-    /// unique per test: the raw-only answer is remembered per node.
+    /// `serial` must be unique per test: the raw-only answer is remembered per
+    /// node.
     fn start(serial: &str, outcome: OpenOutcome) -> Self {
         let node = NodeId::from(format!("light-watcher-{serial}"));
         let topology = ReplayTopology {
             nodes: vec![ReplayNode {
                 info: NodeInfo {
                     id: node.clone(),
-                    vendor_id: 0x046d,
-                    product_id: LITRA_GLOW_PRODUCT_ID,
-                    usage_page: 0xff43,
-                    usage_id: 0x0202,
+                    usb: UsbId::logitech(LITRA_GLOW_PRODUCT_ID),
+                    usage: HidUsage {
+                        page: 0xff43,
+                        id: 0x0202,
+                    },
                     name: "Watched Litra Glow".to_string(),
                     manufacturer: Some("Logitech".to_string()),
                     serial_number: Some(serial.to_string()),
@@ -63,7 +60,6 @@ impl Running {
                 usage_id: 0x0202,
                 identity: format!("serial:{}", serial.to_ascii_lowercase()),
             },
-            model: LitraModel::Glow,
         };
         let (_, device_io) = device_io_channel();
         let hardware = HardwareContext::injected(backend.clone(), device_io);
@@ -92,8 +88,8 @@ impl Running {
         self.lights.send_replace(Arc::new(lights));
     }
 
-    /// Stop the manager. None of these lights answers over HID++, so none
-    /// may have reported anything.
+    /// None of these lights answers over HID++, so none may have reported
+    /// anything.
     async fn stop(mut self) {
         let _ = self.stop.send(());
         let completion = self.manager.await.expect("the manager does not panic");
@@ -110,7 +106,6 @@ async fn a_light_reached_only_raw_is_asked_once() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(running.opens(), 1);
 
-    // The same light published again is not asked again.
     running.publish(vec![running.light.clone()]);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(running.opens(), 1);

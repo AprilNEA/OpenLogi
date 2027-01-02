@@ -20,3 +20,32 @@ pub mod receiver;
 
 /// Logitech's USB/Bluetooth vendor ID.
 pub const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// A USB vendor and product identity, with named components at API boundaries.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct UsbId {
+    /// USB vendor ID.
+    pub vendor: u16,
+    /// USB product ID within the vendor's namespace.
+    pub product: u16,
+}
+
+impl UsbId {
+    /// A product in Logitech's USB vendor namespace.
+    #[must_use]
+    pub const fn logitech(product: u16) -> Self {
+        Self {
+            vendor: LOGITECH_VENDOR_ID,
+            product,
+        }
+    }
+}
+
+/// A HID collection's usage, with its ID scoped to its usage page.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HidUsage {
+    /// HID usage page.
+    pub page: u16,
+    /// HID usage ID within the page.
+    pub id: u16,
+}

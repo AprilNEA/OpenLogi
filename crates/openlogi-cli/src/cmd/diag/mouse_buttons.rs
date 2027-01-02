@@ -1,5 +1,5 @@
-//! `openlogi diag mouse-buttons` — print which HID++ `0x8110` slot each
-//! button of a G-series mouse lands on, the data a `GamingLayout` needs.
+//! A `GamingLayout` needs the HID++ `0x8110` slot each button of a G-series
+//! mouse lands on.
 
 use std::fmt;
 use std::time::Duration;
@@ -79,8 +79,7 @@ pub async fn run(args: MouseButtonsArgs) -> Result<()> {
     Ok(())
 }
 
-/// The slots a spy mask holds, with the G number G HUB prints for each:
-/// slot `n` is `G{n + 1}`.
+/// G HUB prints slot `n` as `G{n + 1}`.
 struct HeldSlots(u16);
 
 impl fmt::Display for HeldSlots {

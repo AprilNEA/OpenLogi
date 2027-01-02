@@ -20,22 +20,13 @@ use tracing::trace;
 
 use super::{
     AbandonedReply, ChannelError, HidppMessage, RequestOutcome, STALE_REPLY_GRACE,
-    observation::RequestObservation,
+    message::CorrelationKey, observation::RequestObservation,
 };
 use crate::sync::lock;
 
 #[cfg(test)]
 mod tests;
 
-/// The bytes every reply is matched on before any predicate runs: device
-/// index, feature index (HID++1.0: sub id), and function/software id
-/// (HID++1.0: register address) — the first three payload bytes of every
-/// report, on both report kinds. Two requests that share them get replies
-/// nothing on the wire can tell apart.
-type CorrelationKey = (u8, u8, u8);
-
-/// Every correlation key that is not free, plus the requests parked until
-/// theirs is.
 #[derive(Default)]
 pub(super) struct PendingQueue {
     /// Each held key with its state, in the order it entered that state —
@@ -51,34 +42,24 @@ pub(super) struct PendingQueue {
     key_waiters: Vec<oneshot::Sender<()>>,
 }
 
-/// A key the queue holds: the request it was taken for, and where in its
-/// lifecycle it is.
 struct HeldKey {
     correlation: Correlation,
     state: KeyState,
 }
 
-/// How a request's replies are recognised. A key keeps this from the request
-/// that took it for as long as it is held.
+/// A key keeps this from the request that took it for as long as it is held.
 struct Correlation {
-    /// The header bytes the replies carry.
     key: CorrelationKey,
 
     /// The request as sent, so a byte-identical re-ask that asks to adopt
     /// the outstanding replies can be recognised.
     request: HidppMessage,
 
-    /// The predicate that has to match for an incoming message to be
-    /// classified as a reply.
     response_predicate: Box<dyn Fn(&HidppMessage) -> bool + Send>,
 }
 
-/// Where a held key is in its lifecycle. A key the queue does not hold is
-/// free.
+/// A key the queue does not hold is free. A held key changes state when:
 ///
-/// Every transition is a [`PendingQueue`] method:
-///
-/// - free → in flight: a request registers ([`PendingQueue::try_register`]).
 /// - in flight → free: its reply lands with nothing more owed
 ///   ([`PendingQueue::resolve`]).
 /// - in flight → stale: the requester gives up — a timeout, a cancellation,
@@ -87,25 +68,17 @@ struct Correlation {
 /// - stale → in flight: a byte-identical re-ask under
 ///   [`AbandonedReply::AdoptIdentical`] adopts the owed replies
 ///   ([`PendingQueue::try_register`]).
-/// - stale → stale: one of several owed replies is discarded
-///   ([`PendingQueue::resolve`]).
 /// - stale → free: the last owed reply is discarded
 ///   ([`PendingQueue::resolve`]), or the grace runs out
 ///   ([`PendingQueue::try_register`] prunes it).
 enum KeyState {
-    /// A registered request awaits its reply.
     InFlight(InFlight),
-    /// No request waits for the replies with this key, but some are still
-    /// owed.
     Stale(Stale),
 }
 
-/// The in-flight state: the request awaiting the reply.
 struct InFlight {
-    /// Unique ID used to find this request when its waiter goes away.
     id: u64,
 
-    /// Hands the reply to the waiting request.
     sender: oneshot::Sender<HidppMessage>,
 
     /// Replies still owed to earlier, abandoned sends of this same request,
@@ -115,62 +88,47 @@ struct InFlight {
     extra_replies: usize,
 }
 
-/// The stale state: replies owed to a request nobody waits for any more.
+/// Replies owed to a request nobody waits for any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stale {
-    /// How many replies are still owed: one per time the request went out
-    /// unanswered.
+    /// One per time the request went out unanswered.
     outstanding: NonZeroUsize,
 
-    /// When the key is given up on even without them.
     expires: Instant,
 }
 
-/// A request asking to take its key; registering it puts the key in flight.
 struct Registration {
     id: u64,
     correlation: Correlation,
 
-    /// What to do about replies still owed to an abandoned request with the
-    /// same header.
     abandoned: AbandonedReply,
 
     sender: oneshot::Sender<HidppMessage>,
 }
 
-/// What a request that could not register has to wait for.
 #[derive(Debug, PartialEq, Eq)]
 enum Wait {
-    /// A pending request with the same key; until it leaves the queue.
     InFlight,
-    /// An abandoned request's replies with this key are still outstanding;
-    /// until they are discarded, or the given instant at the latest.
+    /// Until the outstanding replies are discarded, or the given instant at the
+    /// latest.
     Stale(Instant),
 }
 
-/// What an incoming report was to the pending requests.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolution {
-    /// The reply of the in-flight request with this ID, now handed to it.
+    /// The ID of the in-flight request the reply was handed to.
     Answered(u64),
     /// A reply still owed to an abandoned request, discarded.
     Discarded,
-    /// Nothing a request of this channel waits for or is owed.
     Unmatched,
 }
 
 impl PendingQueue {
-    /// Registers `registration` if nothing holds its key as of `now`, else
-    /// hands it back with what it is waiting for. Prunes stale keys whose
-    /// grace has passed.
-    ///
     /// A stale key blocks whatever the new request's bytes are: byte equality
     /// with the abandoned request does not by itself make the outstanding
     /// replies its answer, since a write may have gone between the two asks.
-    /// Only a request that asks to ([`AbandonedReply::AdoptIdentical`]) and
-    /// is byte-identical registers at once and adopts them — it is answered
-    /// by whichever reply comes first, and the rest stay owed (see
-    /// [`InFlight::extra_replies`]).
+    /// Only a request that asks to ([`AbandonedReply::AdoptIdentical`]) and is
+    /// byte-identical registers at once and adopts them.
     fn try_register(
         &mut self,
         registration: Registration,
@@ -201,11 +159,9 @@ impl PendingQueue {
         Ok(())
     }
 
-    /// Gives up on the request with `id`, if it is still awaiting its reply:
-    /// it leaves the queue but its key stays stale for [`STALE_REPLY_GRACE`],
-    /// so the reply — should it still come — is discarded rather than handed
-    /// to the next request with that key. Wakes parked requests so they
-    /// re-check what they are waiting for.
+    /// The key stays stale for [`STALE_REPLY_GRACE`], so the reply — should it
+    /// still come — is discarded rather than handed to the next request with
+    /// that key.
     ///
     /// A request whose write failed is abandoned the same way. The transport's
     /// error does not say whether the report left —
@@ -237,10 +193,6 @@ impl PendingQueue {
         self.wake_key_waiters();
     }
 
-    /// Resolves an incoming report: the reply of the oldest in-flight request
-    /// that accepts it, or else an owed reply to the oldest stale key that
-    /// accepts it, discarded. Discarding the last owed reply is what frees a
-    /// stale key's header for the next request.
     pub(super) fn resolve(&mut self, reply: HidppMessage, now: Instant) -> Resolution {
         let accepts = |held: &HeldKey| (held.correlation.response_predicate)(&reply);
         // Each predicate runs at most once: in-flight keys first, then only
@@ -294,7 +246,6 @@ impl PendingQueue {
         resolution
     }
 
-    /// How many requests are awaiting their reply.
     pub(super) fn in_flight_count(&self) -> usize {
         self.keys
             .iter()
@@ -302,7 +253,6 @@ impl PendingQueue {
             .count()
     }
 
-    /// How many keys are stale.
     #[cfg(test)]
     pub(super) fn stale_count(&self) -> usize {
         self.keys
@@ -335,22 +285,20 @@ impl PendingQueue {
 }
 
 impl KeyState {
-    /// Whether the key is stale and its grace has passed as of `now`.
     fn expired(&self, now: Instant) -> bool {
         matches!(self, Self::Stale(stale) if stale.expires <= now)
     }
 }
 
 impl InFlight {
-    /// The stale state an abandoned request leaves its key in: its own reply
-    /// is owed, plus any it had adopted from earlier abandoned sends of the
-    /// same request.
+    /// Its own reply is owed, plus any it had adopted from earlier abandoned
+    /// sends of the same request.
     fn abandoned(&self, now: Instant) -> Stale {
         Stale::owing(NonZeroUsize::MIN.saturating_add(self.extra_replies), now)
     }
 
-    /// Hands `reply` to the waiting request, and returns the stale state the
-    /// key stays in while adopted replies are still owed.
+    /// Returns the stale state the key stays in while adopted replies are still
+    /// owed.
     fn answer(self, reply: HidppMessage, now: Instant) -> Option<Stale> {
         // The waiter may have given up meanwhile; the reply is consumed
         // either way.
@@ -360,8 +308,7 @@ impl InFlight {
 }
 
 impl Stale {
-    /// A key owing `outstanding` replies, kept for the grace from `now` —
-    /// the one place a stale key's expiry is decided.
+    /// The one place a stale key's expiry is decided.
     fn owing(outstanding: NonZeroUsize, now: Instant) -> Self {
         Self {
             outstanding,
@@ -369,8 +316,7 @@ impl Stale {
         }
     }
 
-    /// The state once one owed reply has been discarded, or `None` when that
-    /// was the last.
+    /// `None` when that was the last owed reply.
     fn discard_one(self) -> Option<Self> {
         NonZeroUsize::new(self.outstanding.get() - 1).map(|outstanding| Self {
             outstanding,
@@ -380,13 +326,10 @@ impl Stale {
 }
 
 impl Registration {
-    /// Whether this request takes the replies owed under `held` as its own.
     fn adopts(&self, held: &Correlation) -> bool {
         self.abandoned == AbandonedReply::AdoptIdentical && held.request == self.correlation.request
     }
 
-    /// Puts the key in flight for this request, taking over the replies
-    /// still owed under `adopted`, if any.
     fn register(self, adopted: Option<Stale>) -> HeldKey {
         HeldKey {
             correlation: self.correlation,
@@ -399,8 +342,6 @@ impl Registration {
     }
 }
 
-/// One registered request and the receiver waiting for its response.
-///
 /// Dropping this value unregisters the request, including when an outer async
 /// deadline cancels [`HidppChannel::send_with_timeout`] during its write.
 ///
@@ -412,13 +353,8 @@ pub(super) struct PendingRequest {
 }
 
 impl PendingRequest {
-    /// Registers the request once nothing holds its `key`: no pending request
-    /// shares it, and no abandoned request's reply with it is still expected.
-    ///
-    /// Until then the request is parked and woken each time the queue changes
-    /// — and, while the key is merely stale, at the end of the grace at the
-    /// latest. The check and the registration happen under one lock, so two
-    /// parked requests woken together cannot both slip in.
+    /// The check and the registration happen under one lock, so two parked
+    /// requests woken together cannot both slip in.
     pub(super) async fn register_when_key_free(
         id: u64,
         pending_messages: Arc<Mutex<PendingQueue>>,
@@ -457,11 +393,15 @@ impl PendingRequest {
                 queue.key_waiters.push(wake);
                 (parked, stale_until)
             };
-            let (dev, feat, func) = key;
+            let CorrelationKey {
+                device: dev,
+                feature: feat,
+                function: func,
+            } = key;
             match stale_until {
                 None => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat, func, "hidpp request parked — same header in flight"
                     );
                     // A dropped waker only means the queue changed; re-check
@@ -470,7 +410,7 @@ impl PendingRequest {
                 }
                 Some(expires) => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat,
                         func,
                         "hidpp request parked — replies with its header are still outstanding"

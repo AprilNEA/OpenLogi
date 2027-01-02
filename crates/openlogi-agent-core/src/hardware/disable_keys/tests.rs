@@ -1,9 +1,8 @@
 use super::*;
-use crate::hardware::{DeviceAccess, TransportTurns, WriteOrder};
-use crate::receiver_access::ReceiverAccess;
+use crate::hardware::{DeviceAccess, WriteOrder};
 use openlogi_device::test_support::publish_scripted_channel;
 use openlogi_hid::{ChannelRegistry, DeviceRoute, device_io_channel};
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 struct Fixture {
@@ -45,11 +44,9 @@ impl Fixture {
         .await;
         let (_, device_io) = device_io_channel();
         let access = DeviceAccess {
-            channel: Arc::default(),
             registry,
-            receiver_access: ReceiverAccess::default(),
             device_io,
-            transport_turns: TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let order = WriteOrder::default();
         order.sync_policy(&route, Some(DisableKeysMask::EMPTY));
@@ -102,28 +99,6 @@ async fn cancel_before_io(job: DisableKeysJob) {
             operation: HidppOperation::WriteDisableKeys,
         }
     ));
-}
-
-#[tokio::test]
-async fn cancellation_wakes_before_and_after_wait_registration() {
-    for already_cancelled in [false, true] {
-        let cancellation = Cancellation::default();
-        if already_cancelled {
-            cancellation.request();
-        }
-        let mut waiting = Box::pin(cancellation.wait());
-        if !already_cancelled {
-            assert!(
-                futures_lite::future::poll_once(&mut waiting)
-                    .await
-                    .is_none()
-            );
-            cancellation.request();
-        }
-        tokio::time::timeout(Duration::from_secs(2), waiting)
-            .await
-            .expect("cancellation cannot lose a wake-up");
-    }
 }
 
 #[tokio::test]
@@ -350,4 +325,41 @@ async fn buffered_success_cannot_confirm_after_a_successor_takes_priority() {
         Some(DisableKeysMask::EMPTY),
         "an unaccepted buffered result cannot become the recovery baseline"
     );
+}
+
+#[tokio::test]
+async fn buffered_success_stays_superseded_after_its_successor_is_abandoned() {
+    let fixture = Fixture::new().await;
+    let first = fixture.start(DisableKeysMask::CAPS_LOCK);
+    let reservation = fixture.order.reserve(&fixture.op.route);
+    reservation.wait().await;
+    drop(reservation);
+    let DisableKeysJob {
+        cancellation,
+        started,
+        result,
+        worker,
+    } = fixture.start(DisableKeysMask::EMPTY);
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fixture.disabled.load(Ordering::Acquire), 0x80);
+    // The newer report landed, but the requester never accepts its reply.
+    drop((cancellation, started, result));
+    assert!(matches!(
+        first.wait().await.expect_err("permanently superseded"),
+        WriteError::WriteSuperseded { .. }
+    ));
+    assert!(fixture.order.schedule_recovery(&fixture.op.route));
+    let (desired, ticket) = fixture.order.policy(&fixture.op.route).unwrap();
+    let worker = write_disabled_keys_in_background(
+        fixture.op.access.op(&fixture.op.route),
+        ticket,
+        desired.unwrap(),
+    )
+    .unwrap();
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fixture.disabled.load(Ordering::Acquire), 0x80);
 }

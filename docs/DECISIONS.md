@@ -4,6 +4,41 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: The macOS injector posts its own events through one type
+
+Each helper that posted a key, click, or scroll used to create, tag, and post
+its `CGEvent` by hand, so a call site could miss the tag the hook skips our
+events by, or the autorelease pool (#2893). `SyntheticEvent` now does all of it.
+
+- **A press goes out only with its release.** Clicks and system hotkeys are
+  built as a pair. If macOS cannot create one of the two events, the whole
+  action is dropped: a lost click does less harm than a button or key that
+  stays down.
+- **Not covered: Space switches and media keys.** They need `objc2` types that
+  the `core-graphics` crate cannot express, and they already post inside a pool.
+
+## 2026-12: The MSI restarts the agent it stopped
+
+On Windows a downloaded update used to install only through **Restart to
+Update**; closing the window dropped it, and the next launch downloaded it
+again. The engine now installs on quit, as Sparkle does on macOS. The MSI
+terminates the agent to replace it, and after an install on quit no GUI is left
+to start a new one, so remapping would stop until the next login or GUI start.
+
+- **The installer starts the agent, not the updater.** Whoever stops the agent
+  brings it back. That also covers silent upgrades with msiexec, which had the
+  same gap.
+- **On every upgrade at reduced UI, even if the agent was not running.** The
+  package cannot tell: `RemoveExistingProducts` runs before its own
+  `CloseApplication`, so the old package has already terminated the agent.
+  In-app updates always have one running. A silent upgrade after the tray's Quit
+  starts it again, which is the lesser harm.
+- **Not at full UI.** There the final page's **Launch OpenLogi** checkbox is the
+  user's answer.
+- **Rejected: `RemoveExistingProducts` after `InstallInitialize`**, to look for
+  the agent first. Windows Installer allows no scripted action before it there,
+  and `CloseApplication` schedules one.
+
 ## 2026-11: Every deliberate exit of the agent quits the GUI
 
 The agent is OpenLogi's lifetime: it is the always-on process, the GUI is
@@ -68,11 +103,14 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   capture must not cost it the ones it does. An already-native table costs one
   read per control and no write. The first request the device leaves
   unanswered ends the pass; the next arm tries again.
-- **Nothing is diverted until every `0x1b04` read is done.** A session has no
-  listener for diverted input and hears no stop until it is armed, so a press
-  between a divert and the end of arming is lost, and a quit there leaks. The
-  spec's controls are therefore read first, the rest of the table is released
-  next, and the diverts follow back to back.
+- **Nothing is diverted until every `0x1b04` read is done.** From the first
+  divert until it is armed, a session has no listener for diverted input and
+  hears no stop, so a press there is lost and a quit there leaks. The spec's
+  controls are therefore read first, the rest of the table is released next,
+  and the diverts follow back to back. Before the first divert, a stop ends
+  the session at the next read: nothing is diverted yet, and a Flow crossing
+  waits for it. A release already on its way lands first, because a keyboard
+  session can divert the same key next.
 - **What another owner diverts is left alone, by identity.** The release skips
   the host-switch session's keys (`host_channel`) and a diversion the host
   kernel made on that route (`kernel_diverts`). There is no ownership table
@@ -96,7 +134,7 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   keyboard session holds `ChannelRegistry::key_ownership` for as long as it
   runs, and waits for it to start. The gesture session only tries to take it,
   and arms without the release when it cannot: waiting could last as long as
-  the binding does, and an arming session hears no stop.
+  the binding does.
 - **A release never writes the remap.** It sends `remap: None`, which the
   device reads as "keep the current remap". The remap read beforehand may be
   older than another client's change, most of all in `--reset`, which reads the
@@ -921,7 +959,7 @@ Three things decided the API:
 - **It is an SPI, and that is accepted.** The functions are exported by IOKit
   since 10.6 and prototyped only in Apple's open-source `IOKitUser`; the
   shipping `pmset` is built on them. The hand-written `extern` is confined to
-  `activity_macos.rs` and inventoried in `.agents/rules/objc-ffi.md`. OpenLogi
+  `activity_macos.rs` and inventoried in the `openlogi-macos-ffi` skill. OpenLogi
   is not App Store distributed.
 - **Losing the SPI fails open.** If the subscription cannot be made the gate
   is told "permanent full wake" and follows the console alone, at error level.

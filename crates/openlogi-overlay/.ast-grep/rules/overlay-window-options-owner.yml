@@ -1,0 +1,11 @@
+id: overlay-window-options-owner
+language: rust
+severity: error
+message: platform::window_options owns popup window policy; extend its options for each overlay surface.
+files:
+  - crates/openlogi-overlay/src/**/*.rs
+ignores:
+  - crates/openlogi-overlay/src/platform.rs
+rule:
+  kind: field_initializer
+  regex: '^is_minimizable:\s*false$'

@@ -1,0 +1,20 @@
+id: agent-device-access-fixture-owner
+language: rust
+severity: error
+message: Use crate::test_support::device_access and override the handles shared by the test scenario.
+files:
+  - crates/openlogi-agent-core/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/test_support.rs
+  - crates/openlogi-agent-core/src/orchestrator/shared_handles.rs
+rule:
+  all:
+    - kind: struct_expression
+    - has:
+        field: name
+        stopBy: neighbor
+        regex: '(^|::)DeviceAccess$'
+    - not:
+        has:
+          kind: base_field_initializer
+          stopBy: end

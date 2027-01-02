@@ -32,11 +32,10 @@ jobs:
       # http.extraheader would win over the app token when we push crowdin/i18n
       # (403 as github-actions[bot] despite env GITHUB_TOKEN).
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The GitHub App credentials and the Crowdin token, in one read.
       - name: Load the automation 1Password Environment
         uses: AprilNEA/actions/op-environment@3ffb3374a171f06ccfd28fcebc687c9f58516e9b # v1.0.0
         with:
@@ -84,7 +83,7 @@ jobs:
       # Upload sources + seed per-language translations, then download only
       # (no push/PR — we merge first so sparse/English exports never land).
       - name: Synchronize with Crowdin
-        uses: crowdin/github-action@8f01d54f70f1713ee3f09d82c2bbb2daeac28689 # v2.17.1
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
         with:
           config: .config/crowdin.yml
           upload_sources: true

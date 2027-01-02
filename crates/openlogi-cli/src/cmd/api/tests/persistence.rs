@@ -1,6 +1,6 @@
 use std::fs;
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
 use openlogi_core::paths::CONFIG_FILE;
 
@@ -11,7 +11,7 @@ fn identified_snapshot() -> AgentSnapshot {
     snapshot.inventory[0].paired[0].model_info = Some(DeviceModelInfo {
         entity_count: 1,
         serial_number: None,
-        unit_id: [0x12, 0x34, 0x56, 0x78],
+        unit_id: [0x12, 0x34, 0x56, 0x78].into(),
         transports: DeviceTransports::default(),
         model_ids: [0xb042, 0, 0],
         extended_model_id: 0,
@@ -61,8 +61,14 @@ async fn saves_verified_dpi_then_reloads_preserving_comments_and_other_devices()
             Box::new(move |request| {
                 assert!(matches!(request, AgentRequest::ReloadConfig {}));
                 let saved = Config::load_from_path(&reload_path).unwrap();
-                assert_eq!(saved.dpi("unit:12345678"), Some(1200.into()));
-                assert_eq!(saved.dpi("unit:87654321"), Some(2600.into()));
+                assert_eq!(
+                    saved.device(&ConfigKey::legacy_model("unit:12345678")).dpi,
+                    Some(1200.into())
+                );
+                assert_eq!(
+                    saved.device(&ConfigKey::legacy_model("unit:87654321")).dpi,
+                    Some(2600.into())
+                );
                 assert_eq!(saved.devices.len(), 2);
                 assert!(
                     fs::read_to_string(reload_path)
@@ -144,13 +150,16 @@ async fn failed_reload_reports_that_the_setting_is_already_saved() {
     assert_eq!(result["error"]["code"], "config_reload_failed");
     assert_eq!(result["error"]["persistence"], "saved");
     assert_eq!(
-        Config::load_from_path(&path).unwrap().dpi("unit:12345678"),
+        Config::load_from_path(&path)
+            .unwrap()
+            .device(&ConfigKey::legacy_model("unit:12345678"))
+            .dpi,
         Some(1200.into())
     );
 }
 
 #[tokio::test]
-async fn rejects_unidentified_devices_reads_and_link_overrides_before_hardware_io() {
+async fn rejects_unidentified_devices_and_reads_before_hardware_io() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(CONFIG_FILE);
     let unidentified = run_script_at(snapshot(), dpi_command(), vec![], Some(&path)).await;
@@ -167,11 +176,40 @@ async fn rejects_unidentified_devices_reads_and_link_overrides_before_hardware_i
     .await;
     assert_eq!(read["error"]["code"], "invalid_value");
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn saving_replaces_the_current_link_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CONFIG_FILE);
     let original = "schema_version = 6\n[devices.\"unit:12345678\".links.\"receiver:test-receiver:slot:3\".overrides]\ndpi = 2600\n";
     fs::write(&path, original).unwrap();
-    let overridden = run_script_at(identified_snapshot(), dpi_command(), vec![], Some(&path)).await;
-    assert_eq!(overridden["error"]["code"], "link_override");
-    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    let result = run_script_at(
+        identified_snapshot(),
+        dpi_command(),
+        vec![
+            dpi_read(2600),
+            dpi_write(),
+            dpi_read(1200),
+            Box::new(|request| {
+                assert!(matches!(request, AgentRequest::ReloadConfig {}));
+                AgentResponse::ReloadConfig(Ok(()))
+            }),
+        ],
+        Some(&path),
+    )
+    .await;
+    assert_eq!(result["data"]["persistence"], "saved");
+    let saved = Config::load_from_path(&path).unwrap();
+    let device = &saved.devices["unit:12345678"];
+    assert_eq!(
+        device.effective_dpi("receiver:test-receiver:slot:3"),
+        Some(1200.into())
+    );
+    assert_eq!(
+        device.links["receiver:test-receiver:slot:3"].overrides.dpi,
+        None
+    );
 }
 
 #[tokio::test]
@@ -227,7 +265,8 @@ async fn smartshift_save_validates_the_floor_and_preserves_torque() {
             assert_eq!(result["data"]["persistence"], "saved");
             let saved = Config::load_from_path(&path)
                 .unwrap()
-                .smartshift("unit:12345678")
+                .device(&ConfigKey::legacy_model("unit:12345678"))
+                .smartshift
                 .unwrap();
             assert_eq!(saved.mode, openlogi_core::config::WheelMode::Free);
             assert_eq!(u8::from(saved.auto_disengage), threshold);
@@ -268,9 +307,16 @@ async fn saves_fn_lock_to_the_existing_legacy_entry() {
     .await;
     assert_eq!(result["data"]["persistence"], "saved");
     let config = Config::load_from_path(&path).unwrap();
-    assert_eq!(config.fn_lock("receiver:test-receiver:slot:3"), Some(false));
     assert_eq!(
-        config.dpi("receiver:test-receiver:slot:3"),
+        config
+            .device(&ConfigKey::legacy_model("receiver:test-receiver:slot:3"))
+            .fn_lock,
+        Some(false)
+    );
+    assert_eq!(
+        config
+            .device(&ConfigKey::legacy_model("receiver:test-receiver:slot:3"))
+            .dpi,
         Some(400.into())
     );
     assert_eq!(config.devices.len(), 1);
@@ -283,7 +329,6 @@ fn os_layout_command(set: Switch) -> ApiCommand {
     }
 }
 
-/// [`identified_snapshot`] with measured capabilities.
 fn measured_snapshot(os_layout: bool) -> AgentSnapshot {
     let mut snapshot = identified_snapshot();
     snapshot.inventory[0].paired[0].capabilities = Some(openlogi_core::device::Capabilities {
@@ -312,7 +357,8 @@ async fn saves_keep_os_layout_and_reloads_without_a_device_write() {
     assert!(
         !Config::load_from_path(&path)
             .unwrap()
-            .keep_os_layout("unit:12345678")
+            .device(&ConfigKey::legacy_model("unit:12345678"))
+            .keep_os_layout()
     );
 }
 
@@ -375,7 +421,9 @@ async fn saves_a_verified_report_rate_then_reloads() {
                 assert!(matches!(request, AgentRequest::ReloadConfig {}));
                 let saved = Config::load_from_path(&reload_path).unwrap();
                 assert_eq!(
-                    saved.report_rate("unit:12345678"),
+                    saved
+                        .device(&ConfigKey::legacy_model("unit:12345678"))
+                        .report_rate,
                     Some(ReportRate::new(1000))
                 );
                 AgentResponse::ReloadConfig(Ok(()))
@@ -472,7 +520,8 @@ async fn lost_reload_acknowledgement_keeps_the_saved_preference() {
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .fn_lock("unit:12345678"),
+            .device(&ConfigKey::legacy_model("unit:12345678"))
+            .fn_lock,
         Some(true)
     );
 }

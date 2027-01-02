@@ -4,24 +4,21 @@ mod catalog;
 mod picker;
 mod shell;
 
-use std::collections::{BTreeMap, HashSet};
-use std::rc::Rc;
-
 use gpui::{App, Entity, ParentElement, Styled, Window, div};
-use gpui_kit::component::{
-    WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
-};
-use openlogi_core::app::{AppAliases, profile_key_for};
+use gpui_kit::component::h_flex;
+use openlogi_core::app::{AppAliases, AppContext, AppProfileKey, overlay_for};
+use std::collections::{BTreeMap, HashSet};
 
 pub(crate) use self::catalog::{AppCatalogPicker, ProfileIconCache};
 use self::shell::ProfileScopeShell;
-use crate::state::{AppState, DeviceKey};
+use crate::state::{AppState, ConfigKey};
+use crate::ui::components::Confirmation;
 use crate::ui::theme::{self, Typography as _};
 
 #[derive(Clone)]
 pub(super) struct ProfileChoice {
-    /// The profile key: an application identifier, or `app:<alias>`.
-    pub(super) app: String,
+    /// An application identifier, or `app:<alias>`.
+    pub(super) app: AppProfileKey,
     pub(super) name: String,
     /// The application identifier whose icon stands for the profile: the key
     /// itself, or the first identifier its alias lists on this platform.
@@ -30,10 +27,9 @@ pub(super) struct ProfileChoice {
 }
 
 impl ProfileChoice {
-    /// A not-yet-saved profile for an application keyed by its identifier.
-    pub(super) fn application(app: String, name: String) -> Self {
+    pub(super) fn application(app: AppProfileKey, name: String) -> Self {
         Self {
-            icon: app.clone(),
+            icon: app.to_string(),
             app,
             name,
             persisted: false,
@@ -41,12 +37,11 @@ impl ProfileChoice {
     }
 }
 
-/// Which applications already run under one of an editor's saved profiles,
-/// matched the way the agent matches them — so the picker never offers an
-/// application whose profile tab is already the one that applies to it.
+/// Covers an editor's saved profiles only. Applications are matched the way the
+/// agent matches them, so the picker never offers an application whose profile
+/// tab is already the one that applies to it.
 pub(super) struct ProfileCoverage {
-    /// The saved profiles, by key.
-    profiles: BTreeMap<String, ProfileChoice>,
+    profiles: BTreeMap<AppProfileKey, ProfileChoice>,
     aliases: AppAliases,
 }
 
@@ -61,8 +56,36 @@ impl ProfileCoverage {
         }
     }
 
-    fn covers(&self, app: &str) -> bool {
-        profile_key_for(&self.profiles, &self.aliases, app).is_some()
+    fn covers(&self, app: AppContext<'_>) -> bool {
+        overlay_for(&self.profiles, &self.aliases, app).is_some()
+    }
+
+    fn choices(
+        &self,
+        editing_app: Option<&AppProfileKey>,
+        catalog: &AppCatalogPicker,
+        cx: &App,
+    ) -> AddAppChoices {
+        let recent_apps =
+            AppState::try_read(cx).map_or_default(|state| state.recent_apps().collect::<Vec<_>>());
+        let observed_ids: HashSet<String> = recent_apps
+            .iter()
+            .map(|(app, _)| (*app).to_string())
+            .collect();
+        let recent = recent_apps
+            .into_iter()
+            .filter(|(app, _)| {
+                !self.covers(AppContext::Foreground(app))
+                    && editing_app.map(AppProfileKey::as_str) != Some(app.as_str())
+            })
+            .map(|(app, name)| ProfileChoice::application(app.into(), name.to_string()))
+            .collect();
+        let catalog = catalog.available_profiles(&observed_ids, |app| {
+            observed_ids.contains(app.as_str())
+                || editing_app.map(AppProfileKey::as_str) == Some(app.as_str())
+                || self.covers(AppContext::Foreground(app))
+        });
+        AddAppChoices { recent, catalog }
     }
 }
 
@@ -78,152 +101,123 @@ pub(super) struct AddAppChoices {
 }
 
 pub(super) struct ProfileScopeModel {
-    pub(super) editing_app: Option<String>,
+    pub(super) editing_app: Option<AppProfileKey>,
     pub(super) profiles: Vec<ProfileChoice>,
-    pub(super) choices: AddAppChoices,
+    pub(super) coverage: ProfileCoverage,
 }
 
-type SelectProfile = dyn Fn(Option<String>, &mut App);
-type ChangeProfile = dyn Fn(ProfileChoice, &mut Window, &mut App);
+#[derive(Clone, Copy)]
+enum ProfileScope {
+    Buttons,
+    Ring,
+}
 
-/// Feature-owned behavior invoked by the profile selector shell.
 #[derive(Clone)]
 pub(super) struct ProfileScopeActions {
-    select: Rc<SelectProfile>,
-    reset: Rc<ChangeProfile>,
-    remove: Rc<ChangeProfile>,
-    remove_all: Rc<ChangeProfile>,
+    scope: ProfileScope,
+    key: ConfigKey,
 }
 
 impl ProfileScopeActions {
-    fn new(
-        select: impl Fn(Option<String>, &mut App) + 'static,
-        reset: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
-        remove: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
-        remove_all: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            select: Rc::new(select),
-            reset: Rc::new(reset),
-            remove: Rc::new(remove),
-            remove_all: Rc::new(remove_all),
-        }
+    pub(super) fn select(&self, app: Option<AppProfileKey>, cx: &mut App) {
+        AppState::apply(cx, |state| match self.scope {
+            ProfileScope::Buttons => state.set_editing_app(app),
+            ProfileScope::Ring => state.set_editing_action_ring_app(app),
+        });
     }
 
-    pub(super) fn select(&self, app: Option<String>, cx: &mut App) {
-        (self.select)(app, cx);
+    pub(super) fn reset(&self, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
+        let command = match self.scope {
+            ProfileScope::Buttons => ProfileCommand::ResetButtons,
+            ProfileScope::Ring => ProfileCommand::ResetRing,
+        };
+        command.confirm(&self.key, profile, window, cx);
     }
 
-    pub(super) fn reset(&self, profile: ProfileChoice, window: &mut Window, cx: &mut App) {
-        (self.reset)(profile, window, cx);
+    pub(super) fn remove(&self, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
+        let command = match self.scope {
+            ProfileScope::Buttons => ProfileCommand::RemoveButtons,
+            ProfileScope::Ring => ProfileCommand::RemoveRing,
+        };
+        command.confirm(&self.key, profile, window, cx);
     }
 
-    pub(super) fn remove(&self, profile: ProfileChoice, window: &mut Window, cx: &mut App) {
-        (self.remove)(profile, window, cx);
-    }
-
-    pub(super) fn remove_all(&self, profile: ProfileChoice, window: &mut Window, cx: &mut App) {
-        (self.remove_all)(profile, window, cx);
+    pub(super) fn remove_all(&self, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
+        ProfileCommand::RemoveAll.confirm(&self.key, profile, window, cx);
     }
 }
 
-/// Build the Buttons workspace's profile selector.
 pub(crate) fn button_profile_scope_bar(
     icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
     cx: &mut App,
 ) -> Option<ProfileScopeShell> {
-    let state = AppState::try_read(cx)?;
-    if !state.current_device_is_persistent() {
-        return None;
-    }
-    let key = state.current_record()?.device_key();
-    let reset_key = key.clone();
-    let remove_all_key = key.clone();
-    let editing_app = state.editing_app().map(str::to_string);
-    let saved: Vec<&str> = state.app_profiles().map(|(app, _)| app).collect();
-    let (profiles, coverage) = scope_profiles(state, &saved, editing_app.as_deref());
-    let recent_apps: Vec<(String, String)> = state
-        .recent_apps()
-        .map(|(app, name)| (app.to_string(), name.to_string()))
-        .collect();
-    let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
-    let actions = ProfileScopeActions::new(
-        |app, cx| {
-            AppState::apply(cx, |state| state.set_editing_app(app));
-        },
-        move |profile, window, cx| {
-            ProfileCommand::ResetButtons.confirm(&reset_key, &profile, window, cx);
-        },
-        move |profile, window, cx| {
-            ProfileCommand::RemoveButtons.confirm(&key, &profile, window, cx);
-        },
-        move |profile, window, cx| {
-            ProfileCommand::RemoveAll.confirm(&remove_all_key, &profile, window, cx);
-        },
-    );
-
-    Some(ProfileScopeShell::new(
-        "button-profile",
-        model,
-        catalog.clone(),
-        icons.clone(),
-        actions,
-    ))
+    ProfileScope::Buttons.bar(icons, catalog, cx)
 }
 
-/// Build the Actions Ring workspace's independent profile selector.
 pub(crate) fn action_ring_profile_scope_bar(
     icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
     cx: &mut App,
 ) -> Option<ProfileScopeShell> {
-    let state = AppState::try_read(cx)?;
-    if !state.current_device_is_persistent() {
-        return None;
-    }
-    let key = state.current_record()?.device_key();
-    let reset_key = key.clone();
-    let remove_all_key = key.clone();
-    let editing_app = state.editing_action_ring_app().map(str::to_string);
-    let ring = state.current_action_ring();
-    let saved: Vec<&str> = ring.per_app.keys().map(String::as_str).collect();
-    let (profiles, coverage) = scope_profiles(state, &saved, editing_app.as_deref());
-    let recent_apps: Vec<(String, String)> = state
-        .recent_apps()
-        .map(|(app, name)| (app.to_string(), name.to_string()))
-        .collect();
-    let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
-    let actions = ProfileScopeActions::new(
-        |app, cx| {
-            AppState::apply(cx, |state| state.set_editing_action_ring_app(app));
-        },
-        move |profile, window, cx| {
-            ProfileCommand::ResetRing.confirm(&reset_key, &profile, window, cx);
-        },
-        move |profile, window, cx| {
-            ProfileCommand::RemoveRing.confirm(&key, &profile, window, cx);
-        },
-        move |profile, window, cx| {
-            ProfileCommand::RemoveAll.confirm(&remove_all_key, &profile, window, cx);
-        },
-    );
-
-    Some(ProfileScopeShell::new(
-        "action-ring-profile",
-        model,
-        catalog.clone(),
-        icons.clone(),
-        actions,
-    ))
+    ProfileScope::Ring.bar(icons, catalog, cx)
 }
 
-/// An editor's profile tabs — its `saved` profile keys, plus the unsaved
-/// draft for `editing_app` when it has none — and what the saved ones cover.
+impl ProfileScope {
+    fn bar(
+        self,
+        icons: &ProfileIconCache,
+        catalog: &Entity<AppCatalogPicker>,
+        cx: &mut App,
+    ) -> Option<ProfileScopeShell> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_device_is_persistent() {
+            return None;
+        }
+        let key = state.current_record()?.device_key();
+        let editing_app = match self {
+            Self::Buttons => state.editing_app(),
+            Self::Ring => state.editing_action_ring_app(),
+        }
+        .cloned();
+        let (mut profiles, coverage) = match self {
+            Self::Buttons => {
+                let saved: Vec<&AppProfileKey> = state.app_profiles().map(|(app, _)| app).collect();
+                scope_profiles(state, &saved, editing_app.as_ref())
+            }
+            Self::Ring => {
+                let ring = state.current_action_ring();
+                let saved: Vec<&AppProfileKey> = ring.per_app.keys().collect();
+                scope_profiles(state, &saved, editing_app.as_ref())
+            }
+        };
+        profiles.sort_by_key(|profile| profile.name.to_lowercase());
+        catalog.update(cx, |picker, cx| {
+            for profile in &profiles {
+                picker.ensure_icon(&profile.icon, cx);
+            }
+        });
+        Some(ProfileScopeShell::new(
+            match self {
+                Self::Buttons => "button-profile",
+                Self::Ring => "action-ring-profile",
+            },
+            ProfileScopeModel {
+                editing_app,
+                profiles,
+                coverage,
+            },
+            catalog.clone(),
+            icons.clone(),
+            ProfileScopeActions { scope: self, key },
+        ))
+    }
+}
+
 fn scope_profiles(
     state: &AppState,
-    saved: &[&str],
-    editing_app: Option<&str>,
+    saved: &[&AppProfileKey],
+    editing_app: Option<&AppProfileKey>,
 ) -> (Vec<ProfileChoice>, ProfileCoverage) {
     let mut profiles: Vec<ProfileChoice> = saved
         .iter()
@@ -238,26 +232,21 @@ fn scope_profiles(
     (profiles, coverage)
 }
 
-/// The tab for the profile keyed `key`, named and illustrated the way the user
-/// knows the application.
-fn profile_choice(state: &AppState, key: &str, persisted: bool) -> ProfileChoice {
+fn profile_choice(state: &AppState, key: &AppProfileKey, persisted: bool) -> ProfileChoice {
     let icon = state
         .app_aliases()
         .for_profile_key(key)
         .and_then(|(_, alias)| alias.identifiers_here().first())
-        .map_or(key, String::as_str);
+        .map_or(key.as_str(), String::as_str);
     ProfileChoice {
-        app: key.to_string(),
+        app: key.clone(),
         name: profile_name(state, key),
         icon: icon.to_string(),
         persisted,
     }
 }
 
-/// What the UI calls the profile keyed `key`: an alias's `name`, else the name
-/// the agent reported for an application the profile applies to, else the
-/// alias name, or for any other key a name derived from the identifier.
-pub(crate) fn profile_name(state: &AppState, key: &str) -> String {
+pub(crate) fn profile_name(state: &AppState, key: &AppProfileKey) -> String {
     let alias = state.app_aliases().for_profile_key(key);
     alias
         .and_then(|(_, alias)| alias.display_name())
@@ -268,50 +257,6 @@ pub(crate) fn profile_name(state: &AppState, key: &str) -> String {
         )
 }
 
-fn profile_scope_model(
-    editing_app: Option<String>,
-    mut profiles: Vec<ProfileChoice>,
-    coverage: &ProfileCoverage,
-    recent_apps: &[(String, String)],
-    catalog: &Entity<AppCatalogPicker>,
-    cx: &mut App,
-) -> ProfileScopeModel {
-    profiles.sort_by_key(|profile| profile.name.to_lowercase());
-
-    let persisted_ids: HashSet<String> = profiles
-        .iter()
-        .filter(|profile| profile.persisted)
-        .map(|profile| profile.app.clone())
-        .collect();
-    let observed_ids: HashSet<String> = recent_apps.iter().map(|(app, _)| app.clone()).collect();
-    let available_recent: Vec<ProfileChoice> = recent_apps
-        .iter()
-        .filter(|(app, _)| !coverage.covers(app) && editing_app.as_deref() != Some(app.as_str()))
-        .map(|(app, name)| ProfileChoice::application(app.clone(), name.clone()))
-        .collect();
-    let mut unavailable = persisted_ids;
-    unavailable.extend(observed_ids.iter().cloned());
-    unavailable.extend(editing_app.iter().cloned());
-    catalog.update(cx, |picker, cx| {
-        for profile in &profiles {
-            picker.ensure_icon(&profile.icon, cx);
-        }
-    });
-    let catalog_presentation = catalog.read(cx).available_profiles(&observed_ids, |app| {
-        unavailable.contains(app) || coverage.covers(app)
-    });
-    let choices = AddAppChoices {
-        recent: available_recent,
-        catalog: catalog_presentation,
-    };
-    ProfileScopeModel {
-        editing_app,
-        profiles,
-        choices,
-    }
-}
-
-/// Profile inheritance and active-app context shown above the device canvas.
 pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
     let pal = theme::palette(cx);
     let state = AppState::try_read(cx)?;
@@ -320,7 +265,10 @@ pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
     }
     let editing_app = state.editing_app().map(|app| profile_name(state, app));
     let override_count = state.editing_app_overrides().map_or(0, BTreeMap::len);
-    let summary = profile_summary(editing_app.as_deref(), override_count);
+    let summary = editing_app.as_deref().map_or_else(
+        || tr!("profiles.default_bindings_description"),
+        |app| app_profile_summary(app, override_count),
+    );
     let active = state
         .active_profile_name()
         .map_or_else(|| tr!("common.default"), gpui::SharedString::from);
@@ -344,10 +292,7 @@ pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
     )
 }
 
-fn profile_summary(editing_app: Option<&str>, override_count: usize) -> gpui::SharedString {
-    let Some(app) = editing_app else {
-        return tr!("profiles.default_bindings_description");
-    };
+pub(crate) fn app_profile_summary(app: &str, override_count: usize) -> gpui::SharedString {
     match override_count {
         0 => tr!(
             "profiles.app_profile_no_overrides",
@@ -375,7 +320,7 @@ enum ProfileCommand {
 }
 
 impl ProfileCommand {
-    fn apply(self, key: &DeviceKey, app: &str, cx: &mut App) {
+    fn apply(self, key: &ConfigKey, app: &AppProfileKey, cx: &mut App) {
         AppState::apply(cx, |state| match self {
             Self::ResetButtons => state.reset_app_profile(key, app),
             Self::RemoveButtons => state.remove_app_profile(key, app),
@@ -385,7 +330,7 @@ impl ProfileCommand {
         });
     }
 
-    fn confirm(self, key: &DeviceKey, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
+    fn confirm(self, key: &ConfigKey, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
         // A draft in this editor may still have saved settings in the other.
         if !profile.persisted && !matches!(self, Self::RemoveAll) {
             self.apply(key, &profile.app, cx);
@@ -395,9 +340,7 @@ impl ProfileCommand {
         let app = profile.app.clone();
         let name = profile.name.clone();
         let reset = matches!(self, Self::ResetButtons | Self::ResetRing);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let key = key.clone();
-            let app = app.clone();
+        Confirmation::new(move || {
             let question = if matches!(self, Self::RemoveAll) {
                 tr!("profiles.remove_all_profiles_question", app => name.clone())
             } else if reset {
@@ -412,33 +355,24 @@ impl ProfileCommand {
                 Self::RemoveRing => tr!("profiles.remove_ring_description"),
                 Self::RemoveAll => tr!("profiles.remove_all_profiles_description"),
             };
-            alert
-                .title(question)
-                .description(description)
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(if matches!(self, Self::RemoveAll) {
-                            tr!("profiles.remove_all_profiles")
-                        } else if reset {
-                            tr!("profiles.reset_profile")
-                        } else {
-                            tr!("profiles.remove_profile")
-                        })
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text(tr!("common.cancel"))
-                        .show_cancel(true),
-                )
-                .on_ok(move |_event, _window, cx| {
-                    self.apply(&key, &app, cx);
-                    true
-                })
+            let label = if matches!(self, Self::RemoveAll) {
+                tr!("profiles.remove_all_profiles")
+            } else if reset {
+                tr!("profiles.reset_profile")
+            } else {
+                tr!("profiles.remove_profile")
+            };
+            (question, description, label)
+        })
+        .danger()
+        .open(window, cx, move |_, cx| {
+            self.apply(&key, &app, cx);
         });
     }
 }
 
-/// Derive a readable fallback from a profile identifier when the agent has not
-/// reported that application in this session. The identifier remains the
-/// matching key; only its last human-shaped component is presented.
+/// For when the agent has not reported that application in this session. The
+/// identifier remains the matching key.
 fn friendly_app_name(identifier: &str) -> String {
     let path = identifier.strip_prefix("exe:").unwrap_or(identifier);
     // The Windows identifier is the full executable path with no `exe:`
@@ -484,8 +418,8 @@ mod tests {
 
     #[test]
     fn a_raw_windows_path_with_no_exe_prefix_still_resolves_to_the_stem() {
-        // `ForegroundApp::id` on Windows is the lower-cased full path with no
-        // `exe:` prefix — see `openlogi-hook`'s `windows/hook.rs`.
+        // `ForegroundApp::id` on Windows is the lower-cased full path with no `exe:`
+        // prefix.
         assert_eq!(
             friendly_app_name(r"c:\program files\sharex\sharex.exe"),
             "sharex"
@@ -524,7 +458,7 @@ mod tests {
     }
 
     mod alias_profiles {
-        use openlogi_core::app::ForegroundApp;
+        use openlogi_core::app::{AppContext, ForegroundApp};
         use openlogi_core::config::Config;
         use openlogi_ipc::ForegroundApps;
 
@@ -533,10 +467,9 @@ mod tests {
         use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
         use crate::state::{AppState, Sources};
 
-        /// The known mouse with a Back override under each of `profiles`,
-        /// `apps` as its `[apps]` table, and `recent` as the applications the
-        /// agent saw in front. Loaded from a file, so a profile naming an
-        /// alias `apps` lacks fails here exactly as it does at startup.
+        /// `recent` is the applications the agent saw in front. Loaded from a file, so
+        /// a profile naming an alias `apps` lacks fails here exactly as it does at
+        /// startup.
         ///
         /// Every alias below lists its identifier under all three platform
         /// fields, in lower case, so the fixture means the same on each host.
@@ -555,13 +488,13 @@ mod tests {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let mut state = AppState::new(Sources {
-                inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+                inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
                 ..Sources::in_memory(config, &resolver, commands)
             });
             let recent: Vec<ForegroundApp> = recent
                 .iter()
                 .map(|(id, name)| ForegroundApp {
-                    id: (*id).to_string(),
+                    id: (*id).into(),
                     display_name: (*name).to_string(),
                 })
                 .collect();
@@ -583,13 +516,13 @@ mod tests {
                 &[("editor-id", "Editor Pro")],
             );
             assert_eq!(
-                profile_name(&named, "app:editor"),
+                profile_name(&named, &"app:editor".into()),
                 "Editor",
                 "the alias's own name wins"
             );
-            let (profiles, _) = scope_profiles(&named, &["app:editor"], None);
+            let (profiles, _) = scope_profiles(&named, &[&"app:editor".into()], None);
             assert_eq!(profiles.len(), 1);
-            assert_eq!(profiles[0].app, "app:editor");
+            assert_eq!(profiles[0].app, "app:editor".into());
             assert_eq!(
                 profiles[0].icon, "editor-id",
                 "the icon is the application's, not the alias key's"
@@ -597,13 +530,13 @@ mod tests {
 
             let seen = state_with(EDITOR, &["app:editor"], &[("editor-id", "Editor Pro")]);
             assert_eq!(
-                profile_name(&seen, "app:editor"),
+                profile_name(&seen, &"app:editor".into()),
                 "Editor Pro",
                 "an unnamed alias takes the name the agent reported for it here"
             );
 
             let unseen = state_with(EDITOR, &["app:editor"], &[]);
-            assert_eq!(profile_name(&unseen, "app:editor"), "editor");
+            assert_eq!(profile_name(&unseen, &"app:editor".into()), "editor");
         }
 
         #[test]
@@ -616,8 +549,8 @@ mod tests {
                 &["app:tool", "exe:tool.exe"],
                 &[(r"c:\tools\tool.exe", "Tool")],
             );
-            assert_eq!(profile_name(&state, "app:tool"), "Tool");
-            assert_eq!(profile_name(&state, "exe:tool.exe"), "Tool");
+            assert_eq!(profile_name(&state, &"app:tool".into()), "Tool");
+            assert_eq!(profile_name(&state, &"exe:tool.exe".into()), "Tool");
         }
 
         #[test]
@@ -627,9 +560,9 @@ mod tests {
                 &["com.example.Native"],
                 &[("com.example.Native", "Native")],
             );
-            assert_eq!(profile_name(&state, "com.example.Native"), "Native");
-            assert_eq!(profile_name(&state, "com.example.Unseen"), "Unseen");
-            let (profiles, _) = scope_profiles(&state, &["com.example.Native"], None);
+            assert_eq!(profile_name(&state, &"com.example.Native".into()), "Native");
+            assert_eq!(profile_name(&state, &"com.example.Unseen".into()), "Unseen");
+            let (profiles, _) = scope_profiles(&state, &[&"com.example.Native".into()], None);
             assert_eq!(profiles[0].icon, "com.example.Native");
         }
 
@@ -640,23 +573,26 @@ mod tests {
                 &["app:editor", "exe:tool.exe"],
                 &[("editor-id", "Editor"), ("other-id", "Other")],
             );
-            let (profiles, coverage) =
-                scope_profiles(&state, &["app:editor", "exe:tool.exe"], Some("other-id"));
+            let (profiles, coverage) = scope_profiles(
+                &state,
+                &[&"app:editor".into(), &"exe:tool.exe".into()],
+                Some(&"other-id".into()),
+            );
             assert!(
-                coverage.covers("editor-id"),
+                coverage.covers(AppContext::Foreground(&"editor-id".into())),
                 "the alias profile is the one Editor runs under"
             );
             assert!(
-                coverage.covers(r"c:\tools\tool.exe"),
+                coverage.covers(AppContext::Foreground(&r"c:\tools\tool.exe".into())),
                 "so is the executable profile for a path"
             );
             assert!(
-                !coverage.covers("other-id"),
+                !coverage.covers(AppContext::Foreground(&"other-id".into())),
                 "an unsaved draft covers nothing yet"
             );
             let draft = profiles
                 .iter()
-                .find(|profile| profile.app == "other-id")
+                .find(|profile| profile.app.as_str() == "other-id")
                 .expect("the edited application gets a draft tab");
             assert!(!draft.persisted);
             assert_eq!(draft.name, "Other");

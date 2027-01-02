@@ -33,7 +33,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use openlogi_core::device::ReceiverInfo;
+use openlogi_core::device::{ReceiverInfo, ReceiverUid};
 use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
@@ -91,19 +91,17 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// The window's native title — one definition for open and the live-language
-/// retitle ([`windows::retitle_open`]), so the two cannot drift.
+/// One definition for open and the live-language retitle
+/// ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("pairing.add_device")
 }
 
-/// Show the agent's pairing session. `None` is no session — including after a
-/// cancel, and after an agent restart, which is why a window left mid-flow no
-/// longer needs a terminal event synthesized on its behalf.
+/// `None` is no session — including after a cancel, and after an agent restart,
+/// so a window left mid-flow needs no terminal event synthesized on its behalf.
 ///
-/// The accumulation this used to do (collecting discovered devices out of an
-/// event stream) belongs to the agent, which is the side that knows what it has
-/// discovered; nothing is folded here any more.
+/// The agent accumulates the discovered devices; `phase` already holds them
+/// all.
 pub fn apply_state(cx: &mut App, phase: Option<PairingPhase>) {
     if matches!(cx.try_global::<PairingUi>(), Some(PairingUi::Cancelling)) {
         // Only the command acknowledgement proves cancellation finished.
@@ -134,7 +132,6 @@ pub fn apply_state(cx: &mut App, phase: Option<PairingPhase>) {
     cx.set_global(next);
 }
 
-/// Report an undelivered or refused command separately from a session result.
 /// Retry, cancellation acknowledgement, or a new session replaces this verdict.
 pub fn apply_undeliverable(cx: &mut App, failure: PairingFailure) {
     cx.set_global(PairingUi::CommandFailed(failure));
@@ -187,7 +184,7 @@ fn send(cx: &App, command: impl Into<Command>) {
 }
 
 fn receiver_selector(receiver: &ReceiverInfo) -> Option<ReceiverSelector> {
-    find_receiver(receiver.vendor_id, receiver.product_id)?;
+    find_receiver(receiver.usb_id())?;
     let uid = receiver.unique_id.as_ref().filter(|uid| !uid.is_empty())?;
     Some(ReceiverSelector::ReceiverUid {
         product_id: receiver.product_id,
@@ -227,7 +224,6 @@ pub struct AddDeviceView {
     focus_lost_obs: Subscription,
 }
 
-/// The current step's [`choice_row`]s in the order they are shown.
 #[derive(Default)]
 struct Rows(Vec<Row>);
 
@@ -239,8 +235,8 @@ struct Row {
 }
 
 impl Rows {
-    /// Append a row, keeping the focus handle it had in the last frame: the
-    /// list may grow or shrink around the row the user is on.
+    /// Keeps the focus handle the row had in the last frame: the list may grow or
+    /// shrink around the row the user is on.
     fn push(&mut self, id: ElementId, child: usize, last: &Rows, cx: &App) -> FocusHandle {
         let focus = last
             .0
@@ -259,8 +255,6 @@ impl Rows {
         self.0.iter().position(|row| row.focus.is_focused(window))
     }
 
-    /// The row `key` moves to. Without a focused row, it enters the list from
-    /// the end it points away from; past either end there is nothing to move to.
     fn target(&self, key: &str, window: &Window) -> Option<&Row> {
         let last = self.0.len().checked_sub(1)?;
         let focused = self.focused(window);
@@ -325,8 +319,8 @@ impl AddDeviceView {
         }
     }
 
-    /// Scroll to a row the keyboard just moved to. A pointer is already on the
-    /// row it presses, and moving that row away would lose the click.
+    /// A pointer is already on the row it presses, and moving that row away would
+    /// lose the click.
     fn reveal_focused_row(&mut self, window: &Window) {
         let row = self.rows.focused(window).map(|index| &self.rows.0[index]);
         let focus = row.map(|row| row.focus.clone());
@@ -339,19 +333,22 @@ impl AddDeviceView {
         self.revealed = focus;
     }
 
-    /// Step one's body: the receivers that can pair, or why there are none.
     fn receiver_picker(rows: &mut Rows, last: &Rows, pal: Palette, cx: &App) -> gpui::Div {
         let receivers: Vec<_> = AppState::try_read(cx)
             .filter(|state| state.agent_status().is_some())
             .into_iter()
             .flat_map(AppState::last_inventory)
             .map(|inventory| &inventory.receiver)
-            .filter(|receiver| find_receiver(receiver.vendor_id, receiver.product_id).is_some())
+            .filter(|receiver| find_receiver(receiver.usb_id()).is_some())
             .cloned()
             .collect();
         let mut col = v_flex().w_full().gap_3();
         if receivers.is_empty() {
-            return col.child(hint(tr!("pairing.connect_receiver"), pal));
+            return col.child(hint(tr!("pairing.connect_receiver"), pal)).child(
+                div()
+                    .debug_selector(|| "pairing-bluetooth-help".into())
+                    .child(hint(tr!("device.device_connection_help"), pal)),
+            );
         }
         for (child, receiver) in receivers.into_iter().enumerate() {
             let Some(selector) = receiver_selector(&receiver) else {
@@ -385,7 +382,7 @@ fn receiver_element_id(receiver: &ReceiverInfo) -> String {
     format!(
         "pairing-receiver-{:04x}-{}",
         receiver.product_id,
-        receiver.unique_id.as_deref().unwrap_or_default()
+        receiver.unique_id.as_ref().map_or("", ReceiverUid::as_str)
     )
 }
 
@@ -394,8 +391,8 @@ fn receiver_label(receiver: &ReceiverInfo) -> SharedString {
     // full hardware identifier in the normal pairing UI.
     let suffix: String = receiver
         .unique_id
-        .as_deref()
-        .unwrap_or_default()
+        .as_ref()
+        .map_or("", ReceiverUid::as_str)
         .chars()
         .rev()
         .take(4)
@@ -448,8 +445,7 @@ impl Render for AddDeviceView {
             .track_focus(&self.focus_handle)
             .on_action(|_: &Dismiss, window, cx| dismiss(window, cx))
             .on_key_down(cx.listener(Self::move_focus))
-            // Only where the compositor left the chrome to us; the padded
-            // content sits in the flex-column below it.
+            // Only where the compositor left the chrome to us.
             .when(windows::needs_client_titlebar(window), |this| {
                 this.child(windows::aux_title_bar(tr!("pairing.add_device"), cx))
             })
@@ -490,8 +486,6 @@ impl Render for AddDeviceView {
     }
 }
 
-/// Step two's body for the agent's current phase; its actions are in
-/// [`action_bar`].
 fn pairing_body(
     state: &PairingUi,
     rows: &mut Rows,
@@ -543,8 +537,7 @@ fn pairing_body(
     }
 }
 
-/// Escape: what the step's leading button does — close the window before a
-/// receiver is chosen, otherwise end the search and return to the picker.
+/// Escape does what the step's leading button does.
 fn dismiss(window: &mut Window, cx: &mut App) {
     match cx.try_global::<PairingUi>().cloned().unwrap_or_default() {
         PairingUi::Idle => window.remove_window(),
@@ -553,9 +546,6 @@ fn dismiss(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The step's buttons, right-aligned along the window's bottom edge with the
-/// primary action last. Before a receiver is chosen, Cancel closes the window;
-/// once a search runs, it ends the agent's session and returns to the picker.
 fn action_bar(state: &PairingUi, target: Option<ReceiverSelector>) -> impl IntoElement {
     let bar = h_flex()
         .flex_shrink_0()
@@ -604,8 +594,6 @@ fn cancel_button() -> Button {
         .debug_selector(|| "pairing-cancel".to_string())
 }
 
-/// A full-width row that advances the flow: a receiver to search on, or a
-/// discovered device to pair. The chevron and hover fill say it is clickable.
 fn choice_row(id: ElementId, focus: &FocusHandle, label: SharedString, pal: Palette) -> BaseButton {
     BaseButton::new(id)
         .track_focus(focus)
@@ -645,7 +633,6 @@ fn device_element_id(device: &FoundDevice) -> ElementId {
     ("found-device", device_address_id(device)).into()
 }
 
-/// A discovered-device row; clicking it pairs with that device.
 fn device_row(device: &FoundDevice, focus: &FocusHandle, pal: Palette) -> BaseButton {
     let address = device.address;
     let address_id = device_address_id(device);
@@ -659,7 +646,6 @@ fn device_row(device: &FoundDevice, focus: &FocusHandle, pal: Palette) -> BaseBu
     .on_click(move |_, _, cx| send(cx, PairDevice { address }))
 }
 
-/// The passkey-entry instructions panel.
 fn passkey_panel(method: &PasskeyMethod, pal: Palette) -> impl IntoElement {
     let mut col = v_flex().w_full().gap_3();
     match method {
@@ -702,7 +688,7 @@ fn passkey_panel(method: &PasskeyMethod, pal: Palette) -> impl IntoElement {
     col
 }
 
-/// Click glyph with explicit text color so GPUI's SVG renderer paints its path.
+/// The explicit text color is what makes GPUI's SVG renderer paint the path.
 fn click_icon_svg(click: Click, pal: Palette) -> gpui::Svg {
     svg()
         .path(click_icon(click))
@@ -711,7 +697,6 @@ fn click_icon_svg(click: Click, pal: Palette) -> gpui::Svg {
         .text_color(pal.text_primary)
 }
 
-/// The mouse body with the button this step wants filled in.
 fn click_icon(click: Click) -> &'static str {
     match click {
         Click::Left => "action-icons/mouse-left.svg",
@@ -719,7 +704,6 @@ fn click_icon(click: Click) -> &'static str {
     }
 }
 
-/// The click sequence as an ordered sentence, for the accessibility tree.
 fn spoken_click_sequence(clicks: &[Click]) -> String {
     clicks
         .iter()
@@ -742,9 +726,8 @@ fn status_line(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
-/// A status line for a phase that waits on the receiver or the agent, with a
-/// spinner so a long wait does not read as a hang. The spinner repaints every
-/// frame while mounted; the agent bounds each such phase with a session
+/// The spinner is there so a long wait does not read as a hang. It repaints
+/// every frame while mounted; the agent bounds each such phase with a session
 /// timeout.
 fn busy_line(text: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
     h_flex()

@@ -1,5 +1,3 @@
-//! Shared HID++ channels for long-running agent sessions.
-
 use std::sync::{Arc, Weak};
 
 use hidpp::channel::HidppChannel;
@@ -11,8 +9,6 @@ use crate::channel::route::{DeviceRoute, open_route_channel};
 /// Reuses one open HID++ channel for routes on the same receiver.
 #[derive(Clone)]
 pub struct ChannelPool {
-    /// The HID stack routes are opened through. `openlogi-hid` supplies this
-    /// host's; tests and other hosts supply their own.
     backend: Arc<dyn HidBackend>,
     entries: Arc<Mutex<Vec<PoolEntry>>>,
 }

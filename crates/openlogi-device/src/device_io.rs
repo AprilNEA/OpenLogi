@@ -1,18 +1,13 @@
-//! Process activity gate for host HID access.
-//!
-//! The gate carries policy from a host lifecycle observer down to code that
-//! may open a HID node or send a request. It contains no host integration of
-//! its own, so the device layer remains portable and testable.
+//! The gate contains no host integration of its own, so the device layer
+//! remains portable and testable.
 
 use thiserror::Error;
 use tokio::sync::watch;
 
 use crate::backend::BackendError;
 
-/// The gate's refusal while host device I/O is suspended.
-///
 /// Only [`DeviceIoGate::ensure_allowed`] constructs one, so the check and its
-/// wording live there; callers convert it into their own error with `?`.
+/// wording live there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("host device I/O is suspended")]
 pub struct IoSuspended(());
@@ -98,17 +93,14 @@ impl DeviceIoGate {
         }
     }
 
-    /// Wait for the next distinct gate transition.
-    ///
-    /// Returns the new allow-state, or `None` if the lifecycle producer was
+    /// Returns the new allow-state, or `None` once the lifecycle producer was
     /// dropped.
     pub async fn changed(&mut self) -> Option<bool> {
         self.receiver.changed().await.ok()?;
         Some(self.allows_io())
     }
 
-    /// Wait until the gate is open. Returns `false` if its producer disappears
-    /// while it is closed.
+    /// `false` if the producer disappears while the gate is closed.
     pub async fn wait_until_allowed(&mut self) -> bool {
         while !self.allows_io() {
             if self.changed().await.is_none() {

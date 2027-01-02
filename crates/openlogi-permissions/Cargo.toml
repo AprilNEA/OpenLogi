@@ -15,17 +15,16 @@ publish = false
 [target.'cfg(target_os = "macos")'.dependencies]
 openlogi-camera = { path = "../openlogi-camera" }
 objc2 = { workspace = true }
-objc2-io-kit = { workspace = true, features = ["std", "hidsystem"] }
 opener = { workspace = true }
 tracing = { workspace = true }
 
 # `openlogi-core` only for the Logitech vendor ID — it is pure types, no I/O.
 [target.'cfg(target_os = "linux")'.dependencies]
-openlogi-core = { version = "0.9.0", path = "../openlogi-core" }
+openlogi-core = { version = "0.9.1", path = "../openlogi-core" }
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

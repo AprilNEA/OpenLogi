@@ -1,7 +1,6 @@
-//! Deterministic synthetic identity generation and classification.
-
 use std::num::NonZeroU8;
 
+use openlogi_core::device::UnitId;
 use thiserror::Error;
 
 const BOLT_PREFIX: &[u8; 12] = b"OL-BOLT-UID-";
@@ -61,7 +60,7 @@ pub enum SyntheticIdentityValue {
     /// Uppercase hexadecimal route derived from a tagged Unifying serial.
     UnifyingReceiverRoute(String),
     /// Tagged four-byte device unit ID.
-    DeviceUnitId([u8; 4]),
+    DeviceUnitId(UnitId),
     /// Fixed-width, tagged DeviceInformation serial.
     DeviceSerialNumber([u8; 12]),
     /// Explicitly tagged raw-HID profile identity.
@@ -87,7 +86,8 @@ impl SyntheticIdentityValue {
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::BoltReceiverUid(value) => Some(value),
-            Self::UnifyingReceiverSerial(value) | Self::DeviceUnitId(value) => Some(value),
+            Self::UnifyingReceiverSerial(value) => Some(value),
+            Self::DeviceUnitId(value) => Some(value.as_bytes()),
             Self::DeviceSerialNumber(value) => Some(value),
             Self::UnifyingReceiverRoute(_) | Self::RawHidProfileIdentity(_) => None,
         }
@@ -165,12 +165,12 @@ pub fn generate_synthetic_identity(
             ];
             SyntheticIdentityValue::UnifyingReceiverRoute(unifying_receiver_route(serial))
         }
-        SyntheticIdentityKind::DeviceUnitId => SyntheticIdentityValue::DeviceUnitId([
+        SyntheticIdentityKind::DeviceUnitId => SyntheticIdentityValue::DeviceUnitId(UnitId::new([
             DEVICE_UNIT_MAGIC[0],
             DEVICE_UNIT_MAGIC[1],
             DEVICE_UNIT_MAGIC[2],
             ordinal,
-        ]),
+        ])),
         SyntheticIdentityKind::DeviceSerialNumber => {
             let mut value = [0; 12];
             value[..DEVICE_SERIAL_PREFIX.len()].copy_from_slice(DEVICE_SERIAL_PREFIX);
