@@ -1403,3 +1403,33 @@ fn mice_sharing_an_event_source_fall_back_to_the_selected_one() {
         None
     );
 }
+
+/// Linux names a receiver-paired mouse by its wireless id, which can arrive
+/// after the mouse does. Nothing else about the mouse changes then.
+#[test]
+fn a_mouse_gets_its_hook_maps_once_its_source_is_known() {
+    let mouse = |product_id, unit_id| {
+        let mut inventory = direct_inventory(None, unit_id);
+        inventory.receiver.product_id = product_id;
+        inventory
+    };
+    let snapshot = InventorySnapshot {
+        inventories: vec![
+            mouse(0xb001, [1, 0, 0, 0].into()),
+            mouse(0xb002, [2, 0, 0, 0].into()),
+        ],
+        standalone: Vec::new(),
+        hid_open_failures: false,
+    };
+    let mut orch = orchestrator(Config::default());
+    orch.refresh_inventory(snapshot.clone(), InventoryRefreshKind::Observed);
+    assert_eq!(other_hook_maps(&orch).len(), 1);
+
+    let other = 1 - orch.current;
+    orch.devices[other].transport = None;
+    orch.rebuild();
+    assert!(other_hook_maps(&orch).is_empty(), "no source yet");
+
+    orch.refresh_inventory(snapshot, InventoryRefreshKind::Observed);
+    assert_eq!(other_hook_maps(&orch).len(), 1, "source known");
+}

@@ -100,7 +100,7 @@ impl HookMaps {
         let maps = self.maps_for(source);
         maps.device
             .as_ref()
-            .filter(|device| self.shift_held.contains(device.as_ref()))
+            .filter(|device| self.shift_held.contains(*device))
             .and_then(|_| maps.shift_bindings.get(&id))
     }
 

@@ -758,10 +758,11 @@ that fires it is the one that moves.
   which keyboard pressed it. The editor does not offer these actions there, and
   the agent passes such a key through if a hand edit binds one.
 - A button that the OS input hook delivers, rather than HID++ diversion, names
-  its mouse only on macOS and Linux, and only when the mouse is connected
-  directly and is the only connected one of its model. It then runs that
-  mouse's bindings and moves that mouse. Any other press runs the selected
-  device's bindings, so the action moves the selected one.
+  its mouse only on macOS and Linux, and only when no other mouse looks the same
+  to the system: a second one of its model or, on macOS, another one paired to
+  its receiver. It then runs that mouse's bindings and moves that mouse. Any
+  other press runs the selected device's bindings, so the action moves the
+  selected one.
 - If the device's receiver slot is paired to another device before the request
   runs, the request is refused.
 
