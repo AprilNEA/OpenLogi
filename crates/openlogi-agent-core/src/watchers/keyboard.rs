@@ -38,9 +38,7 @@ use crate::hardware::{
     DeviceAccess, WriteOrder, WriteTicket, cycle_backlight_effect_in_background,
 };
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
-use crate::runtime::{
-    ActionDispatcher, CaptureEpoch, CycleBacklightSink, HidppSessionId,
-};
+use crate::runtime::{ActionDispatcher, CaptureEpoch, CycleBacklightSink, HidppSessionId};
 
 use rearm::{Failure, RearmPacing};
 
@@ -737,77 +735,9 @@ impl CaptureManager for KeyboardManagerState {
                 true
             }
             KeyboardSessionEvent::Cycle(cycle) => {
-                if !device_io_allowed {
-                    debug!("backlight effect cycle while device I/O is suspended — ignored");
-                    return false;
-                }
-                // The press resolved against a plan; the slot it belongs to
-                // owns the session identity the report carries. A session
-                // replaced while the request was in flight reports nothing,
-                // and neither does a keyboard whose slot already went away.
-                let Some((route, unit_id, session)) = specs.borrow().iter().find(|spec| {
-                    spec.config_key == cycle.config_key && self.slots.contains_key(&spec.route)
-                })
-                .and_then(|spec| {
-                    let route = spec.route.clone();
-                    self.slots
-                        .get(&route)
-                        .and_then(KeyboardSlot::session)
-                        .map(|running| (route, spec.unit_id, running.id().clone()))
-                })
-                else {
-                    debug!(
-                        config = %cycle.config_key,
-                        "backlight effect cycle with no owning keyboard session — ignored"
-                    );
-                    return false;
-                };
-                info!(route = ?route, "keyboard action → cycling backlight effect");
-                // The write's own preflight compares this identity against
-                // the `0x0003` unit ID it reads before it writes, so a
-                // receiver slot re-paired while the queued cycle waited is
-                // never switched.
-                let reported_route = route.clone();
-                let events = self.events.clone();
-                cycle_backlight_effect_in_background(
-                    self.access.op(&route),
-                    self.backlight_order.ticket(&route),
-                    unit_id,
-                    move |effect| {
-                        // Routed through the event loop, not published
-                        // directly: the loop drops the report once the
-                        // session that asked for it no longer owns its slot.
-                        let _ = events.send(KeyboardSessionEvent::Effect(KeyboardEffect {
-                            route: reported_route,
-                            session,
-                            effect,
-                        }));
-                    },
-                );
-                false
+                self.handle_backlight_cycle(&cycle, device_io_allowed, specs)
             }
-            KeyboardSessionEvent::Effect(report) => {
-                // The completion carries only an effect byte: without the
-                // requesting session's identity a delayed write would show a
-                // replaced session's indicator. Publishing requires the
-                // session that pressed the key to still own its slot.
-                if self
-                    .slots
-                    .get(&report.route)
-                    .and_then(KeyboardSlot::session)
-                    .is_some_and(|running| running.owns(&report.session))
-                {
-                    // Unbounded and low-frequency: a full channel only means
-                    // the indicator host is gone.
-                    let _ = self.backlight_effects.send(report.effect);
-                } else {
-                    debug!(
-                        route = %report.route,
-                        "backlight effect from a retired session — ignored"
-                    );
-                }
-                false
-            }
+            KeyboardSessionEvent::Effect(report) => self.handle_effect_report(&report),
         }
     }
 
@@ -859,6 +789,88 @@ impl CaptureManager for KeyboardManagerState {
                 tokio::time::sleep(RETRY_DELAY).await;
             }
         }
+    }
+}
+
+impl KeyboardManagerState {
+    fn handle_backlight_cycle(
+        &mut self,
+        cycle: &KeyboardCycle,
+        device_io_allowed: bool,
+        specs: &SharedKeyboardSpecs,
+    ) -> bool {
+        if !device_io_allowed {
+            debug!("backlight effect cycle while device I/O is suspended — ignored");
+            return false;
+        }
+        // The slot's current running session owns the session identity the
+        // report carries. A cycle for a keyboard with no running session is
+        // ignored, and so is one for a non-keyboard or unknown config key.
+        let Some((route, unit_id, session)) = specs
+            .borrow()
+            .iter()
+            .find(|spec| {
+                spec.config_key == cycle.config_key && self.slots.contains_key(&spec.route)
+            })
+            .and_then(|spec| {
+                let route = spec.route.clone();
+                self.slots
+                    .get(&route)
+                    .and_then(KeyboardSlot::session)
+                    .map(|running| (route, spec.unit_id, running.id().clone()))
+            })
+        else {
+            debug!(
+                config = %cycle.config_key,
+                "backlight effect cycle with no owning keyboard session — ignored"
+            );
+            return false;
+        };
+        info!(route = ?route, "keyboard action → cycling backlight effect");
+        // The write's own preflight compares this identity against the
+        // `0x0003` unit ID it reads before it writes, so a receiver slot
+        // re-paired while the queued cycle waited is never switched.
+        let reported_route = route.clone();
+        let events = self.events.clone();
+        cycle_backlight_effect_in_background(
+            self.access.op(&route),
+            self.backlight_order.ticket(&route),
+            unit_id,
+            move |effect| {
+                // Routed through the event loop, not published directly: the
+                // loop drops the report once the session that asked for it no
+                // longer owns its slot.
+                let _ = events.send(KeyboardSessionEvent::Effect(KeyboardEffect {
+                    route: reported_route,
+                    session,
+                    effect,
+                }));
+            },
+        );
+        false
+    }
+
+    fn handle_effect_report(&self, report: &KeyboardEffect) -> bool {
+        // The completion carries only an effect byte: without the requesting
+        // session's identity a delayed write would show a replaced session's
+        // indicator. Publishing requires the session that pressed the key to
+        // still own its slot.
+        if self
+            .slots
+            .get(&report.route)
+            .and_then(KeyboardSlot::session)
+            .is_some_and(|running| running.owns(&report.session))
+        {
+            // Unbounded and low-frequency: a full channel only means the
+            // indicator host is gone.
+            let _ = self.backlight_effects.send(report.effect);
+        } else {
+            debug!(
+                route = %report.route,
+                "backlight effect from a retired session — ignored"
+            );
+        }
+        false
     }
 }
 

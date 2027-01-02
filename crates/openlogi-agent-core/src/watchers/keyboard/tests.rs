@@ -393,14 +393,17 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         )
         .unwrap();
         let (shutdown_tx, shutdown) = oneshot::channel();
+        // One channel, paired ends: the session's Done reports must reach the
+        // event loop for restart recovery to run at all.
+        let (events, event_rx) = mpsc::unbounded_channel();
         let mut manager = std::pin::pin!(manage(KeyboardManagerContext {
             specs,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
             dispatcher: actions.dispatcher(),
             backlight_order: BacklightOrder(WriteOrder::default()),
-            events: mpsc::unbounded_channel().0,
-            event_rx: mpsc::unbounded_channel().1,
+            events,
+            event_rx,
             backlight_effects: mpsc::unbounded_channel().0,
             shutdown,
         }));
@@ -624,9 +627,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         loop {
             match event_rx.recv().await {
                 Some(KeyboardSessionEvent::Done(done)) => break done,
-                Some(KeyboardSessionEvent::Input(_)) => {}
-                Some(KeyboardSessionEvent::Effect(_)) => {}
-                Some(KeyboardSessionEvent::Cycle(_)) => {}
+                Some(_) => {}
                 None => panic!("the manager keeps its event channel"),
             }
         }
@@ -995,5 +996,155 @@ async fn an_effect_report_from_a_retired_session_is_dropped() {
         effect_rx.try_recv().is_err(),
         "a retired slot reports nothing"
     );
+    actions.shutdown();
+}
+
+async fn publish_cycle_keyboard(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+) -> Arc<std::sync::Mutex<Vec<u8>>> {
+    use openlogi_device::replay::test_support::{long, short};
+    const BACKLIGHT: u8 = 4;
+    const DEVICE_INFO: u8 = 3;
+
+    let effect_writes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let recorded = Arc::clone(&effect_writes);
+    openlogi_device::test_support::publish_scripted_channel(
+        registry,
+        "cycle-keyboard",
+        route,
+        move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let reply = (request[1], request[2], request[3]);
+            match (request[2], request[3] >> 4) {
+                (0, 1) => Some(short(reply.0, reply.1, reply.2, [BACKLIGHT, 0, 0])),
+                (0, 0) if request[4..6] == [0x00, 0x03] => {
+                    Some(short(reply.0, reply.1, reply.2, [DEVICE_INFO, 0, 0]))
+                }
+                (DEVICE_INFO, 0) => {
+                    let mut payload = [0u8; 16];
+                    payload[0] = 1;
+                    payload[1..5].copy_from_slice(crate::test_support::UNIT.as_bytes());
+                    Some(long(reply.0, reply.1, reply.2, payload))
+                }
+                (0, 0) => Some(short(reply.0, reply.1, reply.2, [BACKLIGHT, 0, 3])),
+                // v3 config with an empty effect list walks all six effects.
+                (BACKLIGHT, 0) => {
+                    let mut payload = [0u8; 16];
+                    payload[0] = 1;
+                    Some(long(reply.0, reply.1, reply.2, payload))
+                }
+                // Info reports Static (0), so the next effect is Breathing (1).
+                (BACKLIGHT, 2) => {
+                    let mut payload = [0u8; 16];
+                    payload[..4].copy_from_slice(&[8, 4, 2, 0]);
+                    Some(long(reply.0, reply.1, reply.2, payload))
+                }
+                (BACKLIGHT, 3) => {
+                    recorded.lock().unwrap().push(request[4]);
+                    Some(short(reply.0, reply.1, reply.2, [0, 0, 0]))
+                }
+                _ => None,
+            }
+        },
+    )
+    .await;
+    effect_writes
+}
+
+/// A `Cycle` event is resolved in the manager: it looks up the route's unit ID
+/// and running session, writes through the shared backlight order, and its
+/// confirmed effect travels back as an `Effect` event before reaching the
+/// overlay. Suspended I/O, an unknown config key, or a slot without a running
+/// session writes nothing at all.
+#[tokio::test]
+async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
+    let access = ReceiverAccess::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let device_access = DeviceAccess {
+        receiver_access: access.clone(),
+        device_io,
+        ..crate::test_support::device_access()
+    };
+    let route = target().route;
+    let effect_writes = publish_cycle_keyboard(&device_access.registry, route.clone()).await;
+
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+        Arc::default(),
+    )
+    .unwrap();
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let (effects, mut effect_rx) = mpsc::unbounded_channel();
+    let mut state = KeyboardManagerState::new(
+        actions.dispatcher(),
+        device_access,
+        BacklightOrder(WriteOrder::default()),
+        events,
+        effects,
+    );
+    let config_key = ConfigKey::legacy_model("keyboard-a");
+    let mut spec = spec_at(&config_key, route.clone());
+    spec.unit_id = crate::test_support::UNIT;
+    let (_spec_tx, specs) = watch::channel(Arc::new(vec![spec]));
+    let requests = access.subscribe_requests();
+    state
+        .slots
+        .insert(route.clone(), KeyboardSlot::running(live_session(7)));
+
+    // 1. Live owning session: cycles Static (0) -> Breathing (byte 2; 1 is the
+    // excluded None sentinel) and reports it.
+    const BREATHING: u8 = 2;
+    assert!(!state.handle_session_event(
+        KeyboardSessionEvent::Cycle(KeyboardCycle {
+            config_key: config_key.clone(),
+        }),
+        true,
+        &requests,
+        &specs,
+    ));
+    let report = tokio::time::timeout(std::time::Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("the confirmed cycle reaches the manager's event queue")
+        .expect("the event channel stays open");
+    assert_eq!(effect_writes.lock().unwrap().as_slice(), [BREATHING]);
+    assert!(!state.handle_session_event(report, true, &requests, &specs));
+    assert_eq!(effect_rx.recv().await, Some(BREATHING));
+
+    // 2. Suspended I/O, 3. a non-keyboard config key, and 4. a slot without a
+    // running session all leave the keyboard untouched.
+    for (config_key, allowed, with_slot) in [
+        (config_key.clone(), false, true),
+        (ConfigKey::legacy_model("mouse"), true, true),
+        (config_key, true, false),
+    ] {
+        if !with_slot {
+            state.slots.remove(&route);
+        }
+        assert!(!state.handle_session_event(
+            KeyboardSessionEvent::Cycle(KeyboardCycle { config_key }),
+            allowed,
+            &requests,
+            &specs,
+        ));
+    }
+
+    // Give any wrongly spawned write a chance to land, then check nothing did.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(effect_writes.lock().unwrap().as_slice(), [BREATHING]);
+    assert!(matches!(
+        effect_rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(matches!(
+        event_rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     actions.shutdown();
 }
