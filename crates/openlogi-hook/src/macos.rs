@@ -46,9 +46,9 @@ pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
 use senderless_button::SenderlessButtonResolver;
 use translate::{VERTICAL, translate, translate_key};
 use watchdog::{
-    CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog, LIFECYCLE_POLL_INTERVAL,
-    LifecycleDecision, LifecycleExitReason, LifecycleObservation, LifecycleWatchdog, PowerEpoch,
-    RearmBudget, TapPhase, Transition, WatchdogSignals,
+    CALLBACK_IDLE_RECHECK, CALLBACK_POLL_INTERVAL, CallbackActivity, CallbackWatchdog,
+    LIFECYCLE_POLL_INTERVAL, LifecycleDecision, LifecycleExitReason, LifecycleObservation,
+    LifecycleWatchdog, PowerEpoch, RearmBudget, TapPhase, Transition, WatchdogSignals,
 };
 
 pub(crate) struct HookInner {
@@ -410,6 +410,11 @@ fn spawn_callback_watchdog(
                 let phase = signals.phase();
                 if matches!(phase, TapPhase::TapStopped | TapPhase::ThreadExited) {
                     return;
+                }
+                if callback_activity.park_while_idle(signals.now_millis(), CALLBACK_IDLE_RECHECK) {
+                    // The sleep watched nothing: start a fresh schedule so it
+                    // is not charged to a callback entered as it ended.
+                    watchdog = CallbackWatchdog::watching_since(signals.now_millis(), power_epoch());
                 }
                 thread::sleep(CALLBACK_POLL_INTERVAL);
                 let entered = callback_activity.entered_at_ms();
