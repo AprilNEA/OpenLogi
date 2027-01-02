@@ -18,16 +18,19 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
+use openlogi_core::app::AppProfileKey;
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
+    Action, ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
     ActionRingSlot,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
 use self::editor::{PowerUserInputs, action_library};
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
-use crate::state::{AppState, StateEvent};
+use crate::features::keyboard::editors::{
+    PowerUserKind, text_editor_placeholder, text_editor_seed,
+};
+use crate::state::{AppState, ConfigKey, DeviceRecord, StateEvent};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, stacked_row, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
@@ -43,9 +46,21 @@ pub struct ActionRingPanel {
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
+    /// What the inputs were last filled from; see [`Self::seed_inputs`].
+    seeded_from: Option<InputSeed>,
     library_scroll: ScrollHandle,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
+}
+
+/// The binding the editor's inputs show: the slot, the layout it belongs to,
+/// and the action it holds.
+#[derive(PartialEq)]
+struct InputSeed {
+    device: Option<ConfigKey>,
+    app: Option<AppProfileKey>,
+    slot: ActionRingSlot,
+    action: Option<Action>,
 }
 
 impl ActionRingPanel {
@@ -62,6 +77,7 @@ impl ActionRingPanel {
             type_text_input: None,
             applescript_input: None,
             shell_command_input: None,
+            seeded_from: None,
             library_scroll: ScrollHandle::new(),
             state_obs,
         }
@@ -102,6 +118,49 @@ impl ActionRingPanel {
             ),
         }
     }
+
+    /// Fill each input with the selected slot's value, or clear it when the
+    /// slot holds another kind of action. Runs only when the binding on screen
+    /// changes, so an unrelated repaint never discards a draft.
+    fn seed_inputs(
+        &mut self,
+        layout: &ActionRingLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (device, app) = AppState::try_read(cx).map_or((None, None), |state| {
+            (
+                state.current_record().map(DeviceRecord::device_key),
+                state.editing_action_ring_app().cloned(),
+            )
+        });
+        let seed = InputSeed {
+            device,
+            app,
+            slot: self.selected_slot,
+            action: layout
+                .slots
+                .get(&self.selected_slot)
+                .map(|entry| entry.action().clone()),
+        };
+        if self.seeded_from.as_ref() == Some(&seed) {
+            return;
+        }
+        for (input, kind) in [
+            (&self.application_input, PowerUserKind::OpenApplication),
+            (&self.shortcut_input, PowerUserKind::CustomShortcut),
+            (&self.type_text_input, PowerUserKind::TypeText),
+            (&self.applescript_input, PowerUserKind::RunAppleScript),
+            (&self.shell_command_input, PowerUserKind::RunShellCommand),
+        ] {
+            if let Some(input) = input {
+                let text = text_editor_seed(seed.action.as_ref(), kind);
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        }
+        self.invalid_input = None;
+        self.seeded_from = Some(seed);
+    }
 }
 
 impl Focusable for ActionRingPanel {
@@ -127,7 +186,10 @@ impl Render for ActionRingPanel {
             window,
             cx,
         );
-        let power_user = self.power_user_inputs(window, cx);
+        let mut power_user = self.power_user_inputs(window, cx);
+        self.seed_inputs(&layout, window, cx);
+        // Seeding replaces the text an error was about.
+        power_user.invalid = self.invalid_input;
         let view = cx.entity();
 
         v_flex()
@@ -366,6 +428,7 @@ fn slot_button(
     let selected_view = view.clone();
 
     BaseButton::new(("action-ring-slot", index))
+        .debug_selector(move || format!("ring-slot-{index}"))
         .selected(selected)
         .absolute()
         .left(px(left))

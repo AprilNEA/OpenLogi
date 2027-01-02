@@ -278,7 +278,7 @@ fn application_editor_card(
 
 /// The shared editor only knows the path, so re-adding the bound path would
 /// drop the target's saved display name. Keep the bound target in that case.
-fn keep_application_name(bound: Option<Action>, picked: Action) -> Action {
+pub(crate) fn keep_application_name(bound: Option<Action>, picked: Action) -> Action {
     match (bound, &picked) {
         (Some(Action::OpenApplication(bound)), Action::OpenApplication(target))
             if bound.path() == target.path() =>

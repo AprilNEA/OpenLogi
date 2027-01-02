@@ -1159,7 +1159,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1167,6 +1167,117 @@ mod tests {
         assert!(
             after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
             "scrolling the camera page did not reach the last control: {after:?} from {before:?} body {body_before:?} -> {body_after:?}"
+        );
+    }
+
+    /// The Actions Ring tab beside the rail.
+    struct ActionRingPage {
+        panel: gpui::Entity<super::ActionRingPanel>,
+    }
+
+    impl Render for ActionRingPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::h_flex()
+                .size_full()
+                .child(div().w(px(super::DETAIL_RAIL_W)).flex_shrink_0())
+                .child(super::tab_body(
+                    super::DetailTab::ActionsRing,
+                    super::ContentWidth::Medium,
+                    self.panel.clone(),
+                ))
+        }
+    }
+
+    /// The slot card has a fixed height, so a long command in its header must
+    /// not push the pinned shortcut field out of it, nor leave the library
+    /// between them too short to scroll to its last action.
+    #[gpui::test]
+    fn a_long_ring_command_leaves_the_slot_card_usable_in_the_minimum_window(
+        cx: &mut TestAppContext,
+    ) {
+        use openlogi_core::binding::{Action, ActionRingSlot, RingAction};
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::default();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+                    ..Sources::in_memory(config, &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+            let command = Action::RunShellCommand("open -a Kitty && ".repeat(60));
+            let command = RingAction::new(command).expect("a valid ring action");
+            AppState::apply(cx, |state| {
+                state.commit_action_ring_slot(ActionRingSlot::Top, Some(command))
+            });
+        });
+        let (_view, cx) = cx.add_window_view(|_window, cx| ActionRingPage {
+            panel: cx.new(super::ActionRingPanel::new),
+        });
+        cx.simulate_resize(MIN_WINDOW);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        scroll_tab_body(cx);
+
+        let card = cx
+            .debug_bounds("ring-slot-editor")
+            .expect("the slot editor renders");
+        let payload = cx
+            .debug_bounds("ring-slot-payload")
+            .expect("the header shows the command");
+        let shortcut = cx
+            .debug_bounds("ring-custom-shortcut")
+            .expect("the custom shortcut editor renders");
+        assert!(
+            payload.left() >= card.left() && payload.right() <= card.right(),
+            "the command {payload:?} leaves the slot card {card:?}"
+        );
+        assert!(
+            shortcut.top() >= payload.bottom() && shortcut.bottom() <= card.bottom(),
+            "the shortcut field {shortcut:?} is cut off by the slot card {card:?}"
+        );
+        assert!(
+            shortcut.top() >= px(0.) && shortcut.bottom() <= MIN_WINDOW.height,
+            "scrolling did not reach the shortcut field: {shortcut:?}"
+        );
+
+        let last = crate::features::binding_editor::grouped_catalog()
+            .into_iter()
+            .flat_map(|(_, actions)| actions)
+            .rfind(|action| RingAction::new(action.clone()).is_ok())
+            .expect("the library lists an action");
+        // `debug_bounds` takes a static name.
+        let last: &'static str = format!("ring-action-{last:?}").leak();
+        let before = cx.debug_bounds(last).expect("the last action renders");
+        assert!(
+            before.top() > shortcut.top(),
+            "the last action starts in view, so scrolling proves nothing: {before:?}"
+        );
+        // A new swipe: the page keeps the one that scrolled it.
+        cx.simulate_event(ScrollEvent {
+            position: point(
+                card.center().x,
+                payload.bottom() + (shortcut.top() - payload.bottom()) / 2.,
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        draw(cx);
+        let after = cx.debug_bounds(last).expect("the last action renders");
+        assert!(
+            after.top() >= payload.bottom() && after.bottom() <= shortcut.top(),
+            "scrolling the library did not reach its last action: {after:?} between {payload:?} and {shortcut:?}"
         );
     }
 
@@ -1186,11 +1297,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the tab body scrolls");
             // The body's center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
                 position: point(body.left() + px(8.), px(300.)),
