@@ -1,7 +1,7 @@
 # Owner: openlogi_core::config::ConfigEdit (config/edit.rs) — how a writer
 # other than the settings app saves config.toml: only at the revision it
 # read, after waiting out another writer's save. DeviceEdit adds which key a
-# device setting goes under and what a link override refuses.
+# device setting goes under and which link override an edit replaces.
 id: core-config-edit-owner
 language: rust
 severity: error
@@ -28,3 +28,63 @@ rule:
           any:
             - pattern: ConfigFile::load_from_path($$$)
             - pattern: ConfigFile::load_or_default()
+---
+id: core-device-override-normalization-owner
+language: rust
+severity: error
+message: Pass device values to Config setters; config/per_device.rs owns clearing overrides equal to app-wide values.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/per_device.rs
+rule:
+  pattern: ($VALUE != $CONFIG.app_settings.$FIELD).then_some($VALUE)
+constraints:
+  FIELD:
+    regex: ^(thumbwheel_sensitivity|momentum_scrolling)$
+---
+id: core-link-setting-owner
+language: rust
+severity: error
+message: Use DeviceConfig::set_link_setting; config/device.rs owns replacing a device default and clearing the current connection's matching override.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/device.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    - pattern: $DEVICE.$FIELD = $VALUE
+    - inside:
+        pattern: $CONFIG.edit_device($$$)
+        stopBy: end
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'
+constraints:
+  FIELD:
+    regex: ^(dpi|invert_scroll|scroll_resolution|lighting|smartshift)$
+---
+id: core-config-reference-rewrite-owner
+language: rust
+severity: error
+message: Use Config::repoint_references in config/identity.rs; reference rewrites must also deduplicate host-switch targets in order.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/identity.rs
+rule:
+  any:
+    - pattern: |
+        if let Some(($NEW, _)) = $RENAMES.get($TARGET) {
+            *$TARGET = $NEW.clone();
+        }
+    - pattern: |
+        if $TARGET.as_str() == $OLD {
+            $TARGET.clone_from($NEW);
+        }

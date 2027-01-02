@@ -1,6 +1,5 @@
-//! Teardown signalling for the foreground observer worker: a stop flag a
-//! backend can block on, paired with a wake pipe it can `poll` next to its
-//! display connection.
+//! The stop flag is paired with a wake pipe so a backend can `poll` it next to
+//! its display connection.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -9,9 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
-
-use tracing::debug;
+use std::time::Duration;
 
 use super::lock_unpoisoned;
 use crate::linux::{create_pipe, signal_pipe};
@@ -20,7 +17,6 @@ struct StopState {
     requested: AtomicBool,
     wait_lock: Mutex<()>,
     changed: Condvar,
-    /// Async observers parked on [`StopToken::stopped`].
     wakers: Mutex<Vec<Waker>>,
 }
 
@@ -119,8 +115,8 @@ impl StopToken {
         self.state.wait_timeout(timeout)
     }
 
-    /// Resolves once stop is requested, for observers that wait on async
-    /// transports and must not tear their transport down to be woken.
+    /// For observers that wait on async transports and must not tear their
+    /// transport down to be woken.
     pub(super) async fn stopped(&self) {
         std::future::poll_fn(|cx| self.state.poll_stopped(cx)).await;
     }
@@ -140,68 +136,6 @@ pub(super) fn stop_pair() -> io::Result<(StopControl, StopToken)> {
         },
         StopToken { state, wake: read },
     ))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PollResult {
-    SourceReady,
-    StopRequested,
-    DeadlineReached,
-    Error,
-}
-
-/// Wait for a native display fd, observer teardown, or an optional deadline.
-/// A deadline is used only for targeted reconnect/drain work; steady-state
-/// event delivery passes `None` and blocks indefinitely.
-pub(super) fn poll_source_or_stop(
-    source_fd: Option<RawFd>,
-    stop_fd: RawFd,
-    deadline: Option<Instant>,
-) -> PollResult {
-    let mut fds = [
-        libc::pollfd {
-            fd: stop_fd,
-            events: libc::POLLIN | libc::POLLERR | libc::POLLHUP,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: source_fd.unwrap_or(-1),
-            events: libc::POLLIN | libc::POLLERR | libc::POLLHUP,
-            revents: 0,
-        },
-    ];
-
-    loop {
-        let timeout = deadline.map_or(-1, |deadline| {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                0
-            } else {
-                i32::try_from(remaining.as_millis().max(1).min(i32::MAX as u128))
-                    .unwrap_or(i32::MAX)
-            }
-        });
-        // SAFETY: `fds` is a live two-element pollfd array for the whole call;
-        // poll writes only each element's `revents` field.
-        let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
-        if result > 0 {
-            if fds[0].revents != 0 {
-                return PollResult::StopRequested;
-            }
-            if fds[1].revents != 0 {
-                return PollResult::SourceReady;
-            }
-            continue;
-        }
-        if result == 0 {
-            return PollResult::DeadlineReached;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            debug!("frontmost: native event poll failed: {error}");
-            return PollResult::Error;
-        }
-    }
 }
 
 #[cfg(test)]

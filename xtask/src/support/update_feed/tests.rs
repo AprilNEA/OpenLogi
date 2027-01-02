@@ -1,4 +1,4 @@
-use super::{MacArch, appcast_url, record_dir, release_dir, release_page_url, release_url};
+use super::{MacArch, UpdateHost, record_dir, release_dir, release_page_url};
 use crate::support::release_tag::ReleaseTag;
 
 #[test]
@@ -7,7 +7,7 @@ fn a_release_keeps_its_artifacts_and_its_feed_record_in_its_own_directory() {
     assert_eq!(release_dir(&tag), "releases/v0.8.18-beta.3");
     assert_eq!(record_dir(&tag), "releases/v0.8.18-beta.3/feed");
     assert_eq!(
-        release_url("https://updates.openlogi.org//", &tag),
+        UpdateHost::from("https://updates.openlogi.org//").release_url(&tag),
         "https://updates.openlogi.org/releases/v0.8.18-beta.3"
     );
     assert_eq!(
@@ -19,11 +19,11 @@ fn a_release_keeps_its_artifacts_and_its_feed_record_in_its_own_directory() {
 #[test]
 fn each_architecture_reads_its_own_feed_on_the_channel() {
     assert_eq!(
-        appcast_url("https://updates.openlogi.org/", MacArch::Arm64),
+        UpdateHost::from("https://updates.openlogi.org/").appcast_url(MacArch::Arm64),
         "https://updates.openlogi.org/channels/stable/appcast-arm64.xml"
     );
     assert_eq!(
-        appcast_url("https://mirror.example.org", MacArch::X86_64),
+        UpdateHost::from("https://mirror.example.org").appcast_url(MacArch::X86_64),
         "https://mirror.example.org/channels/stable/appcast-x86_64.xml"
     );
 }

@@ -9,8 +9,8 @@ tarpc encodes the **method order**, so the wire format is positional:
 - serde enums that cross the IPC boundary are append-only too. serde encodes the
   declaration index, NOT a `#[repr(u8)]` discriminant — the two can disagree. The wire
   surface is wider than this crate: serde types from `openlogi-core` (device model,
-  `DeviceKind`, actions, config) and `openlogi-hid` (write errors) ride inside RPC
-  payloads, so the same rule binds them.
+  `DeviceKind`, actions, config, and the `hid` module's settings and `WriteError`)
+  ride inside RPC payloads, so the same rule binds them.
 - Any wire change regenerates the golden tests in
   `crates/openlogi-ipc/tests/wire_format.rs` — the failure message prints the bytes
   (`left` is the new encoding) — and needs `PROTOCOL_VERSION` (checked strict-equal
@@ -21,11 +21,14 @@ tarpc encodes the **method order**, so the wire format is positional:
   and update together, so the check only has to tell released builds apart. Read the
   released value with
   `git show "$(git describe --tags --abbrev=0 --match 'v*' origin/master)":crates/openlogi-ipc/src/ipc.rs | grep 'pub const PROTOCOL_VERSION'`:
-  - master still at the released value: increment it, add a `/// vN:` history line,
-    and update the pinned-version assertion.
+  - master still at the released value: increment it, replace the `/// vN:` note with
+    one for the new version, and update the pinned-version assertion.
   - master already above it: the change joins that unreleased version. Extend its
-    `/// vN:` line and leave the constant and the pin alone. When a rebase brings in
-    an unreleased bump, drop yours and fold its note into that line.
+    `/// vN:` note and leave the constant and the pin alone. When a rebase brings in
+    an unreleased bump, drop yours and fold its note into that one.
+
+  The doc comment describes the current version only. Git history has the notes of
+  earlier versions; do not add them back.
 
   Two dev builds of one unreleased version can then disagree on the wire without a
   version error; rebuild both.

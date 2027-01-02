@@ -1,11 +1,10 @@
-//! `openlogi diag host-switch` — move one device to another Easy-Switch host.
-//!
 //! Unlike the other diag subcommands, this one goes through the running agent:
 //! the agent owns the device's HID channel, and the device leaves this
 //! computer's radio link as soon as the write takes effect.
 
 use anyhow::{Context as _, Result, anyhow};
-use clap::Args;
+use clap::{Args, builder::TypedValueParser as _};
+use openlogi_core::hid::HostSlot;
 use tarpc::context;
 
 use super::select_inventory_device;
@@ -19,8 +18,8 @@ pub struct HostSwitchArgs {
     #[arg(long)]
     pub device: String,
     /// Zero-based Easy-Switch slot (0, 1 or 2 on a three-channel device).
-    #[arg(long)]
-    pub host: u8,
+    #[arg(long, value_parser = clap::value_parser!(u8).try_map(HostSlot::try_from))]
+    pub host: HostSlot,
 }
 
 /// Ask the running agent to switch one device to another paired host slot.
@@ -40,8 +39,10 @@ pub async fn run(args: HostSwitchArgs) -> Result<()> {
             };
             anyhow!("the running Agent {what}; {name} may have switched anyway")
         })?;
-    result.with_context(|| format!("could not switch {name} ({route}) to host {host}"))?;
-    println!("Sent {name} ({route}) to zero-based host {host}.");
+    result.with_context(|| {
+        format!("could not switch {name} ({route}) to Easy-Switch channel {host}")
+    })?;
+    println!("Sent {name} ({route}) to Easy-Switch channel {host}.");
     println!("ChangeHost is fire-and-forget: this does not confirm that the device arrived.");
     Ok(())
 }

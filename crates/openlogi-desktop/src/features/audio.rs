@@ -1,22 +1,20 @@
-//! The Audio tab of a headset: its sidetone level.
-//!
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
-//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++
-//! `0x8300` documents. A release goes through [`AppState::commit_sidetone`],
-//! which writes the headset; the headset keeps the level across power
-//! cycles, so nothing is saved. When the headset refuses the write, the
-//! slider returns to the level the headset reads back.
+//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++ `0x8300`
+//! documents. The headset keeps the level across power cycles, so nothing is
+//! saved.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window,
 };
-use gpui_kit::component::{h_flex, slider::Slider, v_flex};
+use gpui_kit::component::{slider::Slider, v_flex};
 use openlogi_core::hid::SidetoneLevel;
 
-use crate::state::{AppState, DeviceKey, SidetoneLoad, StateEvent};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::state::{AppState, ConfigKey, SidetoneLoad, StateEvent};
+use crate::ui::commit_slider::{DeviceSlider, SliderRange};
+use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, Palette};
 
 /// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
@@ -52,16 +50,13 @@ impl Render for AudioPanel {
     }
 }
 
-/// What the sidetone row needs about the selected headset.
 struct SidetoneFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: SidetoneLoad,
     reachable: bool,
 }
 
 impl SidetoneFacts {
-    /// The selected headset's facts, or `None` when nothing is selected or
-    /// the device has no `0x8300`.
     fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_sidetone_supported() {
@@ -75,8 +70,6 @@ impl SidetoneFacts {
         })
     }
 
-    /// The level to put the slider on, or `None` while the slider must not
-    /// show: the headset is offline, or its reading has not landed.
     fn slider_level(&self) -> Option<SidetoneLevel> {
         match &self.load {
             SidetoneLoad::Ready(level) if self.reachable => Some(**level),
@@ -85,51 +78,31 @@ impl SidetoneFacts {
     }
 }
 
-/// The slider, kept across frames, with the headset it was built for.
-struct SidetoneSlider {
-    key: DeviceKey,
-    slider: CommitSlider<SidetoneLevel>,
-}
+type SidetoneSlider = DeviceSlider<SidetoneLevel>;
 
 impl SidetoneSlider {
-    /// Keep `current` in step with `facts`: drop the slider when it must not
-    /// show, build one for a newly selected headset, or move the thumb when
-    /// the level changed underneath it.
     fn sync<V: 'static>(
         current: &mut Option<Self>,
         facts: &SidetoneFacts,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let Some(level) = facts.slider_level() else {
-            *current = None;
-            return;
-        };
-        if let Some(existing) = current
-            .as_ref()
-            .filter(|existing| existing.key == facts.key)
-        {
-            existing.slider.sync(level, window, cx);
-            return;
-        }
-        let slider = CommitSlider::new(
-            SliderRange::new(SidetoneLevel::OFF, SidetoneLevel::MAX),
-            level,
+        Self::sync_for_device(
+            current,
+            facts.slider_level().map(|level| {
+                (
+                    &facts.key,
+                    SliderRange::new(SidetoneLevel::OFF, SidetoneLevel::MAX),
+                    level,
+                )
+            }),
+            window,
             cx,
-            // `commit_sidetone` resolves the headset when the thumb is
-            // released, so a device switch mid-drag writes the headset now
-            // on screen.
             |_, level, cx| AppState::apply(cx, |state| state.commit_sidetone(level)),
         );
-        *current = Some(Self {
-            key: facts.key.clone(),
-            slider,
-        });
     }
 }
 
-/// The row: a header with the level as a percent, the slider or a status
-/// line, and what the setting does.
 fn sidetone_section(
     facts: SidetoneFacts,
     slider: Option<&SidetoneSlider>,
@@ -163,32 +136,13 @@ fn sidetone_section(
             status_line(tr!("audio.sidetone_unsupported"), pal).into_any_element()
         }
     };
-    v_flex()
-        .gap_3()
-        .w_full()
-        .child(
-            h_flex()
-                .justify_between()
-                .items_baseline()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_muted)
-                        .child(tr!("audio.sidetone")),
-                )
-                .children(shown.map(|level| {
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("audio.sidetone_percent", percent => level.percent()))
-                })),
-        )
-        .child(body)
-        .child(
-            div()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(tr!("audio.sidetone_description")),
-        )
+    SliderRow::new(tr!("audio.sidetone"), body)
+        .description(tr!("audio.sidetone_description"))
+        .when_some(shown, |row, level| {
+            row.value(
+                tr!("audio.sidetone_percent", percent => level.percent()),
+                [tr!("audio.sidetone_percent", percent => SidetoneLevel::MAX.percent())],
+            )
+        })
         .into_any_element()
 }

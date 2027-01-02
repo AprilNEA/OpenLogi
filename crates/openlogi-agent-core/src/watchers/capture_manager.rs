@@ -1,38 +1,67 @@
-//! The select loop the gesture and keyboard capture managers share.
-//!
-//! The two managers deliberately keep separate state machines (see
-//! [`super::capture_session`]): how many slots they track, how they lease the
-//! receiver, and what retiring a session cancels all differ. What they wait
-//! on, and in which order, does not. [`run`] is that loop; a
-//! [`CaptureManager`] is the state machine it drives.
+//! The gesture and keyboard managers deliberately keep separate state machines:
+//! what keys a slot, what a session targets, and what retiring a session cancels
+//! all differ. What they wait on, and in which order, does not.
 
 use openlogi_hid::{DeviceIoGate, PendingCaptureRestore};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::capture_session::CaptureRecovery;
 use super::retry::wait_for_deadline;
 use super::shutdown::ManagerCompletion;
 use crate::receiver_access::ReceiverRequestState;
 
-/// Firmware ownership a finished session could not release, and when its
-/// manager may next try.
 pub(super) struct PendingRestore {
     pub(super) token: PendingCaptureRestore,
     pub(super) retry_at: Instant,
 }
 
-/// One capture manager's state machine, as [`run`] drives it.
+pub(super) trait OwedRestore {
+    /// `None` while a task runs the restore.
+    fn waiting_mut(&mut self) -> Option<&mut PendingRestore>;
+}
+
+impl OwedRestore for PendingRestore {
+    fn waiting_mut(&mut self) -> Option<&mut PendingRestore> {
+        Some(self)
+    }
+}
+
+pub(super) fn expedite_pending_restores<'a, Restore: OwedRestore + 'a>(
+    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<Restore>>,
+) {
+    let now = Instant::now();
+    for recovery in recoveries {
+        if let Some(pending) = recovery
+            .pending_restore
+            .as_mut()
+            .and_then(OwedRestore::waiting_mut)
+        {
+            pending.retry_at = now;
+        }
+    }
+}
+
+pub(super) fn has_pending_restores<'a, Restore: 'a>(
+    mut recoveries: impl Iterator<Item = &'a CaptureRecovery<Restore>>,
+) -> bool {
+    recoveries.any(|recovery| recovery.pending_restore.is_some())
+}
+
 pub(super) trait CaptureManager {
-    /// What the orchestrator publishes for this manager to keep armed.
     type Published: Clone;
-    /// An ordered report from one of the manager's session tasks.
     type Event;
+    type Channels;
 
-    /// Bring the tracked sessions in line with `published`. Only called while
-    /// host device I/O is allowed.
-    async fn reconcile(&mut self, requests: ReceiverRequestState, published: &Self::Published);
+    /// Only called while host device I/O is allowed.
+    async fn reconcile(
+        &mut self,
+        requests: &ReceiverRequestState,
+        published: &Self::Published,
+        channels: &Self::Channels,
+    );
 
-    /// Apply one session report. Returns whether it calls for a reconcile.
+    /// Returns whether the report calls for a reconcile.
     fn handle_session_event(
         &mut self,
         event: Self::Event,
@@ -41,44 +70,43 @@ pub(super) trait CaptureManager {
         published: &watch::Receiver<Self::Published>,
     ) -> bool;
 
-    /// The next instant recovery work can make progress, if any.
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant>;
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+        published: &Self::Published,
+    ) -> Option<Instant>;
 
-    /// Whether any finished session still owes the firmware a restore.
     fn has_pending_restores(&self) -> bool;
 
-    /// Make every owed restore due now.
     fn expedite_pending_restores(&mut self);
 
-    /// Stop every tracked session, wait for each ordered completion, then
-    /// retain and retry owed restores until firmware ownership is released.
+    /// Must wait for each session's ordered completion, then retain and retry
+    /// owed restores until firmware ownership is released.
     async fn drain_for_shutdown(
         &mut self,
         events: &mut mpsc::UnboundedReceiver<Self::Event>,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         published: &watch::Receiver<Self::Published>,
+        channels: &Self::Channels,
     );
 }
 
-/// Everything [`run`] waits on.
 pub(super) struct ManagerInputs<M: CaptureManager> {
-    /// The orchestrator's publication for this manager.
+    pub(super) channels: M::Channels,
     pub(super) published: watch::Receiver<M::Published>,
-    /// Exclusive receiver requests, which suspend capture while pairing or a
-    /// host transition owns the receiver.
+    /// These suspend capture on every device that pairing or a host transition
+    /// takes.
     pub(super) receiver_requests: watch::Receiver<ReceiverRequestState>,
-    /// Inventory channel publications: a change can unblock an owed restore.
+    /// A change can unblock an owed restore.
     pub(super) registry_changes: watch::Receiver<()>,
-    /// Host device-I/O gate.
     pub(super) device_io: DeviceIoGate,
-    /// Reports from the manager's session tasks.
     pub(super) events: mpsc::UnboundedReceiver<M::Event>,
-    /// The process lifecycle's stop request.
     pub(super) shutdown: oneshot::Receiver<()>,
 }
 
-/// A registry change matters only while a restore is owed; otherwise this
-/// never resolves. Returns whether the registry is still open.
+/// A registry change matters only while a restore is owed. Returns whether the
+/// registry is still open.
 async fn wait_for_registry_change(
     changes: &mut watch::Receiver<()>,
     has_pending_restore: bool,
@@ -89,13 +117,12 @@ async fn wait_for_registry_change(
     changes.changed().await.is_ok()
 }
 
-/// Drive `manager` until the lifecycle asks it to stop or one of its
-/// control-plane sources closes. Runs for the lifetime of the process.
 pub(super) async fn run<M: CaptureManager>(
     mut manager: M,
     inputs: ManagerInputs<M>,
 ) -> ManagerCompletion {
     let ManagerInputs {
+        channels,
         mut published,
         mut receiver_requests,
         mut registry_changes,
@@ -109,14 +136,17 @@ pub(super) async fn run<M: CaptureManager>(
         if reconcile {
             reconcile = false;
             if device_io.allows_io() {
-                let requests = *receiver_requests.borrow_and_update();
+                let requests = receiver_requests.borrow_and_update().clone();
                 let wanted = published.borrow_and_update().clone();
-                manager.reconcile(requests, &wanted).await;
+                manager.reconcile(&requests, &wanted, &channels).await;
             }
         }
 
-        let requests = *receiver_requests.borrow();
-        let deadline = manager.deadline(requests, device_io.allows_io());
+        let deadline = manager.deadline(
+            &receiver_requests.borrow(),
+            device_io.allows_io(),
+            &published.borrow(),
+        );
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             reconcile = true;
             continue;
@@ -128,7 +158,7 @@ pub(super) async fn run<M: CaptureManager>(
 
             _ = &mut shutdown => {
                 manager
-                    .drain_for_shutdown(&mut events, &receiver_requests, &published)
+                    .drain_for_shutdown(&mut events, &receiver_requests, &published, &channels)
                     .await;
                 return ManagerCompletion::Graceful;
             }

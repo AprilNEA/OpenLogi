@@ -4,11 +4,11 @@ use std::path::Path;
 
 use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
-use openlogi_core::hid::{DeviceRoute, Dpi, ReportRate, SmartShiftStatus};
+use openlogi_core::hid::Dpi;
 use openlogi_ipc::{AgentClient, AgentSnapshot};
 use tarpc::context;
 
-use super::{ApiCommand, ApiError, select_device};
+use super::{ApiCommand, ApiError, Code, Persistence, select_device};
 use crate::agent;
 
 pub(super) struct Save(DeviceEdit);
@@ -40,40 +40,31 @@ impl Save {
             }
             ApiCommand::EasySwitch { .. } => {
                 return Err(ApiError::new(
-                    "invalid_value",
+                    Code::InvalidValue,
                     "the device keeps Easy-Switch names itself; drop --save",
                 ));
             }
             _ => {
                 return Err(ApiError::new(
-                    "invalid_value",
+                    Code::InvalidValue,
                     "--save requires an explicit setting change",
                 ));
             }
         };
         let route = select_device(snapshot, device)?;
-        let (slot, model) = snapshot
-            .inventory
-            .iter()
-            .find_map(|inventory| {
-                inventory.paired.iter().find_map(|paired| {
-                    (DeviceRoute::for_slot(inventory, paired.slot).as_ref() == Some(&route))
-                        .then_some(paired)
-                        .and_then(|paired| {
-                            paired.model_info.as_ref().map(|model| (paired.slot, model))
-                        })
-                })
-            })
+        let (slot, model) = route
+            .find_in(&snapshot.inventory)
+            .and_then(|paired| paired.model_info.as_ref().map(|model| (paired.slot, model)))
             .ok_or_else(|| {
                 ApiError::new(
-                    "identity_unavailable",
+                    Code::IdentityUnavailable,
                     "saving requires a probed HID++ device identity",
                 )
             })?;
         let identity = DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-        if identity.config_key().is_none() {
+        if identity.physical_key().is_none() {
             return Err(ApiError::new(
-                "identity_unavailable",
+                Code::IdentityUnavailable,
                 "device has no persistent physical identity",
             ));
         }
@@ -84,8 +75,6 @@ impl Save {
             model.unit_id,
         );
         let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).map_err(refused)?;
-        // Stage the DPI the command names now, so a per-link override refuses
-        // it before any hardware I/O.
         if let ApiCommand::Dpi {
             set: Some(value), ..
         } = command
@@ -96,70 +85,52 @@ impl Save {
         Ok(Self(edit))
     }
 
-    pub(super) fn fn_lock(&mut self, value: bool) -> Result<(), ApiError> {
-        self.0.set(DeviceSetting::FnLock(value)).map_err(refused)
-    }
-
-    pub(super) fn keep_os_layout(&mut self, keep: bool) -> Result<(), ApiError> {
-        self.0
-            .set(DeviceSetting::KeepOsLayout(keep))
-            .map_err(refused)
-    }
-
-    pub(super) fn report_rate(&mut self, rate: ReportRate) -> Result<(), ApiError> {
-        self.0.set(DeviceSetting::ReportRate(rate)).map_err(refused)
-    }
-
-    pub(super) fn smartshift(&mut self, state: SmartShiftStatus) -> Result<(), ApiError> {
-        self.0
-            .set(DeviceSetting::SmartShift(state.into()))
-            .map_err(refused)
+    pub(super) fn stage(&mut self, setting: DeviceSetting) -> Result<(), ApiError> {
+        self.0.set(setting).map_err(refused)
     }
 
     pub(super) async fn commit(self, client: &AgentClient) -> Result<(), ApiError> {
         self.0.commit().map_err(|error| {
             let code = match &error {
-                ConfigError::Conflict { .. } => "config_conflict",
+                ConfigError::Conflict { .. } => Code::ConfigConflict,
                 ConfigError::Write { source, .. }
                     if source.kind() == std::io::ErrorKind::WouldBlock =>
                 {
-                    "config_busy"
+                    Code::ConfigBusy
                 }
-                _ => "config_save_failed",
+                _ => Code::ConfigSaveFailed,
             };
             ApiError::new(
                 code,
                 format!("hardware readback succeeded, but configuration was not saved: {error}"),
             )
-            .after_write("not_saved")
+            .after_write(Persistence::NotSaved)
         })?;
         match agent::call(client.reload_config(context::current())).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(ApiError::new(
-                "config_reload_failed",
+                Code::ConfigReloadFailed,
                 format!(
                     "configuration was saved, but the agent rejected reload: {}",
                     error.message
                 ),
             )
-            .after_write("saved")),
+            .after_write(Persistence::Saved)),
             Err(error) => Err(ApiError::new(
-                "config_reload_unknown",
+                Code::ConfigReloadUnknown,
                 format!("configuration was saved, but reload acknowledgement was lost: {error:?}"),
             )
-            .after_write("saved")),
+            .after_write(Persistence::Saved)),
         }
     }
 }
 
-/// The JSON error for a setting the configuration cannot take.
 fn refused(error: DeviceEditError) -> ApiError {
     match error {
-        DeviceEditError::Config(error) => ApiError::new("config_error", error.to_string()),
-        DeviceEditError::NoConfigKey => ApiError::new("identity_unavailable", error.to_string()),
-        DeviceEditError::LinkOverride => ApiError::new("link_override", error.to_string()),
+        DeviceEditError::Config(error) => ApiError::new(Code::ConfigError, error.to_string()),
+        DeviceEditError::NoConfigKey => ApiError::new(Code::IdentityUnavailable, error.to_string()),
         DeviceEditError::SmartShiftThreshold => ApiError::new(
-            "invalid_value",
+            Code::InvalidValue,
             "SmartShift threshold is below the supported configuration floor; specify --auto-disengage",
         ),
     }

@@ -1,7 +1,7 @@
 //! Arming releases the `0x1b04` diversions no session owns: the write behind
 //! it, `release_change`, and the arm-time pass over a scripted mouse's table.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use openlogi_fixture::RequestMatch;
@@ -26,16 +26,17 @@ const M650_ROUTE: DeviceRoute = DeviceRoute::Direct {
     product_id: 0xb02a,
 };
 
-fn control(cid: u16, flags: u16) -> reprog_controls::CtrlIdInfo {
-    reprog_controls::CtrlIdInfo {
-        cid,
-        task_id: 0,
-        flags,
+fn control(cid: u16, flags: u16) -> reprog_controls::CidInfo {
+    reprog_controls::CidInfo {
+        cid: reprog_controls::ControlId(cid),
+        task_id: reprog_controls::TaskId(0),
+        flags: reprog_controls::CidFlags::from_bits_retain(flags),
+        position: 0,
+        group: 0,
+        group_mask: reprog_controls::GroupMask(0),
     }
 }
 
-/// The volatile bits only: `diverted`, `raw_xy`, `force_raw_xy`, nothing else
-/// set, no remap.
 fn volatile(diverted: bool, raw_xy: bool, force_raw_xy: bool) -> reprog_controls::CidReporting {
     reprog_controls::CidReporting {
         cid: reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
@@ -49,9 +50,6 @@ fn volatile(diverted: bool, raw_xy: bool, force_raw_xy: bool) -> reprog_controls
     }
 }
 
-/// Every stale state a dead process can leave (diverted with or without
-/// raw-XY, raw-XY alone) lands on native with both valid bits set; the write
-/// is skipped only when the control is already there.
 #[test]
 fn release_clears_whatever_diversion_it_finds() {
     let gesture = control(reprog_controls::GESTURE_BUTTON_CID, DIVERTABLE | RAW_XY);
@@ -61,24 +59,27 @@ fn release_clears_whatever_diversion_it_finds() {
         (volatile(true, false, false), "plainly diverted"),
         (volatile(false, true, false), "raw-XY without divert"),
     ] {
-        let change = release_change(&TEST_ROUTE, gesture, found)
+        let change = release_change(&TEST_ROUTE, gesture.cid, gesture.flags, found)
             .unwrap_or_else(|| panic!("{why} must be written back to native"));
         assert_eq!(change.diverted, Some(false), "{why}");
         assert_eq!(change.raw_xy, Some(false), "{why}");
         assert_eq!(change.force_raw_xy, None, "{why}: force raw-XY was clear");
     }
     assert_eq!(
-        release_change(&TEST_ROUTE, gesture, volatile(false, false, false)),
+        release_change(
+            &TEST_ROUTE,
+            gesture.cid,
+            gesture.flags,
+            volatile(false, false, false)
+        ),
         None,
         "a native control needs no write"
     );
 }
 
 /// `forceRawXY` is the bit that takes the *pointer* with it, and nothing in
-/// OpenLogi ever sets it — so a set bit is released on its own, with no other
-/// diversion present. But only where the control advertises the capability:
-/// firmware without it must never see the valid bit, so there the bit is
-/// ignored and an otherwise-native control stays unwritten.
+/// OpenLogi ever sets it. Firmware without the capability must never see the
+/// valid bit.
 #[test]
 fn release_clears_force_raw_xy_only_where_the_control_advertises_it() {
     let found = volatile(false, false, true);
@@ -87,14 +88,14 @@ fn release_clears_force_raw_xy_only_where_the_control_advertises_it() {
         reprog_controls::control_ids::VIRTUAL_GESTURE_BUTTON.0,
         DIVERTABLE | RAW_XY | FORCE_RAW_XY,
     );
-    let change =
-        release_change(&TEST_ROUTE, with, found).expect("a stray force raw-XY must be cleared");
+    let change = release_change(&TEST_ROUTE, with.cid, with.flags, found)
+        .expect("a stray force raw-XY must be cleared");
     assert_eq!(change.force_raw_xy, Some(false));
     assert_eq!((change.diverted, change.raw_xy), (Some(false), Some(false)));
 
     let without = control(reprog_controls::GESTURE_BUTTON_CID, DIVERTABLE | RAW_XY);
     assert_eq!(
-        release_change(&TEST_ROUTE, without, found),
+        release_change(&TEST_ROUTE, without.cid, without.flags, found),
         None,
         "no capability: the bit is not ours to write"
     );
@@ -102,31 +103,44 @@ fn release_clears_force_raw_xy_only_where_the_control_advertises_it() {
 
 /// Linux 7.3+ diverts the Bluetooth Signature M650's Back itself (#2163): its
 /// diversion is no leak, but raw XY that a dead process left on top of it is,
-/// and clearing that must not hand Back to its broken native reports. On any
-/// other host the same bits are all a leak.
+/// and clearing that must not hand Back to its broken native reports.
 #[test]
 fn release_keeps_only_the_kernels_own_diversion() {
     let back = control(0x0053, DIVERTABLE | RAW_XY);
     let on_linux = cfg!(target_os = "linux");
 
-    let plain = release_change(&M650_ROUTE, back, volatile(true, false, false));
+    let plain = release_change(
+        &M650_ROUTE,
+        back.cid,
+        back.flags,
+        volatile(true, false, false),
+    );
     assert_eq!(plain.is_none(), on_linux);
 
-    let change = release_change(&M650_ROUTE, back, volatile(true, true, false))
-        .expect("raw XY is never the kernel's");
+    let change = release_change(
+        &M650_ROUTE,
+        back.cid,
+        back.flags,
+        volatile(true, true, false),
+    )
+    .expect("raw XY is never the kernel's");
     assert_eq!(change.raw_xy, Some(false));
     assert_eq!(change.diverted, (!on_linux).then_some(false));
 }
 
-/// Release owns the volatile diversion bits and nothing more. The remap is
-/// not written back: the value read may be older than another client's change.
+/// The remap read may be older than another client's change.
 #[test]
 fn release_does_not_write_the_remap_or_the_other_bits() {
     let remap = reprog_controls::ControlId(0x0053);
     let gesture = control(reprog_controls::GESTURE_BUTTON_CID, DIVERTABLE | RAW_XY);
 
-    let change = release_change(&TEST_ROUTE, gesture, reporting(true, Some(remap)))
-        .expect("diverted must be released");
+    let change = release_change(
+        &TEST_ROUTE,
+        gesture.cid,
+        gesture.flags,
+        reporting(true, Some(remap)),
+    )
+    .expect("diverted must be released");
 
     assert_eq!(change.remap, None);
     assert_eq!(change.persistently_diverted, None);
@@ -151,15 +165,15 @@ const STALE_BACK: ScriptedControl = ScriptedControl {
     flags: DIVERTABLE,
     reporting: 0x11,
 };
-/// The virtual gesture control, diverted with raw-XY *and* force raw-XY —
-/// the state that takes the pointer with it.
+/// Diverted with raw-XY *and* force raw-XY — the state that takes the pointer
+/// with it.
 const STALE_VIRTUAL: ScriptedControl = ScriptedControl {
     cid: reprog_controls::control_ids::VIRTUAL_GESTURE_BUTTON.0,
     task_id: reprog_controls::task_ids::VIRTUAL_GESTURE_BUTTON.0,
     flags: DIVERTABLE | RAW_XY | FORCE_RAW_XY,
     reporting: 0x51,
 };
-/// A host key, diverted — the host-switch session's to restore, not ours.
+/// The host-switch session's to restore, not ours.
 const HOST_KEY: ScriptedControl = ScriptedControl {
     cid: reprog_controls::control_ids::HOST_SWITCH_CHANNEL_1.0,
     task_id: reprog_controls::task_ids::HOST_SWITCH_CHANNEL_1.0,
@@ -173,8 +187,7 @@ const NATIVE_MIDDLE: ScriptedControl = ScriptedControl {
     reporting: 0x00,
 };
 
-/// Arm `spec` on a scripted mouse at `route` whose `0x1b04` lists `controls`,
-/// through the same entry point a session uses.
+/// Through the same entry point a session uses.
 async fn arm_scripted(
     controls: Vec<ScriptedControl>,
     reject: Option<u16>,
@@ -188,7 +201,8 @@ async fn arm_scripted(
         ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(controls, reject));
     let armed = tokio::time::timeout(Duration::from_secs(2), async {
         let shared = SharedChannel::new(scripted_channel(raw).await, route);
-        arm_controls(&shared, spec, &ChannelRegistry::default()).await
+        let (_stop, mut shutdown) = oneshot::channel();
+        arm_controls(&shared, spec, &ChannelRegistry::default(), &mut shutdown).await
     })
     .await
     .expect("arming a scripted mouse must not hang");
@@ -197,17 +211,16 @@ async fn arm_scripted(
 
 fn gesture_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_gesture_sources: vec![reprog_controls::GESTURE_BUTTON_CID],
+        controls: vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source,
+        )],
         release_leaks: true,
         ..CaptureSpec::default()
     }
 }
 
-/// Arming releases every divertable control it finds diverted and the spec
-/// does not want — including the stale force-raw-XY diversion on a virtual
-/// control nothing in OpenLogi models — then diverts the spec's control, and
-/// leaves a host key to the host-switch session. Already-native controls cost
-/// no write, and only the spec's control is the session's to restore.
 #[tokio::test]
 async fn arming_releases_the_rest_of_the_table_then_diverts_the_spec() {
     let (armed, handle) = arm_scripted(
@@ -226,10 +239,13 @@ async fn arming_releases_the_rest_of_the_table_then_diverts_the_spec() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
-    assert!(armed.button_cids.is_empty() && armed.dpi_cids.is_empty());
     let (_, reporting) = armed
         .armed_reporting()
         .expect("the gesture source was armed");
@@ -251,9 +267,6 @@ async fn arming_releases_the_rest_of_the_table_then_diverts_the_spec() {
     );
 }
 
-/// A spec control a dead process left diverted — here with force raw-XY on
-/// top — is written once, to the spec's state with the force bit cleared in
-/// the same write, and the found state is recorded as what restore replaces.
 #[tokio::test]
 async fn arming_rewrites_a_spec_control_found_diverted_and_clears_its_force_raw_xy() {
     let leaked = ScriptedControl {
@@ -284,8 +297,7 @@ async fn arming_rewrites_a_spec_control_found_diverted_and_clears_its_force_raw_
 }
 
 /// On a device another session also diverts controls of — a keyboard and its
-/// bound keys — a diverted control may be that session's, so arming touches
-/// nothing but its own.
+/// bound keys — a diverted control may be that session's.
 #[tokio::test]
 async fn arming_leaves_the_rest_of_a_shared_table_as_found() {
     let spec = CaptureSpec {
@@ -304,8 +316,7 @@ async fn arming_leaves_the_rest_of_a_shared_table_as_found() {
 }
 
 /// Linux 7.3+ diverts the Bluetooth Signature M650's Back itself and listens
-/// to it (#2163), so that diversion is the kernel's, not a leak to release;
-/// elsewhere the same bytes are a leak like any other.
+/// to it (#2163).
 #[tokio::test]
 async fn arming_keeps_the_kernels_m650_back_diversion() {
     let kernel_back = ScriptedControl {
@@ -330,9 +341,7 @@ async fn arming_keeps_the_kernels_m650_back_diversion() {
 }
 
 /// Release is best effort: a control the session does not capture must not
-/// be able to cost it the controls it does. A rejected native write on the
-/// stale Back is logged, the leak after it is still released, and arming
-/// completes with the gesture armed.
+/// be able to cost it the controls it does.
 #[tokio::test]
 async fn a_rejected_release_does_not_cost_the_session_its_own_controls() {
     let (armed, handle) = arm_scripted(
@@ -345,8 +354,12 @@ async fn a_rejected_release_does_not_cost_the_session_its_own_controls() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),
@@ -359,10 +372,10 @@ async fn a_rejected_release_does_not_cost_the_session_its_own_controls() {
     );
 }
 
-/// A session that is still arming has no listener for diverted input and hears
-/// no stop. So a device that goes silent on the controls it does not capture
-/// may cost it one request timeout, not one per control, and nothing may be
-/// diverted yet while it waits. This waits that timeout out for real.
+/// A session that is still arming has no listener for diverted input. So a
+/// device that goes silent on the controls it does not capture may cost it one
+/// request timeout, not one per control, and nothing may be diverted yet while
+/// it waits. This waits that timeout out for real.
 #[tokio::test]
 async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
     let mouse = scripted_mouse(
@@ -380,7 +393,14 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
         hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_secs(2),
         async {
             let shared = SharedChannel::new(scripted_channel(raw).await, TEST_ROUTE);
-            arm_controls(&shared, &gesture_spec(), &ChannelRegistry::default()).await
+            let (_stop, mut shutdown) = oneshot::channel();
+            arm_controls(
+                &shared,
+                &gesture_spec(),
+                &ChannelRegistry::default(),
+                &mut shutdown,
+            )
+            .await
         },
     )
     .await
@@ -388,8 +408,12 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),
@@ -410,8 +434,7 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
     );
 }
 
-/// The inverse must still hold: a rejected write on a control the spec *does*
-/// want fails arming, so the caller rolls back rather than running half-armed.
+/// The caller rolls back rather than running half-armed.
 #[tokio::test]
 async fn a_rejected_spec_divert_still_fails_arming() {
     let (armed, _) = arm_scripted(
@@ -428,26 +451,24 @@ async fn a_rejected_spec_divert_still_fails_arming() {
     );
 }
 
-/// Two function-row keys that a process which never tore down left diverted.
-const STALE_MUTE: ScriptedControl = ScriptedControl {
+pub(super) const STALE_MUTE: ScriptedControl = ScriptedControl {
     cid: 0x00e7,
     task_id: 0,
     flags: DIVERTABLE,
     reporting: 0x01,
 };
-const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
+pub(super) const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
     cid: 0x00e8,
     ..STALE_MUTE
 };
 /// divert=0 dvalid, rawXY=0 rvalid: a leak release.
-const RELEASED: u8 = 0x22;
+pub(super) const RELEASED: u8 = 0x22;
 /// divert=1 dvalid: a keyboard session's divert.
-const KEY_DIVERTED: u8 = 0x03;
+pub(super) const KEY_DIVERTED: u8 = 0x03;
 /// divert=0 dvalid: a keyboard session's hand-back.
-const KEY_HANDED_BACK: u8 = 0x02;
+pub(super) const KEY_HANDED_BACK: u8 = 0x02;
 
-/// A keyboard with both stale keys, published on [`TEST_ROUTE`].
-async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
+pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(
         vec![STALE_MUTE, STALE_VOLUME_DOWN],
         None,
@@ -461,9 +482,7 @@ async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     (registry, handle)
 }
 
-/// Run the capture session that a keyboard on [`TEST_ROUTE`] gets: the keyboard
-/// session when it binds `bound`, else the gesture session that releases leaks.
-fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -478,7 +497,7 @@ fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
         };
         if let Some(cid) = bound {
             let (_wanted, wanted) = watch::channel(KeyboardWanted {
-                controls: BTreeMap::from([(cid, ButtonId::control(cid))]),
+                controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
                 ..KeyboardWanted::default()
             });
             run_keyboard_capture_session(TEST_ROUTE, wanted, host).await
@@ -493,10 +512,21 @@ fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
     Session { shutdown, task }
 }
 
-/// A keyboard that binds no key gets its leaks released while capture arms.
-/// The first binding can start the keyboard session in the middle of that. It
-/// then diverts its key after the release, which would otherwise clear the
-/// new diversion as one more leak and leave the binding dead.
+/// Each session looks up the wake feature once it has armed.
+pub(super) async fn wait_until_armed(handle: &ReplayChannelHandle, sessions: usize) {
+    written_until(handle, "the wake feature lookup", |reports| {
+        reports
+            .iter()
+            .filter(|report| report[2..4] == [0, 0x01] && report[4..6] == [0x1d, 0x4b])
+            .count()
+            == sessions
+    })
+    .await;
+}
+
+/// The first binding can start the keyboard session while the leaks are being
+/// released. The release would otherwise clear the new diversion as one more
+/// leak and leave the binding dead.
 #[tokio::test]
 async fn a_key_bound_during_the_release_is_diverted_after_it() {
     let (registry, handle) = stale_keyboard().await;
@@ -531,10 +561,6 @@ async fn a_key_bound_during_the_release_is_diverted_after_it() {
     keyboard.stop().await;
 }
 
-/// While a keyboard session runs, a gesture session that was asked to release
-/// leaks arms without doing so: it neither clears the bound key nor waits for
-/// the keyboard session to end. Once that session has handed its key back, the
-/// next one to arm releases the leaks again.
 #[tokio::test]
 async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
     let (registry, handle) = stale_keyboard().await;
@@ -544,14 +570,18 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
     })
     .await;
 
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 2).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle),
         vec![(STALE_VOLUME_DOWN.cid, KEY_DIVERTED)]
     );
 
     keyboard.stop().await;
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 3).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle)[1..],
         [

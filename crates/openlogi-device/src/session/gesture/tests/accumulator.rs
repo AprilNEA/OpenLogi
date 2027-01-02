@@ -2,35 +2,33 @@
 
 use super::*;
 
-const GESTURE: &[u16] = &[reprog_controls::GESTURE_BUTTON_CID];
+const GESTURE: &[CapturedControl] = &[captured(
+    reprog_controls::GESTURE_BUTTON_CID,
+    ButtonId::GestureButton,
+    CaptureRole::Source,
+)];
 
 #[test]
 fn alternate_gesture_control_delivers_click_and_swipe() {
     for swipe in [false, true] {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut acc = CaptureAccum::default();
-        let sources = &[0x00d0];
-        handle_reprog(
-            &mut acc,
-            RawControlEvent::DivertedButtons([0x00d0, 0, 0, 0]),
+        let sources = &[captured(
+            0x00d0,
+            ButtonId::GestureButton,
+            CaptureRole::Source,
+        )];
+        acc.on_event(
+            RawControlEvent::DivertedButtons([0x00d0, 0, 0, 0].map(reprog_controls::ControlId)),
             sources,
-            &[],
-            &[],
             &tx,
         );
         if swipe {
             acc.backdate_hold_for_test();
             stale_report(&mut acc, &tx);
-            handle_reprog(
-                &mut acc,
-                RawControlEvent::RawXy { dx: 120, dy: 5 },
-                sources,
-                &[],
-                &[],
-                &tx,
-            );
+            acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, sources, &tx);
         }
-        handle_reprog(&mut acc, release(), sources, &[], &[], &tx);
+        acc.on_event(release(), sources, &tx);
         assert_eq!(
             next_gesture(&mut rx),
             Ok(CapturedInput::Gesture(
@@ -49,47 +47,53 @@ fn alternate_gesture_control_delivers_click_and_swipe() {
     }
 }
 
-const PANEL: &[u16] = &[reprog_controls::HAPTIC_PANEL_CID];
-
-const BOTH: &[u16] = &[
-    reprog_controls::GESTURE_BUTTON_CID,
+const PANEL: &[CapturedControl] = &[captured(
     reprog_controls::HAPTIC_PANEL_CID,
-];
+    ButtonId::HapticPanel,
+    CaptureRole::Source,
+)];
 
-/// Feed the stale first report every fresh hold opens with: travel from
-/// before the press, far past every threshold and pointing away from any
-/// stroke these tests make.
+const BOTH: &[CapturedControl] = &[GESTURE[0], PANEL[0]];
+
+/// Every fresh hold opens with a stale report: travel from before the press,
+/// far past every threshold and pointing away from any stroke these tests make.
 fn stale_report(acc: &mut CaptureAccum, tx: &mpsc::UnboundedSender<CapturedInput>) {
     let stale = RawControlEvent::RawXy {
         dx: -3000,
         dy: 2400,
     };
-    handle_reprog(acc, stale, &[], &[], &[], tx);
+    acc.on_event(stale, &[], tx);
 }
 
 fn press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([reprog_controls::GESTURE_BUTTON_CID, 0, 0, 0])
+    RawControlEvent::DivertedButtons(
+        [reprog_controls::GESTURE_BUTTON_CID, 0, 0, 0].map(reprog_controls::ControlId),
+    )
 }
 
 fn panel_press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([reprog_controls::HAPTIC_PANEL_CID, 0, 0, 0])
+    RawControlEvent::DivertedButtons(
+        [reprog_controls::HAPTIC_PANEL_CID, 0, 0, 0].map(reprog_controls::ControlId),
+    )
 }
 
 fn both_press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([
-        reprog_controls::GESTURE_BUTTON_CID,
-        reprog_controls::HAPTIC_PANEL_CID,
-        0,
-        0,
-    ])
+    RawControlEvent::DivertedButtons(
+        [
+            reprog_controls::GESTURE_BUTTON_CID,
+            reprog_controls::HAPTIC_PANEL_CID,
+            0,
+            0,
+        ]
+        .map(reprog_controls::ControlId),
+    )
 }
 
 fn release() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([0, 0, 0, 0])
+    RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4])
 }
 
-/// Read the next completed gesture while leaving lifecycle assertions to the
-/// dedicated edge tests below.
+/// Lifecycle assertions are left to the dedicated edge tests below.
 fn next_gesture(
     rx: &mut mpsc::UnboundedReceiver<CapturedInput>,
 ) -> Result<CapturedInput, mpsc::error::TryRecvError> {
@@ -103,16 +107,14 @@ fn next_gesture(
 
 #[test]
 fn a_still_held_second_source_takes_over_when_the_holder_releases() {
-    // Both sources diverted: press the gesture button, add the panel, release
-    // the gesture button (click — no swipe committed), and the still-held
-    // panel must become the new holder so its subsequent swipe dispatches —
-    // not be swallowed until its own release.
+    // The still-held panel must become the new holder so its subsequent swipe
+    // dispatches — not be swallowed until its own release.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, panel_press(), BOTH, &[], &[], &tx);
+    acc.on_event(press(), BOTH, &tx);
+    acc.on_event(both_press(), BOTH, &tx);
+    acc.on_event(panel_press(), BOTH, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -123,14 +125,7 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
     );
 
     acc.backdate_hold_for_test();
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        BOTH,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, BOTH, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -140,7 +135,7 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
         "the taken-over hold dispatches through the panel's own map"
     );
 
-    handle_reprog(&mut acc, release(), BOTH, &[], &[], &tx);
+    acc.on_event(release(), BOTH, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "a committed takeover swipe must not also click on release"
@@ -151,37 +146,22 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
 fn raw_xy_during_a_two_source_overlap_is_dropped_not_misattributed() {
     // Raw-XY reports carry no source attribution: while BOTH sources are held,
     // motion must not commit through the first holder's map (the reports could
-    // as well be the other control's). Motion resumes once the overlap ends.
+    // as well be the other control's).
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
+    acc.on_event(press(), BOTH, &tx);
     acc.backdate_hold_for_test();
-    handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        BOTH,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(both_press(), BOTH, &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, BOTH, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "ambiguous overlap motion must not commit a swipe"
     );
 
-    // The panel lifts; the surviving hold accumulates again.
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
+    acc.on_event(press(), BOTH, &tx);
     acc.backdate_hold_for_test();
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        BOTH,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, BOTH, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -200,8 +180,8 @@ fn a_same_report_swap_to_the_panel_still_discards_its_contact_jump() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, panel_press(), BOTH, &[], &[], &tx);
+    acc.on_event(press(), BOTH, &tx);
+    acc.on_event(panel_press(), BOTH, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -212,27 +192,13 @@ fn a_same_report_swap_to_the_panel_still_discards_its_contact_jump() {
     );
 
     acc.backdate_hold_for_test();
-    // The contact jump — leftward, far past every threshold — must be dropped.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: -3000, dy: 40 },
-        BOTH,
-        &[],
-        &[],
-        &tx,
-    );
+    // The contact jump — leftward, far past every threshold.
+    acc.on_event(RawControlEvent::RawXy { dx: -3000, dy: 40 }, BOTH, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "the panel's contact jump must not commit a swipe"
     );
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        BOTH,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, BOTH, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -247,19 +213,12 @@ fn quick_tap_is_a_click_even_while_the_cursor_moves() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.on_event(press(), GESTURE, &tx);
     // Past the stale report, so the travel below reaches the accumulator and
     // only the hold-time gate stands between it and a swipe.
     stale_report(&mut acc, &tx);
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        GESTURE,
-        &[],
-        &[],
-        &tx,
-    );
-    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, GESTURE, &tx);
+    acc.on_event(release(), GESTURE, &tx);
 
     assert_eq!(
         next_gesture(&mut rx),
@@ -279,18 +238,10 @@ fn a_held_gesture_commits_a_swipe_and_does_not_also_click() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.on_event(press(), GESTURE, &tx);
     stale_report(&mut acc, &tx);
-    // Pretend the button has been held well past the swipe gate.
     acc.backdate_hold_for_test();
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        GESTURE,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, GESTURE, &tx);
 
     assert_eq!(
         next_gesture(&mut rx),
@@ -300,7 +251,7 @@ fn a_held_gesture_commits_a_swipe_and_does_not_also_click() {
         ))
     );
 
-    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    acc.on_event(release(), GESTURE, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "a committed swipe must not also click on release"
@@ -309,32 +260,15 @@ fn a_held_gesture_commits_a_swipe_and_does_not_also_click() {
 
 #[test]
 fn the_haptic_panel_gestures_when_diverted_for_gestures() {
-    // On MX Master 4 the panel (CID 0x01a0) can gesture: its press begins a
-    // hold, its contact jump is discarded, and the raw-XY that follows
-    // commits a swipe.
+    // On MX Master 4 the panel (CID 0x01a0) can gesture.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
+    acc.on_event(panel_press(), PANEL, &tx);
     acc.backdate_hold_for_test();
-    // The panel's contact jump, discarded before the accumulator sees it.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: -3000, dy: 40 },
-        PANEL,
-        &[],
-        &[],
-        &tx,
-    );
-    // The real swipe that follows.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 5, dy: -120 },
-        PANEL,
-        &[],
-        &[],
-        &tx,
-    );
+    // The panel's contact jump.
+    acc.on_event(RawControlEvent::RawXy { dx: -3000, dy: 40 }, PANEL, &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: 5, dy: -120 }, PANEL, &tx);
 
     assert_eq!(
         next_gesture(&mut rx),
@@ -344,7 +278,7 @@ fn the_haptic_panel_gestures_when_diverted_for_gestures() {
         ))
     );
 
-    handle_reprog(&mut acc, release(), PANEL, &[], &[], &tx);
+    acc.on_event(release(), PANEL, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "a committed panel swipe must not also click on release"
@@ -356,8 +290,8 @@ fn a_quick_panel_tap_is_a_click() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
-    handle_reprog(&mut acc, release(), PANEL, &[], &[], &tx);
+    acc.on_event(panel_press(), PANEL, &tx);
+    acc.on_event(release(), PANEL, &tx);
 
     assert_eq!(
         next_gesture(&mut rx),
@@ -380,31 +314,17 @@ fn the_panels_first_raw_xy_sample_after_contact_is_discarded() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
+    acc.on_event(panel_press(), PANEL, &tx);
     acc.backdate_hold_for_test();
     // The contact jump — leftward, far past every threshold.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: -3000, dy: 40 },
-        PANEL,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: -3000, dy: 40 }, PANEL, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "the contact jump must not commit a swipe"
     );
     // The real swipe starts from a clean accumulator: had the jump been
     // summed, this rightward travel could never commit Right.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        PANEL,
-        &[],
-        &[],
-        &tx,
-    );
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, PANEL, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -424,15 +344,15 @@ fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
     let mut acc = CaptureAccum::default();
     let xy = |dx, dy| RawControlEvent::RawXy { dx, dy };
 
-    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.on_event(press(), GESTURE, &tx);
     acc.backdate_hold_for_test();
-    handle_reprog(&mut acc, xy(-2717, -105), GESTURE, &[], &[], &tx);
+    acc.on_event(xy(-2717, -105), GESTURE, &tx);
     assert!(
         next_gesture(&mut rx).is_err(),
         "travel from before the press must not commit a direction"
     );
     for dx in [115, 49, 76, 66] {
-        handle_reprog(&mut acc, xy(dx, 2), GESTURE, &[], &[], &tx);
+        acc.on_event(xy(dx, 2), GESTURE, &tx);
     }
     assert_eq!(
         next_gesture(&mut rx),
@@ -444,11 +364,11 @@ fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
     );
 
     // Every press opens with its own stale report, not just the first.
-    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
-    handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
+    acc.on_event(release(), GESTURE, &tx);
+    acc.on_event(press(), GESTURE, &tx);
     acc.backdate_hold_for_test();
-    handle_reprog(&mut acc, xy(633, -1234), GESTURE, &[], &[], &tx);
-    handle_reprog(&mut acc, release(), GESTURE, &[], &[], &tx);
+    acc.on_event(xy(633, -1234), GESTURE, &tx);
+    acc.on_event(release(), GESTURE, &tx);
     assert_eq!(
         next_gesture(&mut rx),
         Ok(CapturedInput::Gesture(
@@ -461,23 +381,15 @@ fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
 
 #[test]
 fn an_undiverted_gesture_source_does_not_gesture() {
-    // Only the panel is diverted for gestures; a dedicated-button press must
-    // not begin a hold, emit a click, or feed the swipe accumulator — the two
-    // sources are distinct physical controls.
+    // Only the panel is diverted for gestures; the two sources are distinct
+    // physical controls.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), PANEL, &[], &[], &tx);
+    acc.on_event(press(), PANEL, &tx);
     acc.backdate_hold_for_test();
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::RawXy { dx: 120, dy: 5 },
-        PANEL,
-        &[],
-        &[],
-        &tx,
-    );
-    handle_reprog(&mut acc, release(), PANEL, &[], &[], &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, PANEL, &tx);
+    acc.on_event(release(), PANEL, &tx);
 
     assert!(
         next_gesture(&mut rx).is_err(),
@@ -490,11 +402,11 @@ fn gesture_sources_emit_independent_edges_without_snapshot_duplicates() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, panel_press(), BOTH, &[], &[], &tx);
-    handle_reprog(&mut acc, release(), BOTH, &[], &[], &tx);
+    acc.on_event(press(), BOTH, &tx);
+    acc.on_event(press(), BOTH, &tx);
+    acc.on_event(both_press(), BOTH, &tx);
+    acc.on_event(panel_press(), BOTH, &tx);
+    acc.on_event(release(), BOTH, &tx);
 
     let edges: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|input| !matches!(input, CapturedInput::Gesture(..)))
@@ -512,31 +424,19 @@ fn gesture_sources_emit_independent_edges_without_snapshot_duplicates() {
 
 #[test]
 fn a_plain_diverted_gesture_button_presses_without_gesturing() {
-    // A gesture button diverted as a plain button (not in gesture mode; its
-    // single binding needs delivery) must dispatch as a button press only —
-    // the swipe accumulator belongs to the raw-XY gesture diverts and must
-    // not also emit a gesture click on release.
+    // The swipe accumulator belongs to the raw-XY gesture diverts and must not
+    // also emit a gesture click on release.
     for cid in [0x00c3, 0x00d0] {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut acc = CaptureAccum::default();
-        let buttons = [(cid, ButtonId::GestureButton)];
-        handle_reprog(
-            &mut acc,
-            RawControlEvent::DivertedButtons([cid, 0, 0, 0]),
-            &[],
-            &[],
+        let buttons = [captured(cid, ButtonId::GestureButton, CaptureRole::Press)];
+        acc.on_event(
+            RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId)),
             &buttons,
             &tx,
         );
-        handle_reprog(
-            &mut acc,
-            RawControlEvent::RawXy { dx: 120, dy: 5 },
-            &[],
-            &[],
-            &buttons,
-            &tx,
-        );
-        handle_reprog(&mut acc, release(), &[], &[], &buttons, &tx);
+        acc.on_event(RawControlEvent::RawXy { dx: 120, dy: 5 }, &buttons, &tx);
+        acc.on_event(release(), &buttons, &tx);
 
         assert_eq!(
             rx.try_recv(),
@@ -555,15 +455,18 @@ fn a_plain_diverted_gesture_button_presses_without_gesturing() {
 
 #[test]
 fn a_plain_diverted_haptic_panel_presses_as_its_own_button() {
-    // A single action bound to the panel (which is not in gesture mode) is
-    // delivered as ButtonId::HapticPanel — its own control, never conflated
-    // with the dedicated gesture button.
+    // The panel is its own control, never conflated with the dedicated gesture
+    // button.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
-    let buttons = [(reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel)];
+    let buttons = [captured(
+        reprog_controls::HAPTIC_PANEL_CID,
+        ButtonId::HapticPanel,
+        CaptureRole::Press,
+    )];
 
-    handle_reprog(&mut acc, panel_press(), &[], &[], &buttons, &tx);
-    handle_reprog(&mut acc, release(), &[], &[], &buttons, &tx);
+    acc.on_event(panel_press(), &buttons, &tx);
+    acc.on_event(release(), &buttons, &tx);
 
     assert_eq!(
         rx.try_recv(),
@@ -583,16 +486,21 @@ fn a_plain_diverted_haptic_panel_presses_as_its_own_button() {
 fn plain_button_snapshots_emit_each_edge_once_and_keep_buttons_independent() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
-    let buttons = [(0x0053, ButtonId::Back), (0x0056, ButtonId::Forward)];
-    let back = RawControlEvent::DivertedButtons([0x0053, 0, 0, 0]);
-    let both = RawControlEvent::DivertedButtons([0x0053, 0x0056, 0, 0]);
-    let forward = RawControlEvent::DivertedButtons([0x0056, 0, 0, 0]);
+    let buttons = [
+        captured(0x0053, ButtonId::Back, CaptureRole::Press),
+        captured(0x0056, ButtonId::Forward, CaptureRole::Press),
+    ];
+    let back = RawControlEvent::DivertedButtons([0x0053, 0, 0, 0].map(reprog_controls::ControlId));
+    let both =
+        RawControlEvent::DivertedButtons([0x0053, 0x0056, 0, 0].map(reprog_controls::ControlId));
+    let forward =
+        RawControlEvent::DivertedButtons([0x0056, 0, 0, 0].map(reprog_controls::ControlId));
 
-    handle_reprog(&mut acc, back, &[], &[], &buttons, &tx);
-    handle_reprog(&mut acc, back, &[], &[], &buttons, &tx);
-    handle_reprog(&mut acc, both, &[], &[], &buttons, &tx);
-    handle_reprog(&mut acc, forward, &[], &[], &buttons, &tx);
-    handle_reprog(&mut acc, release(), &[], &[], &buttons, &tx);
+    acc.on_event(back, &buttons, &tx);
+    acc.on_event(back, &buttons, &tx);
+    acc.on_event(both, &buttons, &tx);
+    acc.on_event(forward, &buttons, &tx);
+    acc.on_event(release(), &buttons, &tx);
 
     assert_eq!(rx.try_recv(), Ok(CapturedInput::ButtonDown(ButtonId::Back)));
     assert_eq!(
@@ -612,26 +520,29 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let cid = 0x0056;
-    let buttons = [(cid, ButtonId::Forward)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let buttons = [captured(cid, ButtonId::Forward, CaptureRole::Gesture)];
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
-    acc.on_event(down, &[], &[], &buttons, &[], &tx);
+    acc.on_event(down, &buttons, &tx);
     stale_report(&mut acc, &tx);
     acc.backdate_hold_for_test();
-    acc.on_event(
-        RawControlEvent::RawXy { dx: -120, dy: 5 },
-        &[],
-        &[],
-        &buttons,
-        &[],
-        &tx,
-    );
-    acc.on_event(release(), &[], &[], &buttons, &[], &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: -120, dy: 5 }, &buttons, &tx);
+    acc.on_event(release(), &buttons, &tx);
 
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::ButtonDown(ButtonId::Forward))
     );
+    // Every travel report also streams as motion, for a drag hold.
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(CapturedInput::Motion {
+            button: ButtonId::Forward,
+            dx: -120,
+            dy: 5,
+            ..
+        })
+    ));
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::Gesture(
@@ -654,11 +565,11 @@ fn a_side_gesture_button_tap_is_a_click() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let cid = 0x0056;
-    let buttons = [(cid, ButtonId::Forward)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let buttons = [captured(cid, ButtonId::Forward, CaptureRole::Gesture)];
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
-    acc.on_event(down, &[], &[], &buttons, &[], &tx);
-    acc.on_event(release(), &[], &[], &buttons, &[], &tx);
+    acc.on_event(down, &buttons, &tx);
+    acc.on_event(release(), &buttons, &tx);
 
     assert_eq!(
         rx.try_recv(),
@@ -683,26 +594,29 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let cid = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
-    let buttons = [(cid, ButtonId::DpiToggle)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let buttons = [captured(cid, ButtonId::DpiToggle, CaptureRole::Gesture)];
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
-    acc.on_event(down, &[], &[], &buttons, &[], &tx);
+    acc.on_event(down, &buttons, &tx);
     stale_report(&mut acc, &tx);
     acc.backdate_hold_for_test();
-    acc.on_event(
-        RawControlEvent::RawXy { dx: 5, dy: -120 },
-        &[],
-        &[],
-        &buttons,
-        &[],
-        &tx,
-    );
-    acc.on_event(release(), &[], &[], &buttons, &[], &tx);
+    acc.on_event(RawControlEvent::RawXy { dx: 5, dy: -120 }, &buttons, &tx);
+    acc.on_event(release(), &buttons, &tx);
 
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::ButtonDown(ButtonId::DpiToggle))
     );
+    // Every travel report also streams as motion, for a drag hold.
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(CapturedInput::Motion {
+            button: ButtonId::DpiToggle,
+            dx: 5,
+            dy: -120,
+            ..
+        })
+    ));
     assert_eq!(
         rx.try_recv(),
         Ok(CapturedInput::Gesture(
@@ -722,10 +636,24 @@ fn a_held_dpi_button_presses_once_on_the_rising_edge() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let dpi = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
-    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0].map(reprog_controls::ControlId));
 
-    handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
-    handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
+    acc.on_event(
+        down,
+        &[
+            GESTURE[0],
+            captured(dpi, ButtonId::DpiToggle, CaptureRole::Dpi),
+        ],
+        &tx,
+    );
+    acc.on_event(
+        down,
+        &[
+            GESTURE[0],
+            captured(dpi, ButtonId::DpiToggle, CaptureRole::Dpi),
+        ],
+        &tx,
+    );
 
     assert_eq!(
         rx.try_recv(),
@@ -735,19 +663,68 @@ fn a_held_dpi_button_presses_once_on_the_rising_edge() {
 }
 
 #[test]
+fn dpi_aliases_share_one_lifecycle_until_the_last_release() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+    let controls = [
+        captured(0x00c4, ButtonId::DpiToggle, CaptureRole::Dpi),
+        captured(0x00ed, ButtonId::DpiToggle, CaptureRole::Dpi),
+    ];
+    for held in [
+        [0x00c4, 0, 0, 0],
+        [0x00c4, 0x00ed, 0, 0],
+        [0x00ed, 0, 0, 0],
+        [0; 4],
+    ] {
+        acc.on_event(
+            RawControlEvent::DivertedButtons(held.map(ControlId)),
+            &controls,
+            &tx,
+        );
+    }
+    assert_eq!(
+        std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>(),
+        [
+            CapturedInput::ButtonDown(ButtonId::DpiToggle),
+            CapturedInput::ButtonUp(ButtonId::DpiToggle)
+        ]
+    );
+}
+
+#[test]
 fn a_dpi_button_re_presses_after_a_release() {
-    // Rising-edge detection must re-arm: press → release → press is two
-    // distinct presses. The release (a frame without the CID) is what resets
-    // the edge; without it a re-press would be swallowed as "still held".
+    // The release (a frame without the CID) is what resets the edge; without it
+    // a re-press would be swallowed as "still held".
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let dpi = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
-    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0]);
-    let up = RawControlEvent::DivertedButtons([0, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0].map(reprog_controls::ControlId));
+    let up = RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4]);
 
-    handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
-    handle_reprog(&mut acc, up, GESTURE, &[dpi], &[], &tx);
-    handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
+    acc.on_event(
+        down,
+        &[
+            GESTURE[0],
+            captured(dpi, ButtonId::DpiToggle, CaptureRole::Dpi),
+        ],
+        &tx,
+    );
+    acc.on_event(
+        up,
+        &[
+            GESTURE[0],
+            captured(dpi, ButtonId::DpiToggle, CaptureRole::Dpi),
+        ],
+        &tx,
+    );
+    acc.on_event(
+        down,
+        &[
+            GESTURE[0],
+            captured(dpi, ButtonId::DpiToggle, CaptureRole::Dpi),
+        ],
+        &tx,
+    );
 
     assert_eq!(
         rx.try_recv(),
@@ -771,14 +748,14 @@ fn a_dpi_button_re_presses_after_a_release() {
 
 const BACK: u16 = 0x0053;
 const FORWARD: u16 = 0x0056;
-const WHEEL_BUTTONS: &[(u16, ButtonId)] = &[(BACK, ButtonId::Back), (FORWARD, ButtonId::Forward)];
+const WHEEL_BUTTONS: &[CapturedControl] = &[
+    captured(BACK, ButtonId::Back, CaptureRole::WheelHold),
+    captured(FORWARD, ButtonId::Forward, CaptureRole::WheelHold),
+];
 
 fn hold(acc: &mut CaptureAccum, cids: [u16; 4], tx: &mpsc::UnboundedSender<CapturedInput>) {
-    handle_reprog(
-        acc,
-        RawControlEvent::DivertedButtons(cids),
-        &[],
-        &[],
+    acc.on_event(
+        RawControlEvent::DivertedButtons(cids.map(reprog_controls::ControlId)),
         WHEEL_BUTTONS,
         tx,
     );
@@ -873,12 +850,9 @@ fn raw_wheel_that_cannot_be_attributed_or_scaled_is_dropped() {
         &tx,
     );
     // Held, but a plain-diverted button is not a wheel-hold button.
-    handle_reprog(
-        &mut acc,
-        RawControlEvent::DivertedButtons([0x0052, 0, 0, 0]),
-        &[],
-        &[],
-        &[(0x0052, ButtonId::MiddleClick)],
+    acc.on_event(
+        RawControlEvent::DivertedButtons([0x0052, 0, 0, 0].map(reprog_controls::ControlId)),
+        &[captured(0x0052, ButtonId::MiddleClick, CaptureRole::Press)],
         &tx,
     );
     acc.on_raw_wheel(

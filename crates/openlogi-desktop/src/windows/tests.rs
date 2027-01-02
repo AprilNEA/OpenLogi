@@ -1,5 +1,3 @@
-//! Window sizing, titles and singleton lifecycles.
-
 use gpui::{AppContext as _, Bounds, Pixels, SharedString, Size, TestAppContext, point, px, size};
 
 use super::main_window::{MIN_SIZE, PREFERRED_SIZE};
@@ -18,7 +16,7 @@ fn settings_commands_reuse_the_live_window_and_reopen_after_close(cx: &mut TestA
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                Config::ephemeral(),
+                Config::default(),
                 &AssetResolver::new(),
                 commands,
             ))
@@ -27,7 +25,8 @@ fn settings_commands_reuse_the_live_window_and_reopen_after_close(cx: &mut TestA
         menu::install(cx);
         settings::open(cx);
     });
-    let settings = cx.update(|cx| cx.global::<WindowRegistry>().settings.unwrap());
+    cx.run_until_parked();
+    let settings = cx.update(|cx| cx.global::<WindowRegistry>().settings.handle().unwrap());
 
     for _ in 0..3 {
         cx.dispatch_action(settings.into(), OpenSettings);
@@ -52,7 +51,7 @@ fn settings_commands_reuse_the_live_window_and_reopen_after_close(cx: &mut TestA
         .unwrap();
     cx.dispatch_action(other.into(), OpenSettings);
     cx.update(|cx| {
-        let reopened = cx.global::<WindowRegistry>().settings.unwrap();
+        let reopened = cx.global::<WindowRegistry>().settings.handle().unwrap();
         assert_ne!(reopened, settings);
         assert_eq!(cx.windows().len(), 2);
         assert_eq!(cx.active_window(), Some(reopened.into()));
@@ -80,9 +79,9 @@ fn full_hd_at_150() -> Bounds<Pixels> {
     work_area(0., 0., 1280., 680.)
 }
 
-/// Whether the client plus half the frame allowance on every side stays inside
-/// `area`. Windows splits its frame evenly around the client and macOS hangs
-/// its titlebar below it; both frames fit inside that margin.
+/// Windows splits its frame evenly around the client and macOS hangs its
+/// titlebar below it; both frames fit inside half the frame allowance on every
+/// side.
 fn frame_on_screen(fit: &WindowFit, area: Bounds<Pixels>) -> bool {
     let half_w = FRAME_ALLOWANCE.width / 2.;
     let half_h = FRAME_ALLOWANCE.height / 2.;
@@ -157,6 +156,47 @@ fn a_work_area_smaller_than_the_frame_yields_an_empty_size_not_a_negative_one() 
 
     assert_eq!(fit.bounds.size, Size::default());
     assert_eq!(fit.min_size, Size::default());
+}
+
+#[test]
+fn a_saved_frame_fits_a_150_percent_full_hd_laptop() {
+    let area = full_hd_at_150();
+    let saved = Bounds::new(point(px(100.), px(100.)), size(px(1600.), px(900.)));
+    let fit = WindowFit::saved_within(area, saved, MIN_SIZE);
+
+    assert!(
+        frame_on_screen(&fit, area),
+        "{fit:?} leaves the saved frame off-screen in {area:?}"
+    );
+    assert_eq!(
+        fit.bounds.size,
+        size(
+            area.size.width - FRAME_ALLOWANCE.width,
+            area.size.height - FRAME_ALLOWANCE.height,
+        )
+    );
+    assert_eq!(fit.min_size.width, MIN_SIZE.width);
+    assert_eq!(fit.min_size.height, fit.bounds.size.height);
+}
+
+#[test]
+fn a_saved_frame_on_a_smaller_secondary_display_uses_its_floor_and_margins() {
+    let primary = work_area(0., 0., 2560., 1400.);
+    let secondary = work_area(2560., 48., 1280., 680.);
+    let saved = Bounds::new(point(px(2700.), px(120.)), size(px(1600.), px(900.)));
+
+    let selected =
+        super::main_window::target_display_area(saved, &[primary, secondary], Some(primary))
+            .expect("secondary display matches saved center");
+    assert_eq!(selected, secondary);
+
+    let fit = WindowFit::saved_within(selected, saved, MIN_SIZE);
+    assert!(
+        frame_on_screen(&fit, secondary),
+        "{fit:?} leaves the saved frame off-screen in {secondary:?}"
+    );
+    assert!(fit.min_size.height < MIN_SIZE.height);
+    assert_eq!(fit.min_size.height, fit.bounds.size.height);
 }
 
 #[test]

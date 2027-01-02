@@ -1,7 +1,7 @@
 name: CI
 
 # Reproduce every job locally: `cargo xtask ci`
-# Job → command map: `.claude/rules/ci.md`
+# Job → command map: `.github/AGENTS.md`
 # Changing a `run:` here without updating those two is a bug.
 
 on:
@@ -25,11 +25,6 @@ env:
   # 10 GB allowance. Let PRs reuse master's compiler objects without filling
   # the cache with entries no other PR can read.
   SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
-  # Cargo never deletes a stale artifact, so a cached target/ only grows. The
-  # cache-volume jobs empty it past this size: the volume is the default
-  # 20 GB, and it also holds about 2 GB of registry and git sources plus up to
-  # 6 GB that one cold build adds.
-  CACHED_TARGET_LIMIT_MB: 10240
 
 # Runners: every job runs on Namespace (namespace.so), which sponsors
 # OpenLogi's CI. Labels pick the shape: 2x4 for jobs that compile nothing,
@@ -38,20 +33,24 @@ env:
 # so the macOS x86_64 tests run on Apple Silicon under Rosetta 2.
 #
 # Cache policy:
-# - The Linux compile jobs (clippy, MSRV, rustdoc, tests) each attach their own
-#   Namespace cache volume, tagged per job because a shared one would be
-#   overwritten by whichever job finished last. nscloud-cache-action keeps
-#   Cargo's registry, git sources and target/ on it, so unchanged dependencies
-#   are fresh and never reach rustc. Only a push to master commits the volume:
-#   every other run gets nscloud-cache-exp-do-not-commit, because a fork's PR
-#   branch can be called master too.
+# - The Linux and macOS compile jobs (clippy, MSRV, tests, and Linux rustdoc)
+#   each attach their own Namespace cache volume, tagged per job because a
+#   shared one would be overwritten by whichever job finished last.
+#   .github/actions/cargo-volume keeps Cargo's registry, git sources and
+#   target/ on it, so unchanged dependencies are fresh and never reach rustc.
+#   Only a push to master commits the volume: every other run gets
+#   nscloud-cache-exp-do-not-commit, because a fork's PR branch can be called
+#   master too.
 # - rust-cache keeps Cargo's registry/git inputs only for the other jobs;
 #   caching target/ through the GitHub cache produced 0.8-1.4 GB archives
-#   whose transfer often cost more than the cache saved. publish closure and
-#   wasm still save the linux-stable-debug key that stale-allows.yml restores.
+#   whose transfer often cost more than the cache saved. publish closure, wasm
+#   and the Windows jobs still save the linux-stable-debug and
+#   windows-stable-debug keys that stale-allows.yml restores.
 # - sccache stores compiler outputs individually, so jobs fetch only objects
 #   they need and can share unchanged dependencies across Cargo commands.
 # - only master/main writes CI caches; PR-scoped entries cannot warm other PRs.
+# - lean proofs caches nothing: Mathlib's prebuilt files come from its own cache
+#   server and unpack to about 8 GB.
 jobs:
   fmt:
     name: rustfmt
@@ -60,8 +59,9 @@ jobs:
       contents: read
     outputs:
       tests: ${{ steps.changes.outputs.tests }}
+      proofs: ${{ steps.changes.outputs.proofs }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Reuse this runner to select test jobs without another build or runner.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
@@ -85,18 +85,23 @@ jobs:
               - 'packaging/**'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+              - '.github/actions/cargo-volume/**'
+              - '.github/actions/linux-build-deps/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
               - 'prek.toml'
               - 'sgconfig.yml'
-              - 'release-plz.toml'
+              - '.config/release-plz.toml'
               - 'devenv.*'
               - '.envrc'
-              - 'flake.*'
               - '!**/*.md'
-      - uses: dtolnay/rust-toolchain@stable
+            proofs:
+              - 'proofs/**'
+              - '!**/*.md'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
 
@@ -104,8 +109,8 @@ jobs:
     name: typos
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f # v1.49.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
           config: .config/typos.toml
 
@@ -115,10 +120,10 @@ jobs:
     name: ast-grep
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: ast-grep/action@370e627637505696e4365db4a149af9f2311afe8 # v1.4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
         with:
-          version: 0.45.1
+          version: 0.51.3
       # `ast-grep scan` skips hidden directories, so the guards over workflows
       # and release scripts run on `.github` by name.
       - name: Scan .github
@@ -128,12 +133,14 @@ jobs:
     name: publish closure
     runs-on: nscloud-ubuntu-24.04-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: linux-stable-debug
@@ -141,25 +148,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
       - run: cargo xtask release check-publish
 
-  # The shell equivalent of `rustfmt` + `clippy`. The file set is every tracked
-  # file shfmt recognises as a shell script, so a new script is covered the day
-  # it lands — including the extensionless `.agents/*` ones, which it detects by
-  # shebang. shfmt's formatting options come from `.editorconfig`; passing it a
-  # printer flag here would silently discard that file.
+  # The shell equivalent of `rustfmt` + `clippy`. `prek.toml` owns the file set
+  # and shfmt's formatting options, so this job runs its hooks instead of the
+  # tools.
   shell:
     name: shell
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
-          tool: shellcheck,shfmt
-      - name: List tracked shell scripts
-        run: git ls-files -z | xargs -0 shfmt -f | tee "${RUNNER_TEMP}/shell-scripts"
-      - name: shellcheck
-        run: xargs shellcheck < "${RUNNER_TEMP}/shell-scripts"
-      - name: shfmt
-        run: xargs shfmt -d < "${RUNNER_TEMP}/shell-scripts"
+          tool: prek,shellcheck,shfmt
+      - run: prek run --all-files shellcheck shfmt --show-diff-on-failure
+      - name: Linux installer smoke tests
+        run: sh packaging/linux/tests/install-smoke.sh
 
   clippy:
     name: clippy
@@ -167,27 +169,18 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x32-with-cache
       - nscloud-cache-tag-openlogi-clippy
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - &commit_from_master ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The floor tracks current stable (see `rust-version` in the root Cargo.toml),
@@ -202,51 +195,37 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       # `rust-toolchain.toml` pins the channel to `stable`, and rustup honours
-      # that file over whatever toolchain this job installs — so for its whole
-      # life this check silently ran stable and never once verified the floor.
-      # RUSTUP_TOOLCHAIN outranks the file; keep it in step with the version
-      # installed above and with `rust-version`.
-      RUSTUP_TOOLCHAIN: "1.99"
+      # that file over whatever toolchain this job installs, so without
+      # RUSTUP_TOOLCHAIN, which outranks the file, this check would silently
+      # run stable. The install step below reads it too; keep it in step with
+      # `rust-version`.
+      RUSTUP_TOOLCHAIN: "1.100"
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos
-            runner: nscloud-macos-tahoe-arm64-6x14
+            runner:
+              - nscloud-macos-tahoe-arm64-6x14-with-cache
+              - nscloud-cache-tag-openlogi-msrv-macos
+              - *commit_from_master
           # 32 GB: on 8x16 a rustc in this check was killed by signal 9.
           - os: linux
             runner:
               - nscloud-ubuntu-24.04-amd64-8x32-with-cache
               - nscloud-cache-tag-openlogi-msrv-linux
-              - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+              - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - if: runner.os == 'macOS'
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          shared-key: msrv-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+          version: "v0.23.0"
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
-      - if: runner.os == 'Linux'
-        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - if: runner.os == 'Linux'
-        name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+        uses: ./.github/actions/linux-build-deps
+      - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
   # Stable Linux typecheck is covered by `clippy` above (clippy subsumes
@@ -258,18 +237,16 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-tag-openlogi-rustdoc
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -277,8 +254,7 @@ jobs:
             pkg-config
       # Everything except the GPUI crates, which would drag the whole graphics
       # toolchain into this job. Excluding by name rather than listing the
-      # covered crates keeps a new crate documented by default — the hid-only
-      # version of this step let five broken links rot in `openlogi-core`.
+      # covered crates keeps a new crate documented by default.
       - name: cargo doc
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -286,14 +262,8 @@ jobs:
           cargo doc --workspace --no-deps --document-private-items \
             --exclude openlogi-ui \
             --exclude openlogi-desktop \
-            --exclude openlogi-overlay \
-            --exclude openlogi-agent
+            --exclude openlogi-overlay
 
-  # openlogi-core / openlogi-hid / openlogi-assets / openlogi / openlogi-hook
-  # all compile on Linux today (the hook crate has stubs for non-macOS targets).
-  # openlogi-desktop needs GPUI's wayland / x11 system libs; the same dependency set
-  # the clippy job installs is sufficient. Test workspace there as well so the
-  # config-roundtrip and binding suites run on a non-macOS host.
   test-linux:
     needs: fmt
     # A formatting failure must not suppress tests after successful path detection.
@@ -302,25 +272,17 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-tag-openlogi-tests-linux
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo test --workspace --exclude openlogi-desktop
 
   test-macos:
@@ -328,7 +290,10 @@ jobs:
     # A formatting failure must not suppress tests after successful path detection.
     if: ${{ !cancelled() && needs.fmt.outputs.tests == 'true' }}
     name: tests (macos, ${{ matrix.arch }})
-    runs-on: nscloud-macos-tahoe-arm64-6x14
+    runs-on:
+      - nscloud-macos-tahoe-arm64-6x14-with-cache
+      - nscloud-cache-tag-openlogi-tests-macos-${{ matrix.cache }}
+      - *commit_from_master
     strategy:
       fail-fast: false
       matrix:
@@ -336,25 +301,22 @@ jobs:
         # Silicon, as build.yml does for the Intel DMG, and Rosetta 2 runs the
         # x86_64 test binaries. Cargo builds proc-macro tests for the host.
         include:
+          # `cache` ends a volume tag, and tags cannot contain an underscore.
           - arch: arm64
+            cache: arm64
           - arch: x86_64
+            cache: x64
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          # Both legs run on the same arm64 host, and Cargo's registry/git
-          # inputs do not depend on the target triple.
-          shared-key: macos-stable-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       # Fails here, not halfway through the suite, when x86_64 code cannot run.
       - name: Ensure Rosetta 2
         if: ${{ matrix.target }}
@@ -368,9 +330,8 @@ jobs:
       - if: ${{ matrix.target }}
         run: cargo test --workspace --all-targets --target ${{ matrix.target }}
 
-  # Runs the workspace's tests on Windows — including the `cfg(windows)` ones,
-  # which `clippy (windows)` only compiles and no other host can execute. The
-  # same shape as the Linux job: everything but the desktop crate.
+  # The only job that executes the `cfg(windows)` tests: `clippy (windows)`
+  # just compiles them, and no other host can run them.
   test-windows:
     needs: fmt
     # A formatting failure must not suppress tests after successful path detection.
@@ -378,12 +339,14 @@ jobs:
     name: tests (windows)
     runs-on: nscloud-windows-2022-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: windows-stable-debug
@@ -399,10 +362,10 @@ jobs:
       # This job deliberately skips the sccache setup used by compilation jobs.
       RUSTC_WRAPPER: ""
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Prebuilt binary install is faster than cargo-deny-action's bootstrap path
       # (~100s observed); advisory DB is still fetched by `cargo deny check`.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-deny
       # Global flags before subcommand (matches cargo-deny-action defaults).
@@ -418,14 +381,15 @@ jobs:
     name: clippy (windows)
     runs-on: nscloud-windows-2022-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: windows-stable-debug
@@ -443,38 +407,38 @@ jobs:
   # hook, CGEvent synthesis, the AVFoundation camera backend, and the
   # launchd/SMAppService registration, none of which the Linux or Windows
   # clippy jobs compile. The pre-push hook runs the same command on a Mac, but
-  # a hook can be skipped. Same cache key as `tests (macos)`.
+  # a hook can be skipped.
   clippy-macos:
     name: clippy (macos)
-    runs-on: nscloud-macos-tahoe-arm64-6x14
+    runs-on:
+      - nscloud-macos-tahoe-arm64-6x14-with-cache
+      - nscloud-cache-tag-openlogi-clippy-macos
+      - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          shared-key: macos-stable-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   wasm:
     name: wasm (portable crates)
     runs-on: nscloud-ubuntu-24.04-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           # Only Cargo inputs are cached, so the host's stable registry/git
@@ -491,6 +455,44 @@ jobs:
       # `openlogi-core` earns its place only with `fs` off: that feature is
       # the config file, and a config file needs a filesystem.
       - run: cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown
+
+  # The Lean models and proofs in `proofs/`, which Cargo does not build. A proof
+  # covers a model, not the Rust code, so nothing here notices a change to the
+  # Rust code that a model describes.
+  lean:
+    needs: fmt
+    # A formatting failure must not suppress the proofs after successful path detection.
+    if: ${{ !cancelled() && needs.fmt.outputs.proofs == 'true' }}
+    name: lean proofs
+    # `lake check` builds inside bwrap, which needs a privileged runner
+    # container for pivot_root. The job peaks at about 9 GB.
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-8x16-with-features
+      - namespace-features:container.privileged=true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: proofs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Only elan and Mathlib's prebuilt files. The checks are commands of their
+      # own, so that `cargo xtask ci lean` runs the same ones.
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: proofs
+          auto-config: false
+          use-github-cache: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      # `lake lint` reads only what `OpenLogi.lean` imports.
+      - run: lake exe mk_all --check
+      - run: lake build --wfail
+      - run: lake lint
+      # Replays every proof in the kernel and rejects added axioms. The kernel
+      # runs on one core for about 13 minutes.
+      - run: lake check
 
   # The one status check the master ruleset requires. Requiring this job
   # instead of each job above keeps the ruleset valid across job renames and
@@ -518,6 +520,7 @@ jobs:
       - clippy-windows
       - clippy-macos
       - wasm
+      - lean
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions: {}
     steps:

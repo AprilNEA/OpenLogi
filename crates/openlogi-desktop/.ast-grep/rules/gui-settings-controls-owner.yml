@@ -1,0 +1,17 @@
+id: gui-settings-controls-owner
+language: rust
+severity: error
+message: Use general::switch_item for General switches and settings::select_field for settings selects; these owners preserve the shared field layout and commit dispatch.
+files:
+  - crates/openlogi-desktop/src/windows/settings/**/*.rs
+rule:
+  any:
+    - all:
+        - pattern: SettingField::switch($$$)
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              field: name
+              regex: '^(general_page|smooth_scrolling_item|animate_desktop_switch_item|low_battery_notifications_item|lock_key_notifications_item|microphone_mute_indicator_item|microphone_indicator_text_item|launch_at_login_item)$'
+    - pattern: control_select($$$)

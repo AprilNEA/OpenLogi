@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use sha2_hasher::Sha2Hasher;
+use strum::VariantArray as _;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 // The manifest advertises the identity the shipped bundle is stamped with, so
@@ -34,7 +35,7 @@ pub(crate) struct Args {
     tag: String,
     /// Public update base URL, for example `https://updates.openlogi.org`.
     #[arg(long, env = BASE_URL_ENV)]
-    base_url: String,
+    base_url: update_feed::UpdateHost,
     /// Also emit the per-arch Windows `.msi`/`.zip` entries. Off by default so
     /// the manifest can never reference objects the release workflow's R2
     /// upload step doesn't ship. The release workflow passes it and ships the
@@ -44,9 +45,8 @@ pub(crate) struct Args {
     include_windows: bool,
 }
 
-/// The built-in update engine's manifest. A release's feed record holds the
-/// one for that release alone; `release channels` serves it from a channel
-/// directory.
+/// A release's feed record holds the manifest for that release alone; `release
+/// channels` serves it from a channel directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -54,8 +54,8 @@ pub(super) struct Manifest {
     app_id: String,
     pub(super) version: String,
     pub(super) tag: String,
-    /// The channel the file is served on. A release's own record names the
-    /// release's channel; `release channels` renames it to the directory's.
+    /// A release's own record names the release's channel; `release channels`
+    /// renames it to the directory's.
     pub(super) channel: String,
     published_at: String,
     release_url: String,
@@ -77,20 +77,55 @@ struct Asset {
     minimum_os_version: String,
 }
 
-/// The per-OS constants of an updater-relevant artifact, derived from its file
-/// name. The Linux packages (`.deb`/`.rpm`) are deliberately absent: those
-/// installs update through the distro package manager, not the in-app updater.
+/// The Linux packages (`.deb`/`.rpm`) are deliberately absent: those installs
+/// update through the distro package manager, not the in-app updater.
 struct Classified {
-    os: &'static str,
     arch: String,
-    format: &'static str,
-    content_type: &'static str,
-    minimum_os_version: &'static str,
+    installer: Installer,
+}
+
+#[derive(Clone, Copy, strum::VariantArray)]
+enum Installer {
+    Dmg,
+    Msi,
+    Zip,
+}
+
+impl Installer {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Dmg => ".dmg",
+            Self::Msi => ".msi",
+            Self::Zip => ".zip",
+        }
+    }
+
+    fn os(self) -> &'static str {
+        match self {
+            Self::Dmg => "macos",
+            Self::Msi | Self::Zip => "windows",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Dmg => "application/x-apple-diskimage",
+            Self::Msi => "application/x-msi",
+            Self::Zip => "application/zip",
+        }
+    }
+
+    fn minimum_os_version(self) -> &'static str {
+        match self {
+            Self::Dmg => MACOS_MINIMUM_OS_VERSION,
+            Self::Msi | Self::Zip => WINDOWS_MINIMUM_OS_VERSION,
+        }
+    }
 }
 
 pub(crate) fn run(args: &Args) -> Result<()> {
     let tag = ReleaseTag::parse(&args.tag)?;
-    let release_base = update_feed::release_url(&args.base_url, &tag);
+    let release_base = args.base_url.release_url(&tag);
     let assets = collect_assets(&args.dist, &release_base, args.include_windows)?;
     // The DMGs are the publish gate's guaranteed artifact set; the Windows
     // legs are best-effort per arch (a failed leg publishes without them), so
@@ -122,12 +157,10 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 }
 
 impl Manifest {
-    /// The manifest as the update host serves it.
     pub(super) fn render(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
-    /// Write [`Self::render`] to `path`, creating its directory.
     pub(super) fn write(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs_err::create_dir_all(parent).with_context(|| {
@@ -153,7 +186,8 @@ fn collect_assets(dist: &Path, release_base: &str, include_windows: bool) -> Res
         };
         // Gated so the manifest and the R2 upload step can never disagree
         // about the Windows artifacts — see the `include_windows` arg doc.
-        if classified.os == "windows" && !include_windows {
+        let installer = classified.installer;
+        if installer.os() == "windows" && !include_windows {
             continue;
         }
         let signature_name = format!("{name}.minisig");
@@ -169,10 +203,10 @@ fn collect_assets(dist: &Path, release_base: &str, include_windows: bool) -> Res
             name: name.to_string(),
             url: format!("{release_base}/{name}"),
             signature_url: format!("{release_base}/{signature_name}"),
-            os: classified.os.to_owned(),
+            os: installer.os().to_owned(),
             arch: classified.arch,
-            format: classified.format.to_owned(),
-            content_type: classified.content_type.to_owned(),
+            format: installer.extension().trim_start_matches('.').to_owned(),
+            content_type: installer.content_type().to_owned(),
             size: path
                 .metadata()
                 .with_context(|| format!("could not stat {}", path.display()))?
@@ -180,49 +214,26 @@ fn collect_assets(dist: &Path, release_base: &str, include_windows: bool) -> Res
             sha256: path
                 .sha256()
                 .with_context(|| format!("could not hash artifact {}", path.display()))?,
-            minimum_os_version: classified.minimum_os_version.to_owned(),
+            minimum_os_version: installer.minimum_os_version().to_owned(),
         });
     }
     assets.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(assets)
 }
 
-/// Map an artifact file name onto its manifest constants; `None` for anything
-/// the updater can't consume (SHA256SUMS, the Linux packages, the minisigs
-/// themselves).
+/// `None` for anything the updater can't consume (SHA256SUMS, the Linux
+/// packages, the minisigs themselves).
 fn classify(name: &str) -> Option<Classified> {
-    if let Some(stem) = name.strip_suffix(".dmg") {
-        return Some(Classified {
-            os: "macos",
-            arch: platform_arch(stem, "-macos-")?,
-            format: "dmg",
-            content_type: "application/x-apple-diskimage",
-            minimum_os_version: MACOS_MINIMUM_OS_VERSION,
-        });
-    }
-    if let Some(stem) = name.strip_suffix(".msi") {
-        return Some(Classified {
-            os: "windows",
-            arch: platform_arch(stem, "-windows-")?,
-            format: "msi",
-            content_type: "application/x-msi",
-            minimum_os_version: WINDOWS_MINIMUM_OS_VERSION,
-        });
-    }
-    if let Some(stem) = name.strip_suffix(".zip") {
-        return Some(Classified {
-            os: "windows",
-            arch: platform_arch(stem, "-windows-")?,
-            format: "zip",
-            content_type: "application/zip",
-            minimum_os_version: WINDOWS_MINIMUM_OS_VERSION,
-        });
-    }
-    None
+    Installer::VARIANTS.iter().find_map(|&installer| {
+        let stem = name.strip_suffix(installer.extension())?;
+        Some(Classified {
+            arch: platform_arch(stem, &format!("-{}-", installer.os()))?,
+            installer,
+        })
+    })
 }
 
-/// The `arm64`/`x86_64` suffix after the `-<os>-` marker, or `None` when the
-/// stem doesn't carry one (which also filters out non-artifact archives).
+/// `None` also filters out non-artifact archives.
 fn platform_arch(stem: &str, marker: &str) -> Option<String> {
     let (_, arch) = stem.rsplit_once(marker)?;
     matches!(arch, "arm64" | "x86_64").then(|| arch.to_string())

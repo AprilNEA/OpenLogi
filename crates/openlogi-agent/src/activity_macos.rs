@@ -24,7 +24,7 @@
 //!
 //! The API is exported by IOKit since 10.6 but declared only in Apple's
 //! open-source `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h`, hence the
-//! hand-written `extern` block (`.claude/rules/objc-ffi.md`). When the
+//! hand-written `extern` block (the `openlogi-macos-ffi` skill). When the
 //! connection cannot be opened the gate follows the console alone and says so
 //! at error level: a Mac without the SPI gets pre-0.8.2 behaviour — hardware
 //! usable, #656 unprotected — not an agent that can never touch hardware.
@@ -49,19 +49,17 @@ use tracing::{debug, error, info, warn};
 pub enum PowerState {
     /// The CPU is off in this state: sleep or hibernation.
     Sleep,
-    /// The CPU runs with graphics down: a maintenance or notification wake
-    /// the user cannot see. HID activity here is what #656 is about.
+    /// The CPU runs with graphics down: a maintenance or notification wake the user
+    /// cannot see. HID activity here is what #656 is about.
     DarkWake,
-    /// Graphics are up: a wake the user can see.
+    /// Graphics are up.
     FullWake,
 }
 
 impl PowerState {
-    /// Classify an `IOPMCapabilityBits` set.
-    ///
-    /// A clear CPU bit is a sleep state and makes the other bits meaningless;
-    /// with it set, the video bit is what separates a DarkWake from the full
-    /// wake `IOPMIsAUserWake` tests for.
+    /// A clear CPU bit is a sleep state and makes the other bits meaningless; with
+    /// it set, the video bit is what separates a DarkWake from the full wake
+    /// `IOPMIsAUserWake` tests for.
     fn from_capabilities(capabilities: ffi::CapabilityBits) -> Self {
         if capabilities & ffi::CAPABILITY_CPU == 0 {
             Self::Sleep
@@ -73,13 +71,13 @@ impl PowerState {
     }
 }
 
-/// Everything the gate decides from. Levels only — never an edge.
+/// Levels only — never an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Levels {
     power: PowerState,
-    /// This login session owns the console; fast user switching moves it.
+    /// Fast user switching moves it.
     on_console: bool,
-    /// The launch hold, released once both levels above have been read.
+    /// Released once both levels above have been read.
     starting: bool,
 }
 
@@ -89,12 +87,9 @@ impl Levels {
     }
 }
 
-/// The one transition authority for the device-I/O gate on macOS.
-///
-/// Every writer — the powerd callback, the AppKit session observer, the launch
-/// sequence — sets a level here, and only the resulting [`Levels::allows_io`]
-/// moves the published [`DeviceIoSignal`], so the signal can never drift from
-/// the levels.
+/// The one transition authority for the device-I/O gate on macOS: every writer
+/// sets a level here, and only the resulting [`Levels::allows_io`] moves the
+/// published [`DeviceIoSignal`], so the signal can never drift from the levels.
 pub struct ActivityGate {
     signal: DeviceIoSignal,
     levels: Mutex<Levels>,
@@ -126,12 +121,9 @@ impl ActivityGate {
         self.update(|levels| levels.on_console = on_console);
     }
 
-    /// Record a power transition together with the console level read at
-    /// the same moment, as one gate decision.
-    ///
     /// Two separate writes would publish twice: a full wake against a stale
-    /// `on_console = true` would open the gate for the instant before the
-    /// fresh read closed it again, and a HID open can start in that instant.
+    /// `on_console = true` would open the gate for the instant before the fresh
+    /// read closed it again, and a HID open can start in that instant.
     pub fn observe(&self, power: PowerState, on_console: bool) {
         self.update(|levels| {
             levels.power = power;
@@ -139,9 +131,8 @@ impl ActivityGate {
         });
     }
 
-    /// Release the launch hold. What the gate does next follows from the
-    /// levels alone: a launch into a DarkWake stays closed until powerd
-    /// reports the full wake.
+    /// What the gate does next follows from the levels alone: a launch into a
+    /// DarkWake stays closed until powerd reports the full wake.
     pub fn finish_startup(&self) {
         self.update(|levels| levels.starting = false);
     }
@@ -174,8 +165,6 @@ impl ActivityGate {
     }
 }
 
-/// Whether this login session currently owns the console.
-///
 /// `kCGSessionOnConsoleKey` (`CGSession.h`) is the level whose edges
 /// `NSWorkspaceSessionDidBecomeActive` / `…DidResignActive` announce; the
 /// header defines it as `CFSTR("kCGSSessionOnConsoleKey")`, hence the literal.
@@ -196,24 +185,18 @@ pub fn session_is_on_console() -> bool {
         .is_some_and(CFBoolean::value)
 }
 
-/// A live powerd subscription.
-///
-/// `tray::run_app_loop` binds it next to the AppKit loop it never returns
-/// from. The gate it reports to is kept alive by the `Arc` held here, and
-/// [`Drop`] ends delivery before that `Arc` can go, which is what makes the
-/// callback's raw `param` sound.
+/// The gate it reports to is kept alive by the `Arc` held here, and [`Drop`]
+/// ends delivery before that `Arc` can go, which is what makes the callback's
+/// raw `param` sound.
 pub struct PowerConnection {
     _gate: Arc<ActivityGate>,
     queue: DispatchRetained<DispatchQueue>,
     connection: ffi::Connection,
 }
 
-/// Subscribe `gate` to powerd's Sleep / DarkWake / FullWake transitions and
-/// seed it with the current state.
-///
-/// `None` means the SPI could not be reached. The gate is then told the
-/// system is in a permanent full wake and follows the console alone — the
-/// fail-open degradation the module docs describe.
+/// `None` means the SPI could not be reached. The gate is then told the system
+/// is in a permanent full wake and follows the console alone — the fail-open
+/// degradation the module docs describe.
 pub fn connect(gate: &Arc<ActivityGate>) -> Option<PowerConnection> {
     match PowerConnection::open(Arc::clone(gate)) {
         Ok(connection) => Some(connection),
@@ -286,7 +269,7 @@ impl Drop for PowerConnection {
     }
 }
 
-/// powerd's transition callback, on the connection's dispatch queue.
+/// Runs on the connection's dispatch queue.
 unsafe extern "C" fn on_event(
     param: *mut c_void,
     connection: ffi::Connection,
@@ -317,8 +300,8 @@ unsafe extern "C" fn on_event(
     }
 }
 
-/// The `IOPMConnection` SPI, transcribed from
-/// `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h` (IOKitUser-100231).
+/// Transcribed from `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h`
+/// (IOKitUser-100231).
 mod ffi {
     use std::ffi::c_void;
 
@@ -326,7 +309,7 @@ mod ffi {
     use objc2_core_foundation::CFString;
     use objc2_io_kit::IOReturn;
 
-    /// `IOPMConnection`: an opaque, powerd-owned handle.
+    /// An opaque, powerd-owned handle.
     #[repr(C)]
     pub struct OpaqueConnection {
         _private: [u8; 0],

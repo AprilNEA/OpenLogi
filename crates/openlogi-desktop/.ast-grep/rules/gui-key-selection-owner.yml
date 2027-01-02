@@ -1,0 +1,48 @@
+id: gui-key-selection-owner
+language: rust
+severity: error
+message: Use Cid's paging constants and FunctionRowView's KeyHighlight, key_hover and key_click; initialize editor inputs when opening them.
+files:
+  - crates/openlogi-desktop/src/features/keyboard/function_row.rs
+  - crates/openlogi-desktop/src/features/keyboard/function_row/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: Cid::new(0x01a1)
+    - pattern: Cid::new(0x01a2)
+    - all:
+        - pattern: $VIEW.set_hovered_key($$$)
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^key_hover$'
+    - all:
+        - pattern: $VIEW.click_key($$$)
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^key_click$'
+    - all:
+        - kind: field_declaration
+        - has:
+            field: name
+            regex: '^(selected|hovered)(_key)?$'
+        - has:
+            field: type
+            regex: '^Option<usize>$'
+    - all:
+        - pattern: InputState::new($$$)
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              field: name
+              regex: '^render$'

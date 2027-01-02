@@ -1,6 +1,3 @@
-//! What a capture session does when another client changes one of its
-//! `0x1b04` controls.
-//!
 //! Another client (Logi Options+, for example, or another OpenLogi channel to
 //! the same HID node) can write `setCidReporting` for a control that this
 //! session diverted. The device answers that client, and the response reaches
@@ -19,27 +16,19 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::{ArmedCapture, ReportingChangeStream};
-use crate::reprog_controls::CidReportingChangeEcho;
+use crate::reprog_controls::{CidReportingChangeEcho, ControlId};
 
-/// The span over which the re-diverts of one control are counted.
 const WINDOW: Duration = Duration::from_mins(1);
 
-/// Re-diverts of one control allowed per [`WINDOW`].
 const REDIVERTS_PER_WINDOW: u8 = 3;
 
-/// What a [`RedivertBudget`] allows for one re-divert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Redivert {
-    /// Divert the control again.
     Allowed,
-    /// Leave the control: it used its budget for this window just now.
     Exhausted,
-    /// Leave the control: it was already refused earlier in this window.
     StillExhausted,
 }
 
-/// The re-divert count of each control in one capture session.
-///
 /// Two clients that each divert a control again after the other hands it back
 /// would trade `setCidReporting` writes as fast as the link carries them: the
 /// response to each write is the other client's trigger. The budget ends such
@@ -47,10 +36,9 @@ pub(super) enum Redivert {
 /// passes.
 #[derive(Debug, Default)]
 pub(super) struct RedivertBudget {
-    windows: BTreeMap<u16, Window>,
+    windows: BTreeMap<ControlId, Window>,
 }
 
-/// One control's count in its current window.
 #[derive(Debug)]
 struct Window {
     opened: Instant,
@@ -69,8 +57,7 @@ impl Window {
 }
 
 impl RedivertBudget {
-    /// Spend one re-divert of `cid` at `now`, when its window has one left.
-    pub(super) fn take(&mut self, cid: u16, now: Instant) -> Redivert {
+    pub(super) fn take(&mut self, cid: ControlId, now: Instant) -> Redivert {
         let window = self.windows.entry(cid).or_insert_with(|| Window::open(now));
         if now.duration_since(window.opened) >= WINDOW {
             *window = Window::open(now);
@@ -87,8 +74,6 @@ impl RedivertBudget {
     }
 }
 
-/// One capture session's subscription to the reporting changes that other
-/// clients make, and the re-divert budget that answers them.
 pub(super) struct ReportingChanges {
     /// `None` when the session armed no `0x1b04` control, or once the
     /// subscription has closed.
@@ -104,8 +89,8 @@ impl ReportingChanges {
         }
     }
 
-    /// The next change that another client made. Never resolves without a
-    /// subscription, or once the subscription has closed.
+    /// Never resolves without a subscription, or once the subscription has
+    /// closed.
     pub(super) async fn next(&mut self) -> CidReportingChangeEcho {
         loop {
             let Some(changes) = self.changes.as_mut() else {
@@ -118,7 +103,6 @@ impl ReportingChanges {
         }
     }
 
-    /// Answer `echo` for the controls that `armed` owns.
     pub(super) async fn answer<A: ArmedCapture>(
         &mut self,
         armed: &A,
@@ -128,10 +112,8 @@ impl ReportingChanges {
     }
 }
 
-/// Answer `echo`, another client's change to one control: read the control
-/// back, and divert it again when the change undid the diversion that `armed`
-/// owns and `budget` allows it. Failures are logged, not propagated: the next
-/// reconnect re-arms every control.
+/// Failures are logged, not propagated: the next reconnect re-arms every
+/// control.
 async fn redivert_after<A: ArmedCapture>(
     armed: &A,
     echo: CidReportingChangeEcho,
@@ -140,10 +122,11 @@ async fn redivert_after<A: ArmedCapture>(
     let Some((controls, reporting)) = armed.armed_reporting() else {
         return;
     };
-    let cid = echo.cid.0;
+    let cid = echo.cid;
+    let raw_cid = cid.0;
     let Some(owned) = reporting.iter().find(|owned| owned.cid == cid).copied() else {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{raw_cid:#06x}"),
             capture = A::NAME,
             ?echo,
             "another client changed a control that capture does not divert"
@@ -155,13 +138,13 @@ async fn redivert_after<A: ArmedCapture>(
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(cid = format_args!("{cid:#06x}"), capture = A::NAME, %error, "cannot read a control that another client changed — leaving it until the next re-arm");
+            warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "cannot read a control that another client changed — leaving it until the next re-arm");
             return;
         }
     };
     let Some(change) = owned.redivert_change(current) else {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{raw_cid:#06x}"),
             capture = A::NAME,
             ?echo,
             "another client changed a captured control; its diversion still holds"
@@ -172,7 +155,7 @@ async fn redivert_after<A: ArmedCapture>(
         Redivert::Allowed => {}
         Redivert::Exhausted => {
             warn!(
-                cid = format_args!("{cid:#06x}"),
+                cid = format_args!("{raw_cid:#06x}"),
                 capture = A::NAME,
                 "another client keeps undoing a captured control's diversion — leaving it native for now"
             );
@@ -181,13 +164,13 @@ async fn redivert_after<A: ArmedCapture>(
         Redivert::StillExhausted => return,
     }
     info!(
-        cid = format_args!("{cid:#06x}"),
+        cid = format_args!("{raw_cid:#06x}"),
         capture = A::NAME,
         ?echo,
         "another client undid a captured control's diversion — diverting it again"
     );
-    if let Err(error) = controls.set_cid_reporting_full(cid, change).await {
-        warn!(cid = format_args!("{cid:#06x}"), capture = A::NAME, %error, "re-divert after another client's change failed — control stays native until the next re-arm");
+    if let Err(error) = controls.set_cid_reporting(cid, change).await {
+        warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "re-divert after another client's change failed — control stays native until the next re-arm");
     }
 }
 
@@ -197,11 +180,11 @@ mod tests {
     use crate::reprog_controls::{CidReporting, CidReportingChange, ControlId};
     use crate::session::capture_restore::{ArmedReporting, PointerDivert};
 
-    const CID: u16 = 0x00c3;
+    const CID: ControlId = ControlId(0x00c3);
 
     fn reporting(diverted: bool, raw_xy: bool, remap: Option<ControlId>) -> CidReporting {
         CidReporting {
-            cid: ControlId(CID),
+            cid: CID,
             diverted,
             persistently_diverted: false,
             force_raw_xy: false,
@@ -224,9 +207,7 @@ mod tests {
             budget.take(CID, start + WINDOW / 2),
             Redivert::StillExhausted
         );
-        // Another control has its own count.
-        assert_eq!(budget.take(CID + 1, start), Redivert::Allowed);
-        // A new window allows re-diverts again.
+        assert_eq!(budget.take(ControlId(CID.0 + 1), start), Redivert::Allowed);
         assert_eq!(budget.take(CID, start + WINDOW), Redivert::Allowed);
     }
 
@@ -271,7 +252,6 @@ mod tests {
     fn a_change_that_kept_the_diversion_needs_no_write() {
         let pointer =
             ArmedReporting::pointer(CID, reporting(false, false, None), PointerDivert::Plain);
-        // Another client changed only the remap.
         assert_eq!(
             pointer.redivert_change(reporting(true, false, Some(ControlId(0x0052)))),
             None

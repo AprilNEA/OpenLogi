@@ -1,6 +1,7 @@
 use super::*;
 
 use openlogi_agent_core::observable::ObservableState;
+use openlogi_agent_core::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 use openlogi_core::config::Config;
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
@@ -48,7 +49,14 @@ impl Keyboard {
     async fn new() -> Self {
         let observable = Arc::new(ObservableState::new("backlight-test".into()));
         let mut orchestrator = Orchestrator::new(Config::default(), observable.clone());
-        orchestrator.refresh_inventory(&[inventory(0xb35b), inventory(0xb369)], &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory(0xb35b), inventory(0xb369)],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let shared = orchestrator.shared();
         let route = DeviceRoute::Direct {
             vendor_id: 0x046d,
@@ -157,9 +165,12 @@ async fn a_backlight_write_notifies_other_clients_without_a_device_broadcast() {
     assert_eq!(keyboard.written_values(), [0, 1]);
 
     keyboard.orchestrator.lock().await.refresh_inventory(
-        &[inventory(0xb35b), inventory(0xb369)],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![inventory(0xb35b), inventory(0xb369)],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
     assert_eq!(
         keyboard.revisions(),
@@ -270,11 +281,14 @@ async fn a_disappeared_backlight_route_is_not_resurrected_by_a_late_write() {
     })
     .await
     .unwrap();
-    keyboard
-        .orchestrator
-        .lock()
-        .await
-        .refresh_inventory(&[inventory(0xb369)], &[], false);
+    keyboard.orchestrator.lock().await.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory(0xb369)],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     held.release();
     assert!(!set.await.unwrap().enabled);
     let snapshot = keyboard.observable.snapshot();

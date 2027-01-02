@@ -1,18 +1,16 @@
-//! Device catalog, active selection, and per-device session rows.
-
 use std::collections::BTreeMap;
 
 use openlogi_core::hid::{DeviceRoute, ReceiverProtocol};
 
-use super::device_key::DeviceKey;
 use super::device_session::{DeviceSession, ObservedConnection};
 use super::devices::DeviceRecord;
+use openlogi_core::config::ConfigKey;
 
-/// Owns the merged device catalog and keeps its active index valid.
+/// Keeps the active index valid.
 pub(super) struct DeviceStore {
     selected: Option<usize>,
     pub(super) records: Vec<DeviceRecord>,
-    pub(super) sessions: BTreeMap<DeviceKey, DeviceSession>,
+    pub(super) sessions: BTreeMap<ConfigKey, DeviceSession>,
 }
 
 impl DeviceStore {
@@ -35,8 +33,7 @@ impl DeviceStore {
         self.selected.and_then(|index| self.records.get(index))
     }
 
-    /// Look up a device independently of the active UI selection.
-    pub(super) fn record(&self, key: &DeviceKey) -> Option<&DeviceRecord> {
+    pub(super) fn record(&self, key: &ConfigKey) -> Option<&DeviceRecord> {
         self.records
             .iter()
             .find(|record| record.device_key() == *key)

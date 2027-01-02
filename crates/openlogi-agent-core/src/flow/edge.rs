@@ -1,55 +1,49 @@
-//! Screen-edge geometry and crossing detection for Flow.
-//!
-//! Display bounds and cursor positions share one global desktop coordinate
-//! space in which the displays tile without overlap: points on macOS,
-//! root-window pixels on X11, and the virtual-screen coordinates that Win32
-//! reports to the agent on Windows. Per-monitor DIP scaling does not apply
-//! here, because displays with different scale factors would overlap in it.
-//!
-//! This module computes which display edges lead off this computer and turns
-//! a sustained or fast approach to one of them into a single crossing event.
-//! It performs no display enumeration or input I/O.
+//! Crossing detection for Flow: it turns a sustained or fast approach to an
+//! exposed display edge into a single crossing event. It performs no input I/O.
+//! The edges and the cursor come from [`openlogi_hook::PointerProbe`], in the
+//! coordinate space described there.
 
 mod detector;
-mod geometry;
 
-pub use detector::{
-    ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, InvalidEdgeDetectorParams, Velocity,
-};
-pub use geometry::{DisplayRect, EdgeSegment, ExposedEdges};
+use openlogi_core::config::FlowEdge;
+use openlogi_flow::generated as proto;
 
-/// A point in the desktop coordinate space of [`DisplayRect`].
+pub use detector::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, Velocity};
+
+/// A wire entry point validated before entering the handoff ledger.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DesktopPoint {
-    /// Horizontal coordinate, increasing rightward.
-    pub x: f64,
-    /// Vertical coordinate, increasing downward.
-    pub y: f64,
+pub(crate) struct EntrySpot {
+    side: FlowEdge,
+    fraction: f64,
 }
 
-/// A side of a display in a coordinate space where x increases rightward and y
-/// increases downward.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum EdgeSide {
-    /// The minimum-x side.
-    Left,
-    /// The maximum-x side.
-    Right,
-    /// The minimum-y side.
-    Top,
-    /// The maximum-y side.
-    Bottom,
+impl EntrySpot {
+    pub(crate) const fn side(self) -> FlowEdge {
+        self.side
+    }
+
+    pub(crate) const fn fraction(self) -> f64 {
+        self.fraction
+    }
 }
 
-impl EdgeSide {
-    pub(super) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+impl TryFrom<&proto::EntryPoint> for EntrySpot {
+    type Error = ();
 
-    pub(super) const fn index(self) -> usize {
-        match self {
-            Self::Left => 0,
-            Self::Right => 1,
-            Self::Top => 2,
-            Self::Bottom => 3,
+    fn try_from(entry: &proto::EntryPoint) -> Result<Self, Self::Error> {
+        let side = match entry.side.as_known() {
+            Some(proto::Side::Left) => FlowEdge::Left,
+            Some(proto::Side::Right) => FlowEdge::Right,
+            Some(proto::Side::Top) => FlowEdge::Top,
+            Some(proto::Side::Bottom) => FlowEdge::Bottom,
+            _ => return Err(()),
+        };
+        if !entry.t.is_finite() || !(0.0..=1.0).contains(&entry.t) {
+            return Err(());
         }
+        Ok(Self {
+            side,
+            fraction: entry.t,
+        })
     }
 }

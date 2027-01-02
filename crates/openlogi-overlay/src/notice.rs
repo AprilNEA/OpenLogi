@@ -13,42 +13,41 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size, svg,
+    Task, Window, WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
 use openlogi_ui::color::neutral;
 use tracing::warn;
 
+use crate::backlight::BacklightView;
+use crate::lock_key::LockKeyView;
 use crate::platform::NoticePlacement;
 
-/// The most cards shown at once. Older ones wait out their time unseen rather
-/// than push the stack up the screen.
+/// Older notices wait out their time unseen rather than push the stack up the
+/// screen.
 pub(crate) const MAX_CARDS: usize = 3;
 pub(crate) const CARD_WIDTH: f32 = 320.0;
 pub(crate) const CARD_HEIGHT: f32 = 64.0;
 pub(crate) const CARD_GAP: f32 = 8.0;
-/// Clear space around the stack, so the cards' shadow is not cut off at the
-/// window edge.
+/// Keeps the cards' shadow from being cut off at the window edge.
 pub(crate) const STACK_INSET: f32 = 12.0;
-/// How far the stack sits above the bottom of the display's usable area.
 pub(crate) const BOTTOM_MARGIN: f32 = 48.0;
-/// Window identity for notices, distinct from the ring's so a compositor or a
-/// window rule can tell them apart.
+/// Distinct from the ring's so a compositor or a window rule can tell them
+/// apart.
 pub(crate) const NOTICE_APP_ID: &str = "openlogi-notice";
 
-/// Card colours. Like the ring, a notice floats over whatever is on screen, so
-/// it commits to a dark card instead of following the OS appearance.
+/// Like the ring, a notice floats over whatever is on screen, so it commits to
+/// a dark card instead of following the OS appearance.
 const CARD: Hsla = neutral(0.10, 0.94);
-/// A hairline at the card's edge: over a dark desktop the shadow alone does
-/// not separate the card from what it floats on.
+/// A hairline: over a dark desktop the shadow alone does not separate the card
+/// from what it floats on.
 const EDGE: Hsla = neutral(1.0, 0.10);
 const TITLE: Hsla = neutral(0.98, 1.0);
 const DETAIL: Hsla = neutral(0.78, 1.0);
-/// The battery glyph: amber, the colour of a warning that needs no action yet.
+/// Amber, the colour of a warning that needs no action yet.
 const WARNING: Hsla = Hsla {
     h: 38.0 / 360.0,
     s: 0.92,
@@ -56,21 +55,21 @@ const WARNING: Hsla = Hsla {
     a: 1.0,
 };
 
-/// What the overlay remembers between the agent's lists: the latest list,
-/// which cards the user dismissed, and which cards are on screen.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct NoticeShelf {
     dismissed: BTreeSet<u64>,
-    /// The agent's latest list, including notices beyond [`MAX_CARDS`], so a
-    /// dismissal can make room for one of them without a new list.
+    /// Includes notices beyond [`MAX_CARDS`], so a dismissal can make room for one
+    /// of them without a new list.
     current: Vec<Notice>,
     showing: Vec<Notice>,
+    /// A newer list and a clicked card can both replace the cards before GPUI has
+    /// opened the window; replacing the task cancels the window that would show the
+    /// older ones.
+    opening: Option<Task<()>>,
 }
 
 impl NoticeShelf {
-    /// Take the agent's latest list. Returns the cards to show when they
-    /// differ from the cards on screen, and `None` when nothing visible
-    /// changed.
+    /// `None` when nothing visible changed.
     pub(crate) fn observe(&mut self, notices: Vec<Notice>) -> Option<Vec<Notice>> {
         // A dismissal only has to outlive the agent's own copy of the notice.
         self.dismissed
@@ -80,8 +79,7 @@ impl NoticeShelf {
         (cards != self.showing).then(|| self.show(cards))
     }
 
-    /// The user dismissed card `id`. Returns the cards to show now, including
-    /// a waiting notice that moves into the freed place.
+    /// The cards include a waiting notice that moves into the freed place.
     pub(crate) fn dismiss(&mut self, id: u64) -> Vec<Notice> {
         self.dismissed.insert(id);
         let cards = visible(&self.current, &self.dismissed);
@@ -94,7 +92,7 @@ impl NoticeShelf {
     }
 }
 
-/// The newest [`MAX_CARDS`] notices the user has not dismissed, oldest first.
+/// Oldest first.
 fn visible(notices: &[Notice], dismissed: &BTreeSet<u64>) -> Vec<Notice> {
     let mut cards: Vec<Notice> = notices
         .iter()
@@ -106,7 +104,6 @@ fn visible(notices: &[Notice], dismissed: &BTreeSet<u64>) -> Vec<Notice> {
     cards
 }
 
-/// The window size that holds `count` cards and the clear space around them.
 pub(crate) fn stack_size(count: usize) -> Size<Pixels> {
     let count = count.clamp(1, MAX_CARDS);
     // `count` is at most `MAX_CARDS`, so the conversion is exact.
@@ -118,19 +115,52 @@ pub(crate) fn stack_size(count: usize) -> Size<Pixels> {
     )
 }
 
-/// Top-left of a window of `window` size placed at the bottom centre of
-/// `area`, [`BOTTOM_MARGIN`] above its bottom edge, and kept inside it.
-///
+/// How far an indicator sits above the bottom of the usable area: level with the
+/// notices, or on top of the stack while one shows on the same display. Both
+/// cards are translucent, so an indicator over a notice would leave neither
+/// readable.
+pub(crate) fn indicator_margin(cx: &mut App) -> Pixels {
+    // Notices follow the pointer; indicators open on the primary display. Wayland
+    // names no primary display, and there the compositor places both.
+    let primary = cx.primary_display().map(|display| display.id());
+    let stack = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<NoticeView>())
+        .find_map(|notice| {
+            notice
+                .update(cx, |notice, window, cx| {
+                    let display = window.display(cx).map(|display| display.id());
+                    (primary.is_none() || display == primary)
+                        .then(|| stack_size(notice.cards.len()).height)
+                })
+                .ok()
+                .flatten()
+        });
+    px(BOTTOM_MARGIN) + stack.unwrap_or_default()
+}
+
+/// Where the lock-key and backlight indicators open on the primary display.
+pub(crate) fn indicator_bounds(cx: &mut App, size: Size<Pixels>) -> gpui::Bounds<Pixels> {
+    let margin = indicator_margin(cx);
+    let origin = cx
+        .primary_display()
+        .map_or_else(gpui::Point::default, |display| {
+            bottom_centre(display.visible_bounds(), size, margin)
+        });
+    gpui::Bounds::new(origin, size)
+}
+
 /// Windows places the notice in physical pixels instead (see
-/// `platform/windows.rs`), so only the other platforms and the tests use this.
-#[cfg(any(not(windows), test))]
+/// `platform/windows.rs`).
 pub(crate) fn bottom_centre(
     area: gpui::Bounds<Pixels>,
     window: Size<Pixels>,
+    margin: Pixels,
 ) -> gpui::Point<Pixels> {
     let desired = gpui::point(
         area.origin.x + (area.size.width - window.width) / 2.0,
-        area.bottom() - window.height - px(BOTTOM_MARGIN),
+        area.bottom() - window.height - margin,
     );
     let max = gpui::point(
         (area.right() - window.width).max(area.origin.x),
@@ -139,35 +169,20 @@ pub(crate) fn bottom_centre(
     desired.clamp(&area.origin, &max)
 }
 
-/// Appearance shared by the platform-specific notice placements.
 pub(crate) fn notice_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(NOTICE_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(NOTICE_APP_ID)
 }
 
-/// The text of a card: what happened, to which device, and at what charge.
-/// The charge stays apart from the name so a long name truncates without
-/// taking the number — the part worth reading — with it.
+/// The charge stays apart from the name so a long name truncates without taking
+/// the number — the part worth reading — with it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NoticeText {
     pub(crate) title: SharedString,
     pub(crate) device: SharedString,
-    /// The charge as a percentage, such as "15%"; none when the device
-    /// reports only a coarse level.
+    /// Such as "15%"; `None` when the device reports only a coarse level.
     pub(crate) charge: Option<SharedString>,
 }
 
-/// The text of one notice, in the active locale.
 pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
     match kind {
         NoticeKind::LowBattery {
@@ -189,39 +204,43 @@ pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
     }
 }
 
-/// Localized OS window title for the notice shelf window.
 pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.notice_window_title").into_owned()
 }
 
-/// Open the first notice window from `attempts` that succeeds, naming it
-/// inside `open_window`.
-pub(crate) fn open_window(
-    cx: &mut App,
+pub(crate) async fn open_window(
+    cx: &mut AsyncApp,
     attempts: Vec<WindowOptions>,
     shelf: &Rc<RefCell<NoticeShelf>>,
     cards: &[Notice],
 ) -> Option<WindowHandle<NoticeView>> {
     let title = window_title();
     let alternatives = attempts.into_iter().map(|options| vec![options]);
-    crate::platform::open_first(alternatives.collect(), |options| {
+    crate::platform::open_first(alternatives.collect(), async |options| {
         let view = NoticeView {
             cards: cards.to_vec(),
             shelf: Rc::clone(shelf),
         };
-        cx.open_window(options, |window, cx| {
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
             cx.new(|_| view)
         })
+        .await
     })
+    .await
 }
 
-/// Show `cards`, replacing any notice window that is open.
-pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[Notice]) {
-    close_notice_windows(cx);
-    if cards.is_empty() {
-        return;
-    }
+pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: Vec<Notice>) {
+    close_windows::<NoticeView>(cx);
+    let opening = (!cards.is_empty()).then(|| {
+        let shelf = Rc::clone(shelf);
+        cx.spawn(async move |cx| open_and_place(cx, &shelf, &cards).await)
+    });
+    shelf.borrow_mut().opening = opening;
+}
+
+async fn open_and_place(cx: &mut AsyncApp, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[Notice]) {
     #[cfg_attr(
         windows,
         expect(
@@ -229,14 +248,15 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture(cx, stack_size(cards.len())) {
+    let mut placement = match cx.update(|cx| NoticePlacement::capture(cx, stack_size(cards.len())))
+    {
         Ok(placement) => placement,
         Err(error) => {
             warn!(%error, "could not locate the notice display");
             return;
         }
     };
-    let Some(handle) = open_window(cx, placement.openings(), shelf, cards) else {
+    let Some(handle) = open_window(cx, placement.openings(), shelf, cards).await else {
         return;
     };
     let placed = handle
@@ -250,18 +270,24 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
         warn!(%error, "could not position the notice window");
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    // An indicator that was already up is now under the notice. Its time is
+    // nearly over, and the next key press opens it above.
+    cx.update(|cx| {
+        if indicator_margin(cx) > px(BOTTOM_MARGIN) {
+            close_windows::<LockKeyView>(cx);
+            close_windows::<BacklightView>(cx);
+        }
+    });
 }
 
-/// Close every notice window.
-fn close_notice_windows(cx: &mut gpui::App) {
+fn close_windows<V: Render>(cx: &mut App) {
     for handle in cx.windows() {
-        if let Some(notice) = handle.downcast::<NoticeView>() {
-            let _ = notice.update(cx, |_, window, _| window.remove_window());
+        if let Some(window) = handle.downcast::<V>() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
 }
 
-/// The notice window's view: the stacked cards, newest at the bottom.
 pub(crate) struct NoticeView {
     cards: Vec<Notice>,
     shelf: Rc<RefCell<NoticeShelf>>,
@@ -319,7 +345,6 @@ impl NoticeView {
                             .gap(px(6.0))
                             .text_xs()
                             .text_color(DETAIL)
-                            // The name gives way; the charge never does.
                             .child(
                                 div()
                                     .min_w_0()
@@ -344,7 +369,7 @@ impl NoticeView {
                 let notice_shelf = Rc::clone(&notice_shelf);
                 cx.defer(move |cx| {
                     let cards = notice_shelf.borrow_mut().dismiss(id);
-                    present(cx, &notice_shelf, &cards);
+                    present(cx, &notice_shelf, cards);
                 });
             })
     }

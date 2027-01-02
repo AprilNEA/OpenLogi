@@ -1,3 +1,4 @@
+use openlogi_core::config::ConfigKey;
 use openlogi_hid::thumbwheel::WheelResolution;
 
 use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
@@ -14,8 +15,8 @@ fn scale() -> ScrollScale {
 
 #[test]
 fn replacement_session_does_not_inherit_progress_or_cooldown() {
-    let old = HidppSessionId::with_epoch("mouse-a", 7);
-    let replacement = HidppSessionId::with_epoch("mouse-a", 8);
+    let old = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+    let replacement = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 8);
     let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
     let now = Instant::now();
     let mut wheels = SessionWheels::default();
@@ -53,8 +54,8 @@ fn replacement_session_does_not_inherit_progress_or_cooldown() {
 
 #[test]
 fn replacement_session_does_not_inherit_partial_progress() {
-    let old = HidppSessionId::with_epoch("mouse-a", 7);
-    let replacement = HidppSessionId::with_epoch("mouse-a", 8);
+    let old = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+    let replacement = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 8);
     let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
     let now = Instant::now();
     let mut wheels = SessionWheels::default();
@@ -87,7 +88,7 @@ fn horizontal(delta: ScrollDelta) -> f64 {
 }
 
 /// The thumb wheel's default bindings scroll left for its "up" direction, so
-/// the virtual one does too: away from the user is left, toward is right.
+/// the virtual one does too.
 #[test]
 fn a_held_wheel_scrolls_left_away_from_the_user_and_right_toward() {
     assert!((horizontal(held_wheel_scroll(1, NonZeroU8::MIN, false)) + 1.0).abs() < f64::EPSILON);
@@ -114,9 +115,8 @@ fn vertical(delta: ScrollDelta) -> f64 {
     delta.y()
 }
 
-/// A diverted main wheel turned away from the user scrolls up, as the native
-/// wheel does with neither OpenLogi's inversion nor natural scrolling on, and
-/// a high-resolution report moves its share of a notch.
+/// As the native wheel does with neither OpenLogi's inversion nor natural
+/// scrolling on.
 #[test]
 fn a_diverted_main_wheel_scrolls_up_away_from_the_user() {
     let away = main_wheel_scroll(1, NonZeroU8::MIN, false, false);
@@ -125,9 +125,6 @@ fn a_diverted_main_wheel_scrolls_up_away_from_the_user() {
     assert!((vertical(toward) + 1.5).abs() < f64::EPSILON);
 }
 
-/// macOS reverses the wheel's own events for natural scrolling but not the
-/// ones OpenLogi posts in their place, and the wheel's invert bit is off
-/// while diverted: each reverses the scroll once, and both together cancel.
 #[test]
 fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
     for (inverted, natural, expected) in [
@@ -147,8 +144,14 @@ fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
 #[test]
 fn shifted_presses_use_the_gshift_layer_and_fall_back_to_normal() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding("g502", ButtonId::G8, Binding::Single(Action::Copy));
-    config.set_gshift_binding("g502", ButtonId::G8, Some(Action::Paste));
+    config.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::G8, Binding::Single(Action::Copy));
+    });
+    config.edit_device(&ConfigKey::legacy_model("g502"), |device| {
+        device.set_gshift_binding(ButtonId::G8, Some(Action::Paste));
+    });
     let plan = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
@@ -156,7 +159,7 @@ fn shifted_presses_use_the_gshift_layer_and_fall_back_to_normal() {
                 "receiver:cafe:slot:1",
             )
             .expect("physical key"),
-            config_key: "g502",
+            config_key: &ConfigKey::legacy_model("g502"),
             route: openlogi_hid::DeviceRoute::Bolt {
                 receiver_uid: "cafe".into(),
                 slot: 1,
@@ -177,7 +180,7 @@ fn shifted_presses_use_the_gshift_layer_and_fall_back_to_normal() {
 
 #[test]
 fn shift_layer_stays_on_until_every_shift_button_is_released() {
-    let session = HidppSessionId::with_epoch("mouse-a", 1);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
     let mut held = HeldShift::default();
     held.press(&session, ButtonId::Forward);
     held.press(&session, ButtonId::G9);
@@ -186,4 +189,116 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(!held.release(&session, ButtonId::G7));
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
+}
+
+/// Counts the drags that started, and plays none of them.
+#[derive(Default)]
+struct StartedDrags(std::sync::atomic::AtomicUsize);
+
+impl super::held::DragOutput for StartedDrags {
+    fn begin(
+        &self,
+        _: openlogi_core::binding::HeldDrag,
+        _: f64,
+        _: f64,
+        _: Instant,
+    ) -> Option<Box<dyn super::held::PlayingDrag>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+}
+
+/// The chosen DPI stays at 1600, as it does while precision mode is on.
+#[tokio::test]
+async fn a_drag_hold_starts_by_the_dpi_the_mouse_took() {
+    use openlogi_core::binding::{DragHoldBinding, HeldDrag};
+    use openlogi_hid::{DeviceRoute, Dpi, DpiTarget};
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "AA00".into(),
+        slot: 1,
+    };
+    let access = crate::test_support::device_access();
+    crate::test_support::publish_dpi_mouse(&access.registry, route.clone(), || true).await;
+    let mouse = access.registry.lookup(&route).unwrap();
+    let mut state = crate::DpiCycleState::new(Vec::new(), route.clone());
+    state.reapplied(Dpi::new(1600));
+    let mut cycles = crate::DpiCycles::default();
+    cycles.by_key.insert(key.clone(), state);
+    let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        std::sync::Arc::new(std::sync::RwLock::new(cycles)),
+        std::sync::Arc::default(),
+        access.clone(),
+        requests,
+    )
+    .unwrap();
+    let mut scroll = crate::runtime::scroll::ScrollRuntime::spawn(std::sync::Arc::new(
+        crate::runtime::scroll::ScrollPreferences::new(
+            false,
+            openlogi_core::config::VerticalScrollSensitivity::default(),
+        ),
+    ))
+    .unwrap();
+    let started = std::sync::Arc::new(StartedDrags::default());
+    let mut outputs = GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        SharedHookMaps::default(),
+    );
+    outputs.drags = started.clone();
+    let mut dispatcher = InputDispatcher::new(outputs);
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse("unit:00000001")
+                .unwrap(),
+            config_key: &key,
+            route,
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.bindings.insert(
+        ButtonId::Back,
+        Binding::DragHold(DragHoldBinding::new(
+            Action::Paste,
+            HeldDrag::ThreeFingerSwipe,
+        )),
+    );
+
+    // 0.3 mm is about 10 counts at 800 DPI and about 19 at 1600.
+    for (epoch, dpi, counts, starts) in [(1, 800, 10, 1), (2, 1600, 15, 0), (3, 1600, 20, 1)] {
+        crate::test_support::in_time(
+            "the DPI write",
+            access
+                .sensor_dpis
+                .write(&mouse, DpiTarget::Value(Dpi::new(dpi))),
+        )
+        .await
+        .unwrap();
+        let session = HidppSessionId::with_epoch(&key, epoch);
+        let before = started.0.load(std::sync::atomic::Ordering::SeqCst);
+        dispatcher.dispatch(&session, &plan, CapturedInput::ButtonDown(ButtonId::Back));
+        dispatcher.dispatch(
+            &session,
+            &plan,
+            CapturedInput::Motion {
+                button: ButtonId::Back,
+                dx: 0,
+                dy: counts,
+                at: Instant::now(),
+            },
+        );
+        let after = started.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after - before, starts, "{counts} counts at {dpi} DPI");
+        dispatcher.cancel_session(&session);
+    }
+
+    scroll.shutdown();
+    actions.shutdown();
 }

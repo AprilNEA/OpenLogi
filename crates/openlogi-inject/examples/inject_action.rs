@@ -1,8 +1,6 @@
 //! Manual smoke-test for `openlogi_inject::execute`.
 //!
-//! Parses action names from arguments, waits for the configured delay, then
-//! fires each one in order. The delay lets you focus the target window before
-//! injection begins.
+//! The delay lets you focus the target window before injection begins.
 //!
 //! # Usage
 //!
@@ -22,18 +20,10 @@
 //!
 //! # Inject a scroll sequence:
 //! sudo ./target/debug/examples/inject_action ScrollDown ScrollDown ScrollDown ScrollUp
+//!
+//! # Type text:
+//! ./target/debug/examples/inject_action 'TypeText:Hello, world!'
 //! ```
-//!
-//! # Available actions
-//!
-//! LeftClick RightClick MiddleClick MouseBack MouseForward
-//! Copy Paste Cut Undo Redo SelectAll Find Save
-//! BrowserBack BrowserForward NewTab CloseTab ReopenTab NextTab PrevTab ReloadPage
-//! MissionControl AppExpose PreviousDesktop NextDesktop ShowDesktop LaunchpadShow
-//! LockScreen Screenshot
-//! PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume
-//! CycleDpiPresets ToggleSmartShift
-//! ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight
 
 use std::time::Duration;
 
@@ -52,6 +42,10 @@ fn parse_action(s: &str) -> Result<Action, String> {
             .parse::<KeyCombo>()
             .map(Action::CustomShortcut)
             .map_err(|error| error.to_string());
+    }
+
+    if let Some(text) = s.strip_prefix("TypeText:") {
+        return Ok(Action::TypeText(text.to_owned()));
     }
 
     // Every other variant is a serde unit variant that deserializes straight
@@ -154,6 +148,12 @@ fn main() {
     for (i, action) in actions.iter().enumerate() {
         println!("  → {}", action.label());
         openlogi_inject::execute(action);
+        if matches!(action, Action::TypeText(_))
+            && !openlogi_inject::flush_text(Duration::from_secs(30))
+        {
+            eprintln!("text action did not finish within 30 seconds");
+            std::process::exit(1);
+        }
         if i + 1 < actions.len() {
             std::thread::sleep(between);
         }
@@ -182,15 +182,14 @@ fn print_usage() {
                   PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume\n\
                   CycleDpiPresets ToggleSmartShift\n\
                   ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight\n\
-                  CustomShortcut:<mod_hex>:<key_hex>\n\
-         \n\
-         CustomShortcut modifier bits: 0x01=Cmd/Ctrl 0x02=Shift 0x04=Ctrl 0x08=Option/Alt\n\
-         CustomShortcut key_hex: macOS kVK_* code (e.g. 0x08=C, 0x09=V, 0x7E=Up)\n\
+                  CustomShortcut:<modifier>+...+<key>, such as CustomShortcut:Cmd+Shift+V\n\
+                  TypeText:<text>\n\
          \n\
          Examples:\n\
            inject_action --delay 3 Copy\n\
            inject_action --delay 2 --between 500 VolumeUp VolumeDown PlayPause\n\
            inject_action ScrollDown ScrollDown ScrollDown\n\
-           inject_action CustomShortcut:0x01:0x08   # Ctrl+C"
+           inject_action CustomShortcut:Cmd+C\n\
+           inject_action 'TypeText:Hello, world!'"
     );
 }

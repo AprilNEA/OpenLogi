@@ -16,7 +16,7 @@ use openlogi_hid::DeviceRoute;
 
 /// Independent instances isolate settings; routes isolate keyboards.
 #[derive(Clone, Default)]
-pub(crate) struct WriteOrder<T = ()>(Arc<Mutex<HashMap<String, Arc<Queue<T>>>>>);
+pub(crate) struct WriteOrder<T = ()>(Arc<Mutex<HashMap<DeviceRoute, Arc<Queue<T>>>>>);
 
 #[derive(Default)]
 struct Queue<T> {
@@ -138,8 +138,7 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         self.queue(route).reserve()
     }
 
-    /// How many intents were published for `route`, so a test can tell a
-    /// request was made before it requests a newer one.
+    /// Lets a test tell a request was made before it requests a newer one.
     #[cfg(test)]
     pub(crate) fn requested(&self, route: &DeviceRoute) -> u64 {
         self.queue(route).state().next
@@ -150,12 +149,11 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
             self.0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(route.to_string())
+                .entry(route.clone())
                 .or_default(),
         )
     }
 
-    /// Immediately publish a new intent for request-ordered settings.
     fn request_value(&self, route: &DeviceRoute, value: T) -> WriteTicket<T> {
         let queue = self.queue(route);
         let number = {
@@ -172,7 +170,6 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         }
     }
 
-    /// Publish a changed policy, or acknowledge a matching confirmed RPC.
     /// An unchanged, different old policy must never supersede an unsaved RPC.
     pub(crate) fn sync_policy(&self, route: &DeviceRoute, value: T) -> bool {
         let queue = self.queue(route);
@@ -223,20 +220,12 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         state.recovery = Recovery::None;
     }
 
-    /// Reuse saved policy, or the latest accepted intent during an explicitly
-    /// scheduled recovery. Neither path gives a retry new write authority.
+    /// Reuses the latest accepted intent without giving a retry new write authority.
     pub(crate) fn policy(&self, route: &DeviceRoute) -> Option<(T, WriteTicket<T>)> {
         let queue = self.queue(route);
-        let intent = {
-            let state = queue.state();
-            if matches!(state.recovery, Recovery::Scheduled) {
-                // A confirmed RPC can precede its config save. Recovery must
-                // restore that accepted choice, not the older saved value.
-                state.committed.clone()
-            } else {
-                state.policy.clone()
-            }
-        }?;
+        // Reconnects can happen before a confirmed RPC is saved, even outside
+        // recovery. The saved policy only detects config changes in sync_policy.
+        let intent = queue.state().committed.clone()?;
         Some((
             intent.value,
             WriteTicket {
@@ -247,7 +236,6 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         ))
     }
 
-    /// Hand abandoned-request recovery to the existing bounded scheduler.
     /// A pending successor keeps ownership; its completion will wake inventory.
     pub(crate) fn schedule_recovery(&self, route: &DeviceRoute) -> bool {
         let queue = self.queue(route);
@@ -259,8 +247,8 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         true
     }
 
-    /// The scheduled run has spent its last attempt. Tickets already handed
-    /// to writers retain their accepted identity even after this transition.
+    /// Tickets already handed to writers retain their accepted identity even after
+    /// this transition.
     pub(crate) fn finish_recovery(&self, route: &DeviceRoute) {
         let queue = self.queue(route);
         let mut state = queue.state();
@@ -296,7 +284,6 @@ impl<T> WriteTicket<T> {
         self.queue.reserve()
     }
 
-    /// Earlier writes finish before a current ticket can start HID I/O.
     #[cfg(test)]
     pub(crate) async fn turn(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
         let turn = self.queue.turn.lock().await;
@@ -309,9 +296,8 @@ impl<T> WriteTicket<T> {
 }
 
 impl<V> WriteTicket<V> {
-    /// Acquire the setting turn and the caller's I/O guards without starting
-    /// I/O. Cancellation may drop this wait; an admitted writer must keep the
-    /// returned guards through native completion and recheck its intent.
+    /// Cancellation may drop this wait; an admitted writer must keep the returned
+    /// guards through native completion and recheck its intent.
     pub(crate) async fn acquire<Guard>(
         &self,
         ready: impl Future<Output = Guard>,
@@ -320,11 +306,9 @@ impl<V> WriteTicket<V> {
         (turn, ready.await)
     }
 
-    /// Run `write` in this ticket's turn, or `superseded` instead once a
-    /// newer write was requested: a caller that owes an answer reads the
-    /// device there, and a background write simply stops. Acquire the
-    /// transport guard from `ready` before deciding: an intent can be retired
-    /// while waiting for another setting's I/O. Hold both guards through I/O.
+    /// Runs `superseded` instead of `write` once a newer write was requested.
+    /// Acquires the transport guard from `ready` before deciding: an intent can be
+    /// retired while waiting for another setting's I/O.
     pub(crate) async fn write_or<T, Guard, Write, Superseded>(
         &self,
         ready: impl Future<Output = Guard>,
@@ -343,10 +327,8 @@ impl<V> WriteTicket<V> {
         }
     }
 
-    /// Run `write` once every write requested before this one has finished,
-    /// even when newer writes were requested meanwhile: unlike
-    /// [`Self::write_or`], no write is skipped. The next ticket's write
-    /// starts when this one returns.
+    /// Unlike [`Self::write_or`], no write is skipped when newer ones were
+    /// requested meanwhile.
     pub(crate) async fn in_order<T, Write>(self, write: impl FnOnce() -> Write) -> T
     where
         Write: Future<Output = T>,
@@ -365,7 +347,6 @@ pub(crate) struct ReservedTurn<T> {
 }
 
 impl<T> ReservedTurn<T> {
-    /// Wait until all earlier reservations have drained or been dropped.
     /// Hold this reservation until the operation, including native I/O, ends.
     pub(crate) async fn wait(&self) {
         loop {
@@ -387,8 +368,7 @@ impl<T> Drop for ReservedTurn<T> {
 }
 
 impl WriteOrder {
-    /// Number a new request. Existing settings use request ordering; retries of
-    /// persisted policy use `sync_policy` / `policy` instead.
+    /// Retries of persisted policy use `sync_policy` / `policy` instead.
     pub(crate) fn request(&self, route: &DeviceRoute) -> WriteTicket {
         let ticket = self.request_value(route, ());
         WriteTicket {
@@ -406,8 +386,8 @@ pub(crate) struct PendingWrite<T> {
 }
 
 impl<T: Clone> PendingWrite<T> {
-    /// Notify the runtime after unsuccessful ownership release, including
-    /// cancellation. The callback schedules work and must not perform HID I/O.
+    /// The callback also runs after cancellation. It schedules work and must not
+    /// perform HID I/O.
     pub(crate) fn on_abandoned(mut self, notify: impl FnOnce() + Send + 'static) -> Self {
         self.abandoned = Some(Box::new(notify));
         self
@@ -417,12 +397,14 @@ impl<T: Clone> PendingWrite<T> {
         self.ticket.clone()
     }
 
-    /// Commit only a current result that the caller can return as success.
-    /// A superseded completion must not strand saved policy if its successor
-    /// fails: the client never accepted or saved that intermediate value.
+    /// Commits only a current result that the caller can return as success. A
+    /// superseded completion must not strand saved policy if its successor fails:
+    /// the client never accepted or saved that intermediate value.
     pub(crate) fn confirm(self) -> bool {
         let mut state = self.ticket.queue.state();
-        if state.latest() != self.intent.number {
+        // A newer failed write may already have changed the keyboard. Removing
+        // its pending entry must not revive an older buffered success.
+        if state.next != self.intent.number {
             return false;
         }
         state.committed = Some(self.intent.clone());
@@ -554,8 +536,9 @@ mod tests {
         assert!(old.turn().await.is_none());
         assert!(manual.confirm());
         assert!(!order.sync_policy(&route(1), Some(1)));
-        let (_, retry) = order.policy(&route(1)).expect("policy");
-        assert!(retry.turn().await.is_none());
+        let (value, retry) = order.policy(&route(1)).expect("policy");
+        assert_eq!(value, Some(0));
+        assert!(retry.turn().await.is_some());
         order.sync_policy(&route(1), Some(0));
         assert!(
             order
@@ -786,11 +769,16 @@ mod sequence_tests {
         let _other = queues.request(&route(2));
 
         assert!(first.turn().await.is_some());
+
+        let same_label = DeviceRoute::Unifying {
+            receiver_uid: "receiver".into(),
+            slot: 1,
+        };
+        assert_eq!(route(1).to_string(), same_label.to_string());
+        let _other_protocol = queues.request(&same_label);
+        assert!(first.turn().await.is_some());
     }
 
-    /// The reconnect reapply numbers its write when it is scheduled. A pick
-    /// the user makes before the reapply reaches the mouse is newer, so the
-    /// reapply leaves the rate to it and the pick writes.
     #[tokio::test]
     async fn a_superseded_write_takes_the_superseded_path() {
         let rates = WriteOrder::default();
@@ -816,8 +804,6 @@ mod sequence_tests {
         assert_eq!(picked, Some(2000));
     }
 
-    /// A pick made while the reapply is already writing waits for it, then
-    /// writes last.
     #[tokio::test]
     async fn a_write_requested_mid_write_lands_after_it() {
         let rates = WriteOrder::default();
@@ -864,8 +850,6 @@ mod sequence_tests {
         assert_eq!(*writes.lock().unwrap(), [1000, 2000]);
     }
 
-    /// Three quick backlight changes, spawned newest first, still all run —
-    /// none is skipped as superseded — oldest first and one at a time.
     #[tokio::test]
     async fn in_order_runs_every_write_one_at_a_time_in_request_order() {
         let backlight = WriteOrder::default();
@@ -889,9 +873,8 @@ mod sequence_tests {
         );
     }
 
-    /// A request that gave up — cancelled, or refused before its turn —
-    /// drops its ticket. The writes behind it still run, even when it gave up
-    /// before an earlier write had finished.
+    /// A request that gave up — cancelled, or refused before its turn — drops its
+    /// ticket.
     #[tokio::test]
     async fn a_dropped_ticket_does_not_hold_up_the_writes_behind_it() {
         let backlight = WriteOrder::default();

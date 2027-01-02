@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchFollowUp,
     HostSwitchRestoreOutcome, HostSwitchStopReason, PendingHostSwitchRestore,
@@ -16,9 +17,11 @@ use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::receiver_access::{ExclusiveAccessReason, ReceiverAccess, ReceiverRequestState};
 
 const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(10);
+// A sleeping device must not turn an old key press into a surprise host switch.
+const SWITCH_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One resolved link. Config keys are converted to live routes by the
-/// orchestrator so the transport watcher never needs to understand inventory.
+/// Config keys are converted to live routes by the orchestrator so the transport
+/// watcher never needs to understand inventory.
 ///
 /// The keyboard's session moves the targets itself when the keyboard
 /// switches by itself. A diverted host key instead becomes a transition that
@@ -31,22 +34,37 @@ pub struct HostSwitchLink {
     pub targets: Vec<DeviceRoute>,
 }
 
+impl HostSwitchLink {
+    /// The link's session and its transition talk to all of these.
+    fn routes(&self) -> Vec<DeviceRoute> {
+        std::iter::once(&self.keyboard)
+            .chain(&self.targets)
+            .cloned()
+            .collect()
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.routes()
+            .iter()
+            .any(|route| other.keyboard == *route || other.targets.contains(route))
+    }
+}
+
 /// Read-only, lossless, coalescing view of resolved links.
 pub type HostSwitchLinks = watch::Receiver<std::sync::Arc<Vec<HostSwitchLink>>>;
 
-/// A request to move a whole link to another host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkedSwitchRequest {
     /// The keyboard or one of its targets: the device whose action asked.
     route: DeviceRoute,
     /// The keyboard's zero-based slot. Each target moves to its slot for the
     /// same computer, as when the keyboard's own host key is pressed.
-    host: u8,
+    host: HostSlot,
+    expires_at: Instant,
 }
 
-/// Moves a keyboard and the pointing devices linked to it together, the way
-/// pressing one of the keyboard's host keys does: the manager restores the
-/// keyboard's host keys, moves the targets, and moves the keyboard last.
+/// The manager restores the keyboard's host keys, moves the targets, and moves
+/// the keyboard last.
 ///
 /// Only the latest request is kept, and a request no published link
 /// answers for is refused, so the caller can move the one device instead.
@@ -66,18 +84,20 @@ impl LinkedHostSwitch {
         }
     }
 
-    /// Ask to move the link `route` belongs to, as its keyboard or one of
-    /// its targets, to the keyboard's slot `host`. Returns `false`, and
-    /// sends nothing, when no published link has `route`: its keyboard is
-    /// offline, or nothing links it.
+    /// `host` is the keyboard's slot. Returns `false`, and sends nothing, when
+    /// no published link has `route`: its keyboard is offline, or nothing links
+    /// it.
+    /// `true` accepts the request and does not promise the switch: one that
+    /// cannot start in time is dropped for good.
     #[must_use = "a refused request moves nothing, so the caller must move the device itself"]
-    pub fn request(&self, route: &DeviceRoute, host: u8) -> bool {
+    pub fn request(&self, route: &DeviceRoute, host: HostSlot) -> bool {
         if link_for(&self.links.borrow(), route).is_none() {
             return false;
         }
         self.requests.send_replace(Some(LinkedSwitchRequest {
             route: route.clone(),
             host,
+            expires_at: Instant::now() + SWITCH_REQUEST_TIMEOUT,
         }));
         true
     }
@@ -88,13 +108,11 @@ impl LinkedHostSwitch {
 }
 
 impl Default for LinkedHostSwitch {
-    /// A handle with no links, which refuses every request.
     fn default() -> Self {
         Self::new(&watch::channel(std::sync::Arc::new(Vec::new())).1)
     }
 }
 
-/// The published link that `route` belongs to, as its keyboard or a target.
 fn link_for<'a>(
     published: &'a [HostSwitchLink],
     route: &DeviceRoute,
@@ -143,8 +161,8 @@ pub fn spawn(
     })
 }
 
-/// Identity of one spawned host-switch session. A completion settles only the
-/// slot carrying its epoch, so a stale task cannot settle its successor.
+/// A completion settles only the slot carrying its epoch, so a stale task cannot
+/// settle its successor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionEpoch(u64);
 
@@ -186,7 +204,6 @@ enum RestorePhase {
 struct Recovery {
     link: HostSwitchLink,
     epoch: SessionEpoch,
-    requested_host: Option<u8>,
     restore: RestorePhase,
 }
 
@@ -208,24 +225,38 @@ enum HostSwitchSlot {
 }
 
 impl HostSwitchSlot {
-    fn keyboard(&self) -> &DeviceRoute {
+    fn link(&self) -> &HostSwitchLink {
         match self {
-            Self::Running(session) => &session.link.keyboard,
-            Self::Recovering(recovery) => &recovery.link.keyboard,
-            Self::Restarting { link, .. } | Self::Departing { link, .. } => &link.keyboard,
+            Self::Running(session) => &session.link,
+            Self::Recovering(recovery) => &recovery.link,
+            Self::Restarting { link, .. } | Self::Departing { link, .. } => link,
         }
+    }
+
+    fn keyboard(&self) -> &DeviceRoute {
+        &self.link().keyboard
     }
 }
 
 #[derive(Clone)]
 struct TransitionIntent {
     link: HostSwitchLink,
-    host: u8,
+    host: HostSlot,
+    expires_at: Instant,
 }
 
 enum TransitionPhase {
     Waiting(TransitionIntent),
-    Running,
+    Running(HostSwitchLink),
+}
+
+impl TransitionPhase {
+    fn link(&self) -> &HostSwitchLink {
+        match self {
+            Self::Waiting(intent) => &intent.link,
+            Self::Running(link) => link,
+        }
+    }
 }
 
 struct SessionCompletion {
@@ -265,9 +296,9 @@ struct HostSwitchManagerState {
     task_failed: bool,
 }
 
-/// Why the sessions are stopped. Only a queued linked switch waits for a held
-/// host key before the keys are handed back: an exit, whose deadline has no
-/// room for the wait, and a receiver wanted elsewhere hand them back at once.
+/// Only a queued linked switch waits for a held host key before the keys are
+/// handed back: an exit, whose deadline has no room for the wait, and a receiver
+/// wanted elsewhere hand them back at once.
 fn stop_reason(
     terminal: bool,
     receiver_wanted_elsewhere: bool,
@@ -309,43 +340,43 @@ impl HostSwitchManagerState {
     fn reconcile_transition(&mut self, published: &[HostSwitchLink], terminal: bool) {
         if matches!(
             &self.transition,
-            Some(TransitionPhase::Waiting(intent)) if terminal || !published.contains(&intent.link)
+            Some(TransitionPhase::Waiting(intent)) if terminal
+                || !published.contains(&intent.link) || Instant::now() >= intent.expires_at
         ) {
             self.transition = None;
         }
     }
 
-    /// Whether a linked switch for `keyboard` is queued. It was asked for
-    /// after the session or restore that ends now began, so the host that one
-    /// asked for (a key press) loses to it: the newest request wins.
-    fn switch_queued_for(&self, keyboard: &DeviceRoute) -> bool {
-        matches!(
-            &self.transition,
-            Some(TransitionPhase::Waiting(intent)) if intent.link.keyboard == *keyboard
-        )
-    }
-
-    /// Queue `request` as a transition of its link, as a diverted host key
-    /// queues one: every session then stops and restores its keyboard
-    /// before the link moves. A request no published link answers for, or
-    /// one that arrives while a transition is already switching, is dropped.
+    /// Only sessions sharing a path stop and restore before the link moves.
     fn request_switch(&mut self, published: &[HostSwitchLink], request: &LinkedSwitchRequest) {
         let Some(link) = link_for(published, &request.route) else {
             debug!(route = %request.route, "linked host switch for an unlinked device — dropped");
             return;
         };
-        if matches!(self.transition, Some(TransitionPhase::Running)) {
+        if matches!(self.transition, Some(TransitionPhase::Running(_))) {
             debug!(route = %request.route, "a host transition is already switching — request dropped");
             return;
         }
         self.transition = Some(TransitionPhase::Waiting(TransitionIntent {
             link: link.clone(),
             host: request.host,
+            expires_at: request.expires_at,
         }));
     }
 
     fn begin_transition(&mut self, terminal: bool) -> Option<TransitionIntent> {
-        if terminal || self.has_running_sessions() || self.has_pending_restores() {
+        let Some(TransitionPhase::Waiting(intent)) = &self.transition else {
+            return None;
+        };
+        if terminal
+            || Instant::now() >= intent.expires_at
+            || self.slots.iter().any(|slot| {
+                matches!(
+                    slot,
+                    HostSwitchSlot::Running(_) | HostSwitchSlot::Recovering(_)
+                ) && intent.link.overlaps(slot.link())
+            })
+        {
             return None;
         }
         let Some(TransitionPhase::Waiting(intent)) = self
@@ -354,7 +385,7 @@ impl HostSwitchManagerState {
         else {
             return None;
         };
-        self.transition = Some(TransitionPhase::Running);
+        self.transition = Some(TransitionPhase::Running(intent.link.clone()));
         Some(intent)
     }
 
@@ -370,10 +401,15 @@ impl HostSwitchManagerState {
         })
     }
 
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
-        if requests.any() || !device_io_allowed {
-            return None;
-        }
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+    ) -> Option<Instant> {
+        let expiry = match &self.transition {
+            Some(TransitionPhase::Waiting(intent)) => Some(intent.expires_at),
+            _ => None,
+        };
         self.slots
             .iter()
             .filter_map(|slot| match slot {
@@ -381,26 +417,47 @@ impl HostSwitchManagerState {
                     restore: RestorePhase::Ready { retry_at, .. },
                     ..
                 })
-                | HostSwitchSlot::Restarting { retry_at, .. } => Some(*retry_at),
-                HostSwitchSlot::Departing { until, .. } => Some(*until),
-                HostSwitchSlot::Running(_) | HostSwitchSlot::Recovering(_) => None,
+                | HostSwitchSlot::Restarting { retry_at, .. }
+                    if device_io_allowed
+                        && !slot
+                            .link()
+                            .routes()
+                            .iter()
+                            .any(|route| requests.covers(route)) =>
+                {
+                    Some(*retry_at)
+                }
+                HostSwitchSlot::Departing { until, .. } if device_io_allowed => Some(*until),
+                HostSwitchSlot::Restarting { .. }
+                | HostSwitchSlot::Departing { .. }
+                | HostSwitchSlot::Running(_)
+                | HostSwitchSlot::Recovering(_) => None,
             })
+            .chain(expiry)
             .min()
     }
 
-    /// Stop the sessions that `wanted` does not list, or all when `terminal`.
     fn stop_sessions(
         &mut self,
         wanted: &[HostSwitchLink],
+        requests: &ReceiverRequestState,
         terminal: bool,
-        reason: HostSwitchStopReason,
+        transition_queued: bool,
     ) {
         for slot in &mut self.slots {
             let HostSwitchSlot::Running(session) = slot else {
                 continue;
             };
             if terminal || !wanted.contains(&session.link) {
-                session.stop(reason);
+                session.stop(stop_reason(
+                    terminal,
+                    session
+                        .link
+                        .routes()
+                        .iter()
+                        .any(|route| requests.covers(route)),
+                    transition_queued,
+                ));
             }
         }
     }
@@ -408,14 +465,16 @@ impl HostSwitchManagerState {
     fn reconcile_recoveries(
         &mut self,
         published: &[HostSwitchLink],
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         services: &SessionServices,
         terminal: bool,
     ) {
         let now = Instant::now();
         self.slots.retain(|slot| match slot {
             HostSwitchSlot::Restarting { link, retry_at } => {
-                !terminal && published.contains(link) && (*retry_at > now || requests.any())
+                !terminal
+                    && published.contains(link)
+                    && (*retry_at > now || link.routes().iter().any(|route| requests.covers(route)))
             }
             HostSwitchSlot::Departing { link, until } => {
                 !terminal && published.contains(link) && *until > now
@@ -426,17 +485,23 @@ impl HostSwitchManagerState {
             let HostSwitchSlot::Recovering(recovery) = slot else {
                 continue;
             };
-            if !published.contains(&recovery.link) {
-                recovery.requested_host = None;
-            }
             let RestorePhase::Ready { retry_at, .. } = &recovery.restore else {
                 continue;
             };
-            if *retry_at > now || requests.any() {
+            if *retry_at > now
+                || recovery
+                    .link
+                    .routes()
+                    .iter()
+                    .any(|route| requests.covers(route))
+            {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&recovery.link.routes())
+            else {
+                continue;
             };
             let epoch = recovery.epoch;
             let RestorePhase::Ready { token, .. } =
@@ -469,8 +534,11 @@ impl HostSwitchManagerState {
             if self.owns_keyboard(&link.keyboard) {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&link.routes())
+            else {
+                continue;
             };
             self.last_epoch = self.last_epoch.next();
             self.slots.push(HostSwitchSlot::Running(spawn_session(
@@ -512,7 +580,16 @@ impl HostSwitchManagerState {
             HostSwitchFollowUp::Switch(host) => request_is_current.then_some(host),
             HostSwitchFollowUp::Rearm | HostSwitchFollowUp::AwaitDeparture => None,
         }
-        .filter(|_| !self.switch_queued_for(&session.link.keyboard));
+        .filter(|_| self.transition.is_none() && matches!(session.phase, SessionPhase::Active(_)));
+        if let Some(host) = requested_host {
+            // Keep the request in the timed queue, never in recovery: a late
+            // restore acknowledgement must not resurrect an expired request.
+            self.transition = Some(TransitionPhase::Waiting(TransitionIntent {
+                link: session.link.clone(),
+                host,
+                expires_at: Instant::now() + SWITCH_REQUEST_TIMEOUT,
+            }));
+        }
         let departing = result.follow_up == HostSwitchFollowUp::AwaitDeparture;
         if let Some(token) = result.pending_restore {
             // A keyboard that is leaving cannot answer a restore write. The
@@ -525,16 +602,10 @@ impl HostSwitchManagerState {
             self.slots.push(HostSwitchSlot::Recovering(Recovery {
                 link: session.link,
                 epoch: session.epoch,
-                requested_host,
                 restore: RestorePhase::Ready {
                     token,
                     retry_at: Instant::now() + first_retry,
                 },
-            }));
-        } else if let Some(host) = requested_host {
-            self.transition = Some(TransitionPhase::Waiting(TransitionIntent {
-                link: session.link,
-                host,
             }));
         } else if departing && request_is_current {
             self.slots.push(HostSwitchSlot::Departing {
@@ -549,12 +620,7 @@ impl HostSwitchManagerState {
         }
     }
 
-    fn handle_restore_completion(
-        &mut self,
-        completion: RestoreCompletion,
-        published: &[HostSwitchLink],
-        terminal: bool,
-    ) {
+    fn handle_restore_completion(&mut self, completion: RestoreCompletion) {
         let Some(index) = self.slots.iter().position(|slot| {
             matches!(slot, HostSwitchSlot::Recovering(recovery) if recovery.epoch == completion.epoch)
         }) else {
@@ -571,19 +637,7 @@ impl HostSwitchManagerState {
                 };
                 self.slots.push(HostSwitchSlot::Recovering(recovery));
             }
-            Ok(HostSwitchRestoreOutcome::Restored) => {
-                let request_is_current = !terminal && published.contains(&recovery.link);
-                let superseded = self.switch_queued_for(&recovery.link.keyboard);
-                if let Some(host) = recovery
-                    .requested_host
-                    .filter(|_| request_is_current && !superseded)
-                {
-                    self.transition = Some(TransitionPhase::Waiting(TransitionIntent {
-                        link: recovery.link,
-                        host,
-                    }));
-                }
-            }
+            Ok(HostSwitchRestoreOutcome::Restored) => {}
             Err(error) => {
                 warn!(%error, route = %recovery.link.keyboard, "host switch restore task failed");
                 self.task_failed = true;
@@ -617,23 +671,32 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
     let mut switch_requests_open = true;
 
     loop {
-        let requests = *receiver_requests.borrow_and_update();
+        let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
         let io_allowed = device_io.allows_io();
         state.reconcile_transition(&published, terminal);
-        let wanted = if terminal || requests.any() || state.transition.is_some() {
-            &[][..]
+        let wanted: Vec<_> = if terminal {
+            Vec::new()
         } else {
-            published.as_slice()
+            published
+                .iter()
+                .filter(|link| {
+                    !link.routes().iter().any(|route| requests.covers(route))
+                        && !state
+                            .transition
+                            .as_ref()
+                            .is_some_and(|phase| phase.link().overlaps(link))
+                })
+                .cloned()
+                .collect()
         };
         if io_allowed || terminal {
-            let reason = stop_reason(terminal, requests.any(), state.transition.is_some());
-            state.stop_sessions(wanted, terminal, reason);
+            state.stop_sessions(&wanted, &requests, terminal, state.transition.is_some());
         }
         if io_allowed {
-            state.reconcile_recoveries(&published, requests, &services, terminal);
-            if !terminal && state.transition.is_none() {
-                state.spawn_successors(wanted, &services);
+            state.reconcile_recoveries(&published, &requests, &services, terminal);
+            if !terminal {
+                state.spawn_successors(&wanted, &services);
             }
         }
         if let Some(completion) = state.terminal_completion(terminal) {
@@ -641,7 +704,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         }
         maybe_spawn_transition(&mut state, &links, &services, terminal);
 
-        let deadline = state.deadline(*receiver_requests.borrow(), device_io.allows_io());
+        let deadline = state.deadline(&receiver_requests.borrow(), device_io.allows_io());
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             continue;
         }
@@ -699,7 +762,7 @@ fn handle_manager_event(
             state.handle_session_completion(completion, published, terminal);
         }
         ManagerEvent::Restore(completion) => {
-            state.handle_restore_completion(completion, published, terminal);
+            state.handle_restore_completion(completion);
         }
         ManagerEvent::Transition(result) => {
             if let Err(error) = result {
@@ -800,10 +863,19 @@ async fn run_transition(
     device_io: DeviceIoGate,
     intent: TransitionIntent,
 ) {
-    let _lease = receiver_access
-        .acquire_exclusive(ExclusiveAccessReason::HostTransition)
-        .await;
-    if !device_io.allows_io() || !links.borrow().contains(&intent.link) {
+    let Ok(_lease) = tokio::time::timeout_at(
+        intent.expires_at,
+        receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::HostTransition(intent.link.routes())),
+    )
+    .await
+    else {
+        return;
+    };
+    if Instant::now() >= intent.expires_at
+        || !device_io.allows_io()
+        || !links.borrow().contains(&intent.link)
+    {
         return;
     }
     match switch_linked_hosts(
@@ -817,7 +889,7 @@ async fn run_transition(
         Ok(true) => wait_for_departure(&mut links, &intent.link.keyboard).await,
         Ok(false) => {}
         Err(error) => {
-            debug!(%error, route = %intent.link.keyboard, host = intent.host, "keyboard host switch failed");
+            debug!(%error, route = %intent.link.keyboard, host = %intent.host, "keyboard host switch failed");
         }
     }
 }
@@ -863,10 +935,25 @@ async fn wait_for_departure(links: &mut HostSwitchLinks, keyboard: &DeviceRoute)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openlogi_device::test_support::{
+        publish_scripted_channel, republish_scripted_channel, withdraw_scripted_channel,
+    };
+
+    fn host_slot(index: u8) -> HostSlot {
+        HostSlot::new(index).expect("a host slot")
+    }
+
+    fn request(route: DeviceRoute, host: u8) -> LinkedSwitchRequest {
+        LinkedSwitchRequest {
+            route,
+            host: host_slot(host),
+            expires_at: Instant::now() + SWITCH_REQUEST_TIMEOUT,
+        }
+    }
 
     fn route(slot: u8) -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "cafe".to_owned(),
+            receiver_uid: "cafe".into(),
             slot,
         }
     }
@@ -901,6 +988,412 @@ mod tests {
         }
     }
 
+    fn host_keyboard(request: &[u8]) -> Option<Vec<u8>> {
+        let mut response = vec![0; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        match (request[2], request[3] >> 4) {
+            (0, 1) => {
+                response[4] = 4;
+                response[6] = request[6];
+            }
+            (0, 0) => {
+                response[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                    0x1b04 => 0x22,
+                    0x1814 => 0x04,
+                    _ => 0,
+                }
+            }
+            (0x04, 0) => response[4..6].copy_from_slice(&[3, 0]),
+            (0x22, 0) => response[4] = 1,
+            (0x22, 1) => response[4..9].copy_from_slice(&[0, 0xd2, 0, 0, 0x20]),
+            (0x22, 2) => response[4..6].copy_from_slice(&request[4..6]),
+            (0x22, 3) => return Some(request.to_vec()),
+            _ => return None,
+        }
+        Some(response)
+    }
+
+    fn reporting_modes(wire: &openlogi_device::replay::ReplayChannelHandle) -> Vec<bool> {
+        wire.written_reports()
+            .iter()
+            .filter(|report| report[2] == 0x22 && report[3] >> 4 == 3)
+            .map(|report| report[6] & 1 != 0)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn manager_isolates_other_groups_and_rearms_after_exclusive_wait_expires() {
+        for other_away in [false, true] {
+            let registry = ChannelRegistry::default();
+            let (reporting, mut writes) = mpsc::unbounded_channel();
+            let mut keyboards = Vec::new();
+            for slot in [1, 3] {
+                let reporting = reporting.clone();
+                keyboards.push(
+                    publish_scripted_channel(
+                        &registry,
+                        &slot.to_string(),
+                        route(slot),
+                        move |request| {
+                            if request[2] == 0x22 && request[3] >> 4 == 3 {
+                                reporting.send((slot, request[6] & 1 != 0)).unwrap();
+                            }
+                            host_keyboard(request)
+                        },
+                    )
+                    .await,
+                );
+            }
+            let other = HostSwitchLink {
+                keyboard: route(3),
+                targets: vec![route(4)],
+            };
+            let (published, links) =
+                watch::channel(std::sync::Arc::new(vec![link(2), other.clone()]));
+            let linked = LinkedHostSwitch::new(&links);
+            let access = ReceiverAccess::default();
+            let (_signal, gate) = openlogi_hid::device_io_channel();
+            let (stop, shutdown) = oneshot::channel();
+            let manager = tokio::spawn(manage(HostSwitchManagerContext {
+                links,
+                switch_requests: linked.subscribe(),
+                channel_pool: openlogi_hid::channel_pool(),
+                registry: registry.clone(),
+                receiver_access: access.clone(),
+                receiver_requests: access.subscribe_requests(),
+                device_io: gate,
+                shutdown,
+            }));
+            let first = writes.recv().await.unwrap();
+            let second = writes.recv().await.unwrap();
+            assert!(
+                first.1 && second.1 && first.0 != second.0,
+                "both sessions arm"
+            );
+            if other_away {
+                withdraw_scripted_channel(&registry, "3");
+                published.send_replace(std::sync::Arc::new(vec![link(2)]));
+                // Releasing the old session's lease precedes its completion.
+                drop(
+                    access
+                        .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route(3)]))
+                        .await,
+                );
+            }
+            let hold = access.try_acquire_for_session(&[route(2)]).unwrap();
+            assert!(linked.request(&route(1), host_slot(1)));
+            tokio::time::timeout(Duration::from_secs(1), access.requested_for(&route(1)))
+                .await
+                .expect("another group's session or unreachable restore cannot block the switch");
+            assert_eq!(writes.recv().await.unwrap(), (1, false));
+            assert_eq!(
+                reporting_modes(&keyboards[1].1),
+                [true],
+                "the other session is never stopped for this transition"
+            );
+
+            // HID++ reads use an OS thread. Pause only the lease wait, not I/O.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(5)).await;
+            tokio::time::resume();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), writes.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                (1, true),
+                "expiry withdraws the exclusive request and rearms this group"
+            );
+            drop(hold);
+            if other_away {
+                republish_scripted_channel(&registry, "3", &keyboards[1].0);
+                published.send_replace(std::sync::Arc::new(vec![link(2), other]));
+                // The returning keyboard is first restored, then armed.
+                assert_eq!(writes.recv().await.unwrap(), (3, false));
+                assert_eq!(writes.recv().await.unwrap(), (3, true));
+            }
+            assert!(
+                !access.subscribe_requests().borrow().any(),
+                "a late return cannot revive the request"
+            );
+            assert_eq!(reporting_modes(&keyboards[0].1), [true, false, true]);
+            stop.send(()).unwrap();
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(1), manager)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                ManagerCompletion::Graceful
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_press_waiting_for_restore_starts_before_but_never_at_its_deadline() {
+        for elapsed in [Duration::from_millis(4999), Duration::from_secs(5)] {
+            let mut state = HostSwitchManagerState::new();
+            let (stop, _stopped) = oneshot::channel();
+            state.slots.push(HostSwitchSlot::Running(RunningSession {
+                link: link(2),
+                epoch: SessionEpoch(1),
+                phase: SessionPhase::Active(stop),
+            }));
+            state.handle_session_completion(
+                SessionCompletion {
+                    epoch: SessionEpoch(1),
+                    result: Ok(SessionResult {
+                        follow_up: HostSwitchFollowUp::Switch(host_slot(2)),
+                        failed: false,
+                        pending_restore: Some(PendingHostSwitchRestore::detached(route(1))),
+                    }),
+                },
+                &[link(2)],
+                false,
+            );
+            assert!(
+                state.begin_transition(false).is_none(),
+                "its own restore blocks the key press"
+            );
+            tokio::time::advance(elapsed).await;
+            state.reconcile_transition(&[link(2)], false);
+            state.handle_restore_completion(RestoreCompletion {
+                epoch: SessionEpoch(1),
+                result: Ok(HostSwitchRestoreOutcome::Restored),
+            });
+            assert_eq!(
+                state
+                    .begin_transition(false)
+                    .map(|intent| intent.host.get()),
+                (elapsed < Duration::from_secs(5)).then_some(2)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exclusive_requests_suppress_only_overlapping_recovery_and_retry_deadlines() {
+        for requested in [2, 9] {
+            let mut services = services();
+            let (events, mut completed) = mpsc::unbounded_channel();
+            services.events = events;
+            let _exclusive = services
+                .receiver_access
+                .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route(
+                    requested,
+                )]))
+                .await;
+            let requests = services
+                .receiver_access
+                .subscribe_requests()
+                .borrow()
+                .clone();
+            let mut state = HostSwitchManagerState::new();
+            let retry_at = Instant::now();
+            state.slots.push(HostSwitchSlot::Recovering(Recovery {
+                link: link(2),
+                epoch: SessionEpoch(1),
+                restore: RestorePhase::Ready {
+                    token: PendingHostSwitchRestore::detached(route(1)),
+                    retry_at,
+                },
+            }));
+            let other = HostSwitchLink {
+                keyboard: route(3),
+                targets: vec![route(4)],
+            };
+            state.slots.push(HostSwitchSlot::Restarting {
+                link: other.clone(),
+                retry_at,
+            });
+            assert_eq!(
+                state.deadline(&requests, true),
+                Some(retry_at),
+                "at least the disjoint restart remains eligible"
+            );
+            state.reconcile_recoveries(&[link(2), other], &requests, &services, false);
+            assert_eq!(
+                state.slots.len(),
+                1,
+                "the disjoint restart is not held by another request"
+            );
+            if requested == 2 {
+                assert_eq!(state.deadline(&requests, true), None);
+                assert!(matches!(
+                    state.slots[0],
+                    HostSwitchSlot::Recovering(Recovery {
+                        restore: RestorePhase::Ready { .. },
+                        ..
+                    })
+                ));
+            } else {
+                assert!(
+                    matches!(
+                        tokio::time::timeout(Duration::from_millis(1), completed.recv())
+                            .await
+                            .unwrap(),
+                        Some(ManagerEvent::Restore(_))
+                    ),
+                    "a disjoint exclusive lease cannot suppress retry"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_exclusive_request_does_not_skip_the_held_key_handoff() {
+        for (requested, expected) in [
+            (2, HostSwitchStopReason::Graceful),
+            (9, HostSwitchStopReason::Handoff),
+        ] {
+            let access = ReceiverAccess::default();
+            let _exclusive = access
+                .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route(
+                    requested,
+                )]))
+                .await;
+            let mut state = HostSwitchManagerState::new();
+            let (stop, mut stopped) = oneshot::channel();
+            state.slots.push(HostSwitchSlot::Running(RunningSession {
+                link: link(2),
+                epoch: SessionEpoch(1),
+                phase: SessionPhase::Active(stop),
+            }));
+            state.stop_sessions(&[], &access.subscribe_requests().borrow(), false, true);
+            assert_eq!(stopped.try_recv().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_switch_waits_only_for_sessions_and_restores_on_its_paths() {
+        for shared in [false, true] {
+            for recovering in [false, true] {
+                let other = HostSwitchLink {
+                    keyboard: route(3),
+                    targets: vec![route(if shared { 2 } else { 4 })],
+                };
+                let mut state = HostSwitchManagerState::new();
+                let (stop, _stopped) = oneshot::channel();
+                state.slots.push(if recovering {
+                    HostSwitchSlot::Recovering(Recovery {
+                        link: other,
+                        epoch: SessionEpoch(1),
+                        restore: RestorePhase::Restoring,
+                    })
+                } else {
+                    HostSwitchSlot::Running(RunningSession {
+                        link: other,
+                        epoch: SessionEpoch(1),
+                        phase: SessionPhase::Active(stop),
+                    })
+                });
+                state.request_switch(&[link(2)], &request(route(1), 1));
+                assert_eq!(
+                    state.begin_transition(false).is_some(),
+                    !shared,
+                    "shared={shared}, recovering={recovering}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_switch_expires_even_while_device_io_is_suspended() {
+        let (published, links) = watch::channel(std::sync::Arc::new(vec![link(2)]));
+        let linked = LinkedHostSwitch::new(&links);
+        let requests = linked.subscribe();
+        assert!(linked.request(&route(1), host_slot(1)));
+        let request = requests.borrow().clone().unwrap();
+        let mut state = HostSwitchManagerState::new();
+        state.request_switch(&published.borrow(), &request);
+        assert_eq!(
+            state.deadline(&ReceiverRequestState::default(), false),
+            Some(Instant::now() + Duration::from_secs(5))
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+        state.reconcile_transition(&published.borrow(), false);
+        assert!(
+            state.transition.is_none(),
+            "the deadline discards the request"
+        );
+        assert!(state.begin_transition(false).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unconsumed_request_keeps_its_original_deadline() {
+        let (_published, links) = watch::channel(std::sync::Arc::new(vec![link(2)]));
+        let linked = LinkedHostSwitch::new(&links);
+        let requests = linked.subscribe();
+        assert!(linked.request(&route(1), host_slot(1)));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let mut state = HostSwitchManagerState::new();
+        state.request_switch(&links.borrow(), &requests.borrow().clone().unwrap());
+        assert!(
+            state.begin_transition(false).is_none(),
+            "receiving is not renewing"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draining_sessions_late_key_press_cannot_revive_an_expired_switch() {
+        let mut state = HostSwitchManagerState::new();
+        let (stop, _stopped) = oneshot::channel();
+        state.slots.push(HostSwitchSlot::Running(RunningSession {
+            link: link(2),
+            epoch: SessionEpoch(1),
+            phase: SessionPhase::Active(stop),
+        }));
+        state.request_switch(&[link(2)], &request(route(1), 2));
+        state.stop_sessions(&[], &ReceiverRequestState::default(), false, true);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        state.reconcile_transition(&[link(2)], false);
+        state.handle_session_completion(
+            SessionCompletion {
+                epoch: SessionEpoch(1),
+                result: Ok(SessionResult {
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
+                    pending_restore: None,
+                    failed: false,
+                }),
+            },
+            &[link(2)],
+            false,
+        );
+        assert!(
+            state.begin_transition(false).is_none(),
+            "a stale completion cannot create a fresh deadline"
+        );
+    }
+
+    #[test]
+    fn another_groups_completion_cannot_replace_a_queued_switch() {
+        let other = HostSwitchLink {
+            keyboard: route(3),
+            targets: vec![route(4)],
+        };
+        let published = [link(2), other.clone()];
+        let mut state = HostSwitchManagerState::new();
+        let (stop, _stopped) = oneshot::channel();
+        state.slots.push(HostSwitchSlot::Running(RunningSession {
+            link: other,
+            epoch: SessionEpoch(1),
+            phase: SessionPhase::Active(stop),
+        }));
+        state.request_switch(&published, &request(route(1), 2));
+        state.handle_session_completion(
+            SessionCompletion {
+                epoch: SessionEpoch(1),
+                result: Ok(SessionResult {
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
+                    pending_restore: None,
+                    failed: false,
+                }),
+            },
+            &published,
+            false,
+        );
+        assert_eq!(state.begin_transition(false).unwrap().link, link(2));
+    }
+
     #[test]
     fn target_change_drains_old_session_before_successor_can_arm() {
         let (stop, mut stop_rx) = oneshot::channel();
@@ -911,7 +1404,7 @@ mod tests {
             phase: SessionPhase::Active(stop),
         }));
 
-        state.stop_sessions(&[link(3)], false, HostSwitchStopReason::Graceful);
+        state.stop_sessions(&[link(3)], &ReceiverRequestState::default(), false, false);
 
         assert_eq!(
             stop_rx
@@ -927,30 +1420,18 @@ mod tests {
         let published = [link(2), link(3)];
         for asking in [route(1), route(3)] {
             let mut state = HostSwitchManagerState::new();
-            state.request_switch(
-                &published,
-                &LinkedSwitchRequest {
-                    route: asking.clone(),
-                    host: 1,
-                },
-            );
+            state.request_switch(&published, &request(asking.clone(), 1));
             let Some(TransitionPhase::Waiting(intent)) = &state.transition else {
                 panic!("{asking} queues a transition");
             };
-            assert_eq!(intent.host, 1);
+            assert_eq!(intent.host.get(), 1);
             assert!(
                 intent.link.keyboard == route(1),
                 "the keyboard leads whichever device asked"
             );
         }
         let mut state = HostSwitchManagerState::new();
-        state.request_switch(
-            &published,
-            &LinkedSwitchRequest {
-                route: route(9),
-                host: 1,
-            },
-        );
+        state.request_switch(&published, &request(route(9), 1));
         assert!(
             state.transition.is_none(),
             "an unlinked device is not queued"
@@ -966,26 +1447,31 @@ mod tests {
             epoch: SessionEpoch(1),
             phase: SessionPhase::Active(stop),
         }));
-        let request = LinkedSwitchRequest {
-            route: route(2),
-            host: 2,
-        };
+        let request = request(route(2), 2);
         state.request_switch(&[link(2)], &request);
         assert!(
             state.begin_transition(false).is_none(),
             "the keyboard's session restores its host keys first"
         );
-        state.stop_sessions(&[], false, HostSwitchStopReason::Graceful);
+        state.stop_sessions(&[], &ReceiverRequestState::default(), false, false);
         assert!(stop_rx.try_recv().is_ok(), "the session is asked to stop");
 
         state.slots.clear();
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2)
         );
-        state.request_switch(&[link(2)], &LinkedSwitchRequest { host: 0, ..request });
+        state.request_switch(
+            &[link(2)],
+            &LinkedSwitchRequest {
+                host: host_slot(0),
+                ..request
+            },
+        );
         assert!(
-            matches!(state.transition, Some(TransitionPhase::Running)),
+            matches!(state.transition, Some(TransitionPhase::Running(_))),
             "a running switch is not replaced"
         );
     }
@@ -995,31 +1481,35 @@ mod tests {
         // A key press asked for host 1 and the session is still restoring the
         // keyboard's host keys when an action asks for host 2.
         let mut state = HostSwitchManagerState::new();
-        state.slots.push(HostSwitchSlot::Recovering(Recovery {
+        let (stop, _stopped) = oneshot::channel();
+        state.slots.push(HostSwitchSlot::Running(RunningSession {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: Some(1),
-            restore: RestorePhase::Restoring,
+            phase: SessionPhase::Active(stop),
         }));
-        state.request_switch(
-            &[link(2)],
-            &LinkedSwitchRequest {
-                route: route(2),
-                host: 2,
-            },
-        );
-
-        state.handle_restore_completion(
-            RestoreCompletion {
+        state.handle_session_completion(
+            SessionCompletion {
                 epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
+                result: Ok(SessionResult {
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
+                    pending_restore: Some(PendingHostSwitchRestore::detached(route(1))),
+                    failed: false,
+                }),
             },
             &[link(2)],
             false,
         );
+        state.request_switch(&[link(2)], &request(route(2), 2));
+
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the older request does not replace the newer one"
         );
@@ -1027,34 +1517,37 @@ mod tests {
 
     #[test]
     fn a_restore_that_began_after_a_newer_request_does_not_replace_it() {
-        // The session ended on a key press for host 1 after an action had
-        // already queued host 2, so the restore it left carries host 1.
+        // A session completion arrives after an action already queued host 2.
         let mut state = HostSwitchManagerState::new();
-        state.request_switch(
-            &[link(2)],
-            &LinkedSwitchRequest {
-                route: route(2),
-                host: 2,
-            },
-        );
-        state.slots.push(HostSwitchSlot::Recovering(Recovery {
+        state.request_switch(&[link(2)], &request(route(2), 2));
+        let (stop, _stopped) = oneshot::channel();
+        state.slots.push(HostSwitchSlot::Running(RunningSession {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: Some(1),
-            restore: RestorePhase::Restoring,
+            phase: SessionPhase::Active(stop),
         }));
-
-        state.handle_restore_completion(
-            RestoreCompletion {
+        state.handle_session_completion(
+            SessionCompletion {
                 epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
+                result: Ok(SessionResult {
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
+                    pending_restore: Some(PendingHostSwitchRestore::detached(route(1))),
+                    failed: false,
+                }),
             },
             &[link(2)],
             false,
         );
 
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
+
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the key press does not replace the queued request"
         );
@@ -1069,19 +1562,13 @@ mod tests {
             epoch: SessionEpoch(1),
             phase: SessionPhase::Active(stop),
         }));
-        state.request_switch(
-            &[link(2)],
-            &LinkedSwitchRequest {
-                route: route(2),
-                host: 2,
-            },
-        );
+        state.request_switch(&[link(2)], &request(route(2), 2));
 
         state.handle_session_completion(
             SessionCompletion {
                 epoch: SessionEpoch(1),
                 result: Ok(SessionResult {
-                    follow_up: HostSwitchFollowUp::Switch(1),
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
                     pending_restore: None,
                     failed: false,
                 }),
@@ -1091,7 +1578,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the key press does not replace the queued request"
         );
@@ -1111,7 +1600,7 @@ mod tests {
             SessionCompletion {
                 epoch: SessionEpoch(1),
                 result: Ok(SessionResult {
-                    follow_up: HostSwitchFollowUp::Switch(1),
+                    follow_up: HostSwitchFollowUp::Switch(host_slot(1)),
                     pending_restore: None,
                     failed: false,
                 }),
@@ -1121,7 +1610,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(1),
             "the press is the only request"
         );
@@ -1130,13 +1621,7 @@ mod tests {
     #[test]
     fn a_linked_switch_request_for_an_unpublished_link_is_refused() {
         let mut state = HostSwitchManagerState::new();
-        state.request_switch(
-            &[],
-            &LinkedSwitchRequest {
-                route: route(2),
-                host: 1,
-            },
-        );
+        state.request_switch(&[], &request(route(2), 1));
         assert!(state.transition.is_none());
     }
 
@@ -1145,19 +1630,17 @@ mod tests {
         let (links_tx, links) = watch::channel(std::sync::Arc::new(vec![link(2)]));
         let linked = LinkedHostSwitch::new(&links);
         let mut requests = linked.subscribe();
-        assert!(!linked.request(&route(9), 1));
+        assert!(!linked.request(&route(9), host_slot(1)));
         assert!(!requests.has_changed().unwrap_or(false));
-        assert!(linked.request(&route(2), 1));
-        assert_eq!(
-            requests.borrow_and_update().clone(),
-            Some(LinkedSwitchRequest {
-                route: route(2),
-                host: 1,
-            })
-        );
+        assert!(linked.request(&route(2), host_slot(1)));
+        let sent = requests.borrow_and_update().clone().unwrap();
+        assert_eq!((sent.route, sent.host), (route(2), host_slot(1)));
         links_tx.send_replace(std::sync::Arc::new(Vec::new()));
-        assert!(!linked.request(&route(2), 1), "the keyboard went offline");
-        assert!(!LinkedHostSwitch::default().request(&route(1), 0));
+        assert!(
+            !linked.request(&route(2), host_slot(1)),
+            "the keyboard went offline"
+        );
+        assert!(!LinkedHostSwitch::default().request(&route(1), host_slot(0)));
     }
 
     #[test]
@@ -1165,7 +1648,8 @@ mod tests {
         let mut state = HostSwitchManagerState::new();
         state.transition = Some(TransitionPhase::Waiting(TransitionIntent {
             link: link(2),
-            host: 1,
+            host: host_slot(1),
+            expires_at: Instant::now() + SWITCH_REQUEST_TIMEOUT,
         }));
 
         state.reconcile_transition(&[link(3)], false);
@@ -1179,7 +1663,6 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
 
@@ -1195,31 +1678,22 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
 
         assert!(state.terminal_completion(true).is_none());
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(0),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[],
-            true,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(0),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
         assert!(
             state.terminal_completion(true).is_none(),
             "stale completion cannot discard recovery"
         );
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[],
-            true,
-        );
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
         assert!(matches!(
             state.terminal_completion(true),
             Some(ManagerCompletion::Graceful)
@@ -1232,12 +1706,12 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: None,
             restore: RestorePhase::Restoring,
         }));
         state.transition = Some(TransitionPhase::Waiting(TransitionIntent {
             link: link(2),
-            host: 2,
+            host: host_slot(2),
+            expires_at: Instant::now() + SWITCH_REQUEST_TIMEOUT,
         }));
         assert!(state.begin_transition(false).is_none());
         assert!(matches!(
@@ -1245,15 +1719,11 @@ mod tests {
             Some(TransitionPhase::Waiting(_))
         ));
 
-        state.handle_restore_completion(
-            RestoreCompletion {
-                epoch: SessionEpoch(1),
-                result: Ok(HostSwitchRestoreOutcome::Restored),
-            },
-            &[link(2)],
-            false,
-        );
-        assert_eq!(state.begin_transition(false).unwrap().host, 2);
+        state.handle_restore_completion(RestoreCompletion {
+            epoch: SessionEpoch(1),
+            result: Ok(HostSwitchRestoreOutcome::Restored),
+        });
+        assert_eq!(state.begin_transition(false).unwrap().host.get(), 2);
         // Another manager wake while switching must not remove Running.
         assert!(state.begin_transition(false).is_none());
         assert!(state.terminal_completion(true).is_none());
@@ -1280,7 +1750,7 @@ mod tests {
         let _session = spawn_session(
             link(2),
             SessionEpoch(1),
-            access.try_acquire_for_session().unwrap(),
+            access.try_acquire_for_session(&link(2).routes()).unwrap(),
             &services,
         );
         let _exclusive = tokio::time::timeout(
@@ -1305,10 +1775,13 @@ mod tests {
         });
 
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(retry_at)
         );
-        assert_eq!(state.deadline(ReceiverRequestState::default(), false), None);
+        assert_eq!(
+            state.deadline(&ReceiverRequestState::default(), false),
+            None
+        );
     }
 
     fn departed(
@@ -1363,7 +1836,7 @@ mod tests {
         let services = services();
         state.reconcile_recoveries(
             &[link(2)],
-            ReceiverRequestState::default(),
+            &ReceiverRequestState::default(),
             &services,
             false,
         );
@@ -1372,7 +1845,7 @@ mod tests {
             "the link is still published"
         );
 
-        state.reconcile_recoveries(&[], ReceiverRequestState::default(), &services, false);
+        state.reconcile_recoveries(&[], &ReceiverRequestState::default(), &services, false);
         assert!(
             !state.owns_keyboard(&route(1)),
             "a returning keyboard arms a fresh session"
@@ -1387,7 +1860,7 @@ mod tests {
             panic!("a departed session leaves a departing slot");
         };
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(*until),
             "the manager wakes when the wait ends"
         );
@@ -1403,7 +1876,6 @@ mod tests {
         departed(&mut state, Some(PendingHostSwitchRestore::detached(route)));
 
         let Some(HostSwitchSlot::Recovering(Recovery {
-            requested_host: None,
             restore: RestorePhase::Ready { retry_at, .. },
             ..
         })) = state.slots.first()

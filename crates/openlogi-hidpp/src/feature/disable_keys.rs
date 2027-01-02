@@ -1,18 +1,11 @@
-//! Implements the `DisableKeys` feature (ID `0x4521`) that disables a fixed set
-//! of lock / system keys.
-//!
-//! For disabling arbitrary keys by HID usage, see
-//! [`DisableKeysByUsage`](super::disable_keys_by_usage) (`0x4522`).
+//! Implements the `DisableKeys` feature (ID `0x4521`).
 
 use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
 bitflags::bitflags! {
-    /// The set of keys a [`DisableKeysFeature`] device can disable.
-    ///
-    /// Used both for the device's capabilities and for the currently disabled
-    /// keys.
+    /// Used both for the capabilities and for the currently disabled keys.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct DisableableKeys: u8 {
@@ -33,14 +26,12 @@ bitflags::bitflags! {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x4521, version = 0)]
 pub struct DisableKeysFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl DisableKeysFeature {
-    /// Whether an unsolicited report with `function_id` announces that the
-    /// disabled-key set changed, such as software on another host replacing
-    /// it.
+    /// Announces that the disabled-key set changed, such as software on another
+    /// host replacing it.
     ///
     /// Reverse-engineered, not from the spec: Logi Options+ 2.8 turns an
     /// unsolicited function-2 report — the [`Self::set_disabled_keys`] id —
@@ -64,10 +55,9 @@ impl DisableKeysFeature {
             .await
     }
 
-    /// Replaces the set of disabled keys and returns the device's echo.
-    ///
-    /// This replaces the whole set, so passing [`DisableableKeys::empty`]
-    /// re-enables every key. The device rejects keys it cannot disable.
+    /// Replaces the whole set, so passing [`DisableableKeys::empty`] re-enables
+    /// every key. The device rejects keys it cannot disable. Returns the
+    /// device's echo.
     pub async fn set_disabled_keys(
         &self,
         keys: DisableableKeys,
@@ -98,12 +88,10 @@ impl DisableKeysFeature {
         args: [u8; 3],
         completion: crate::protocol::WriteCompletion,
     ) -> Result<DisableableKeys, Hidpp20Error> {
-        let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(function, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(function, args).await
-            }
-        }?;
+        let response = self
+            .endpoint
+            .call_with_completion(function, args, completion)
+            .await?;
         let payload = response.extend_payload();
         Ok(DisableableKeys::from_bits_retain(payload[0]))
     }

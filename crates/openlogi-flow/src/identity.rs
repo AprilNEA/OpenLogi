@@ -12,12 +12,12 @@ pub enum CanonicalDeviceIdentifier {
     Serial(String),
     /// A HID++ unit ID represented canonically as a 32-bit value.
     UnitId(u32),
-    /// A Bluetooth address in transmission order (most-significant byte first).
+    /// In transmission order (most-significant byte first).
     BluetoothAddress([u8; 6]),
 }
 
 impl CanonicalDeviceIdentifier {
-    /// Creates a canonical serial identifier without padding or case folding.
+    /// Without padding or case folding.
     #[must_use]
     pub fn serial(serial: impl Into<String>) -> Self {
         Self::Serial(serial.into())
@@ -27,32 +27,6 @@ impl CanonicalDeviceIdentifier {
     #[must_use]
     pub const fn unit_id(unit_id: u32) -> Self {
         Self::UnitId(unit_id)
-    }
-
-    /// Creates a canonical Bluetooth-address identifier from MSB-first bytes.
-    #[must_use]
-    pub const fn bluetooth_address(address: [u8; 6]) -> Self {
-        Self::BluetoothAddress(address)
-    }
-
-    /// Returns the generated protocol identifier kind.
-    #[must_use]
-    pub const fn kind(&self) -> IdentifierKind {
-        match self {
-            Self::Serial(_) => IdentifierKind::Serial,
-            Self::UnitId(_) => IdentifierKind::UnitId,
-            Self::BluetoothAddress(_) => IdentifierKind::BluetoothAddress,
-        }
-    }
-
-    /// Returns this identifier's canonical wire bytes.
-    #[must_use]
-    pub fn canonical_bytes(&self) -> Vec<u8> {
-        match self {
-            Self::Serial(serial) => serial.as_bytes().to_vec(),
-            Self::UnitId(unit_id) => unit_id.to_be_bytes().to_vec(),
-            Self::BluetoothAddress(address) => address.to_vec(),
-        }
     }
 }
 
@@ -131,10 +105,8 @@ pub enum DeviceIdentifierError {
     },
 }
 
-/// Returns whether two generated identities denote the same physical device.
-///
-/// Every identifier in both identities is validated first. Malformed,
-/// unspecified, or unknown identifiers prevent correlation and return an error.
+/// Malformed, unspecified, or unknown identifiers prevent correlation and
+/// return an error.
 pub fn same_device(
     first: &DeviceIdentity,
     second: &DeviceIdentity,
@@ -180,7 +152,7 @@ mod tests {
         let serial: DeviceIdentifier = CanonicalDeviceIdentifier::serial("Mx-123").into();
         let unit: DeviceIdentifier = CanonicalDeviceIdentifier::unit_id(0x1234_abcd).into();
         let bluetooth: DeviceIdentifier =
-            CanonicalDeviceIdentifier::bluetooth_address([1, 2, 3, 4, 5, 6]).into();
+            CanonicalDeviceIdentifier::BluetoothAddress([1, 2, 3, 4, 5, 6]).into();
 
         assert_eq!(serial.value, b"Mx-123");
         assert_eq!(unit.value, [0x12, 0x34, 0xab, 0xcd]);

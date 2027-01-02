@@ -1,0 +1,18 @@
+id: agent-route-epochs-owner
+language: rust
+severity: error
+message: Use orchestrator::reapply::RouteEpochs for capture and panel generations.
+files:
+  - crates/openlogi-agent-core/src/orchestrator/**/*.rs
+rule:
+  all:
+    - pattern:
+        context: 'type Epochs = HashMap<DeviceRoute, u64>;'
+        selector: generic_type
+    - not:
+        inside:
+          kind: struct_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^RouteEpochs$'

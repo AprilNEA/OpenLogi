@@ -1,12 +1,14 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
+    protocol::DeviceIndex,
     receiver::{self, Receiver},
 };
 use openlogi_core::device::DeviceInventory;
@@ -37,20 +39,16 @@ pub(super) use unifying::{
     unifying_probe_budget,
 };
 
-/// How long a device-arrival stream may stay quiet before the receiver is
-/// taken to have finished reporting. MX Master 4 (and other devices that may
-/// be asleep) need a generous window to wake and respond to the arrival
-/// ping; we err on the side of waiting.
+/// How long a device-arrival stream may stay quiet before the receiver is taken
+/// to have finished reporting. MX Master 4 (and other devices that may be
+/// asleep) need a generous window to wake and respond to the arrival ping; we
+/// err on the side of waiting.
 const ARRIVAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Short settle tail once every expected paired slot has already emitted an
-/// arrival event: catches a trailing duplicate or status-update frame from the
-/// same trigger burst without waiting out the full [`ARRIVAL_DRAIN_TIMEOUT`].
+/// Catches a trailing duplicate or status-update frame from the same trigger
+/// burst without waiting out the full [`ARRIVAL_DRAIN_TIMEOUT`].
 const ARRIVAL_COMPLETE_SETTLE: Duration = Duration::from_millis(50);
 
-/// Wait budget for the next arrival event during a receiver drain. Once every
-/// slot reported by `count_pairings` has answered (including 0-pairing
-/// receivers), shorten the tail wait to [`ARRIVAL_COMPLETE_SETTLE`].
 pub(super) fn arrival_wait(
     seen_distinct_slots: usize,
     expected_pairings: u8,
@@ -60,6 +58,26 @@ pub(super) fn arrival_wait(
         idle_timeout.min(ARRIVAL_COMPLETE_SETTLE)
     } else {
         idle_timeout
+    }
+}
+
+async fn collect_arrivals<Kind>(
+    events: &mut (impl Stream<Item = receiver::Event<Kind>> + Unpin),
+    pairing_count: u8,
+    idle_timeout: Duration,
+) -> Vec<receiver::DeviceConnection<Kind>> {
+    let mut out = Vec::new();
+    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
+    loop {
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, events.next()).await {
+            Ok(Some(receiver::Event::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return out,
+        }
     }
 }
 
@@ -85,24 +103,18 @@ const RECEIVER_OPERATION_TIMEOUT: Duration = Duration::from_millis(750);
 /// replay and feature-walk budgets.
 const RECEIVER_UID_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Maximum number of pairing slots a Bolt receiver supports. We iterate this
-/// range to surface paired-but-offline devices that won't fire arrival events.
+/// Iterated to surface paired-but-offline devices that won't fire arrival
+/// events.
 const MAX_BOLT_SLOTS: u8 = openlogi_device_registry::receiver::BOLT_PAIRING_SLOTS;
 
-/// Upper bound on probing one HID node's I/O. `hidpp`'s request/response has
-/// no timeout of its own, so without this a single unresponsive (e.g. asleep)
-/// device wedges the whole enumeration, so a permanent hang would stall every
-/// later event or recovery reconciliation. Time spent waiting for the node's
-/// register phase is not I/O and sits outside it — see [`ProbeTimeouts`].
+/// For direct devices; receivers run under [`RECEIVER_PROBE_TIMEOUT`]. Each
+/// `hidpp` request has its own timeout, but a probe makes dozens of them, so
+/// without this a single unresponsive (e.g. asleep) device could hold up the
+/// whole enumeration and every later event or recovery reconciliation.
 ///
 /// A timed-out node is skipped and re-probed by the bounded two-second repair
 /// deadline, and the first probe usually wakes the device so the retry succeeds
 /// fast.
-/// Slots are probed concurrently on both receiver paths, so a receiver's worst
-/// case is the 1.5 s arrival drain plus a single slot's [`BOLT_SLOT_PROBE_TIMEOUT`] /
-/// [`UNIFYING_SLOT_PROBE_TIMEOUT`] — not their sum — plus, on Bolt only, the
-/// sequential pairing-register pass that precedes the slot walk. This stays
-/// comfortably above that, so awake devices never trip it.
 ///
 /// Sized for the Bluetooth-direct feature walk, the long pole: a ~35-entry
 /// table over a link that drops individual reports, which `hidpp::device`
@@ -124,8 +136,6 @@ const _: () = assert!(
     "a refresh must end inside the direct probe budget"
 );
 
-/// Probe budget for receiver nodes (Bolt/Unifying/Lightspeed dongles).
-///
 /// The 25 s [`PROBE_TIMEOUT`] is sized for Bluetooth-direct feature walks that
 /// receivers never perform. Keeping the receiver budget tighter matters
 /// because a full-budget timeout is also the detection path for a channel
@@ -138,23 +148,21 @@ const _: () = assert!(
 /// It must still fit a receiver probe's real worst case, which is NOT the
 /// millisecond register reads but a paired device's full HID++ 2.0 feature
 /// walk: 1.5 s arrival drain + the sequential pairing-register pass + one
-/// slot's [`BOLT_SLOT_PROBE_TIMEOUT`] (10 s). 6 s proved too tight — a legitimate
-/// deep walk tripped the dead-delivery eviction, the surfaced-empty inventory
-/// tore down capture plans, and a pinned stale channel Arc then deadlocked
-/// recovery (dead buttons until restart). 13 s clears the honest worst case
-/// — and only that: the wait for the receiver's register phase, up to
-/// [`host_lock::RECEIVER_REGISTER_TIMEOUT`] on its own, is taken before this
-/// budget starts (see [`ProbeTimeouts`]), or the two together would trip
-/// it on a working receiver.
+/// slot's [`BOLT_SLOT_PROBE_TIMEOUT`] (10 s), as slots are probed concurrently.
+/// 6 s proved too tight — a legitimate deep walk tripped the dead-delivery
+/// eviction, the surfaced-empty inventory tore down capture plans, and a pinned
+/// stale channel Arc then deadlocked recovery (dead buttons until restart).
+/// 13 s clears the honest worst case — and only that: the wait for the
+/// receiver's register phase, up to [`host_lock::RECEIVER_REGISTER_TIMEOUT`] on
+/// its own, is taken before this budget starts (see [`ProbeTimeouts`]), or the
+/// two together would trip it on a working receiver.
 const RECEIVER_PROBE_TIMEOUT: Duration = Duration::from_secs(13);
 
-/// Per-slot budget for the HID++ 2.0 feature walk on a Unifying paired device.
-///
 /// Unifying wireless round-trips are slower than Bolt BTLE: some devices (e.g.
 /// K540) take ~3 s for the version ping to return. Running multiple slow slots
-/// concurrently can still consume the full PROBE_TIMEOUT and get cancelled
-/// mid-walk — the probe returns nothing rather than partial features.  A
-/// per-slot cap ensures each slot's feature walk is bounded independently of
+/// concurrently can still consume the full [`RECEIVER_PROBE_TIMEOUT`] and get
+/// cancelled mid-walk — the probe returns nothing rather than partial features.
+/// A per-slot cap ensures each slot's feature walk is bounded independently of
 /// how many other slots are being probed at the same time.  A timed-out slot
 /// still surfaces in the inventory (kind + wpid from the arrival event) — it
 /// just lacks capabilities / battery until the next reconciliation.
@@ -188,64 +196,48 @@ const _: () = {
     );
 };
 
-/// Per-slot budget when a Unifying device already has a fresh immutable probe.
-///
-/// This path normally performs just one battery read. Some Lightspeed devices
-/// occasionally omit that reply even though their receiver has just emitted a
-/// live device-arrival event. Do not let that optional refresh consume the
-/// full first-sight feature-walk budget or delay publication of a known-online
-/// mouse on every reconciliation.
+/// With a fresh immutable probe, this path normally performs just one battery
+/// read. Some Lightspeed devices occasionally omit that reply even though their
+/// receiver has just emitted a live device-arrival event. Do not let that
+/// optional refresh consume the full first-sight feature-walk budget or delay
+/// publication of a known-online mouse on every reconciliation.
 pub(super) const UNIFYING_CACHED_SLOT_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 
-/// Per-slot budget for the HID++ 2.0 feature walk on a Bolt paired device.
-///
 /// Bounds a single device that stops answering its feature-walk reads (seen on
 /// a recent macOS IOHID stack with a new MX Master 4) so it falls back to its
 /// cached / identity-only data instead of pinning its slot future forever
 /// (#218). Slots walk *concurrently* (mirroring the Unifying path), so this
-/// budget covers the slowest single slot rather than dividing [`PROBE_TIMEOUT`]
-/// across the slot count. A healthy walk is not always fast either: a
-/// feature-rich device enumerates a large table one round-trip per feature
-/// (the MX Master 4's 45 features take ~1–1.6 s over Bolt even awake), and on
-/// high-latency USB paths (a Bolt receiver behind a KVM's USB emulation) it
-/// takes several seconds — the previous 3 s cap starved every slot there, so a
-/// newly paired device could never acquire model info at all. 10 s is generous
-/// headroom for degraded-but-alive paths while still fitting [`PROBE_TIMEOUT`]
-/// after the 1.5 s arrival drain and Bolt's sequential pairing-register pass.
+/// budget covers the slowest single slot rather than dividing
+/// [`RECEIVER_PROBE_TIMEOUT`] across the slot count. A healthy walk is not
+/// always fast either: a feature-rich device enumerates a large table one
+/// round-trip per feature (the MX Master 4's 45 features take ~1–1.6 s over Bolt
+/// even awake), and on high-latency USB paths (a Bolt receiver behind a KVM's
+/// USB emulation) it takes several seconds — the previous 3 s cap starved every
+/// slot there, so a newly paired device could never acquire model info at all.
+/// 10 s is generous headroom for degraded-but-alive paths while still fitting
+/// [`RECEIVER_PROBE_TIMEOUT`] after the 1.5 s arrival drain and Bolt's
+/// sequential pairing-register pass.
 const BOLT_SLOT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The timeouts one probe pass runs under, kept together so their
-/// composition — which waits sit inside which budget — is one place to read,
-/// and one value for a test to shrink.
+/// Kept together so their composition — which waits sit inside which budget —
+/// is one place to read, and one value for a test to shrink.
 ///
-/// The composition: a receiver probe waits for the node's register phase for
-/// up to `register_lock` *before* its `receiver` timeout starts, and under that
-/// budget runs an `arrival_drain` and slot walks each bounded by their own slot
-/// probe timeout. A direct device runs under `direct` alone.
+/// A receiver probe waits for the node's register phase for up to
+/// `register_lock` *before* its `receiver` timeout starts, and under that budget
+/// runs an `arrival_drain` and slot walks each bounded by their own slot probe
+/// timeout. A direct device runs under `direct` alone.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProbeTimeouts {
-    /// How long a receiver probe waits for another OpenLogi process to
-    /// release the node's register phase before settling as deferred
-    /// ([`probe::ProbeVerdict::Deferred`]). Outside the I/O budget.
-    ///
-    /// [`probe::ProbeVerdict::Deferred`]: ProbeVerdict::Deferred
     pub(crate) register_lock: Duration,
-    /// [`RECEIVER_PROBE_TIMEOUT`].
     pub(crate) receiver: Duration,
-    /// [`PROBE_TIMEOUT`].
     pub(crate) direct: Duration,
-    /// [`ARRIVAL_DRAIN_TIMEOUT`].
     pub(crate) arrival_drain: Duration,
-    /// [`BOLT_SLOT_PROBE_TIMEOUT`].
     pub(crate) bolt_slot_probe: Duration,
-    /// [`UNIFYING_SLOT_PROBE_TIMEOUT`].
     pub(crate) unifying_slot_probe: Duration,
-    /// [`UNIFYING_CACHED_SLOT_PROBE_TIMEOUT`].
     pub(crate) unifying_cached_slot_probe: Duration,
 }
 
 impl ProbeTimeouts {
-    /// The production timeouts.
     pub(crate) const DEFAULT: Self = Self {
         register_lock: host_lock::RECEIVER_REGISTER_TIMEOUT,
         receiver: RECEIVER_PROBE_TIMEOUT,
@@ -257,8 +249,6 @@ impl ProbeTimeouts {
     };
 }
 
-/// What every probe of one pass shares: the cache it reads, the pass's
-/// clock, the event sink, and the timeouts it runs under.
 #[derive(Clone, Copy)]
 pub(super) struct PassContext<'a> {
     pub(super) cache: &'a HashMap<CacheKey, Cached>,
@@ -268,85 +258,72 @@ pub(super) struct PassContext<'a> {
 }
 
 impl PassContext<'_> {
-    /// The settings revision this pass publishes for `device_index`: what the
-    /// channel's event listener counted, or `0` for a pass without one.
-    pub(super) fn settings_revision(&self, device_index: u8) -> u64 {
+    pub(super) fn settings_revision(&self, device_index: DeviceIndex) -> u64 {
         self.subscriptions.map_or(0, |subscriptions| {
             subscriptions.settings_revision(device_index)
         })
     }
 }
 
-/// One node probe's verdict about its own trustworthiness. An enum on
-/// purpose: the old `healthy`/`complete` bool pair could also express
-/// "couldn't check, but the check is complete", which no probe path means —
-/// the invariant lived in a comment at every construction site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProbeVerdict {
+/// Only an answered probe can publish an inventory. A partial receiver walk
+/// must carry the slots the receiver did answer for.
+pub(super) enum ProbeResult {
     /// The node could not be checked (budget timeout, an unanswered liveness
-    /// register, a feature walk that never finished): the ledger replays the
-    /// last-good snapshot instead of presenting the failure as truth. A
-    /// receiver that answered its pairing count is [`Self::Partial`] instead.
+    /// register, a feature walk that never finished). A receiver that answered
+    /// its pairing count is [`Self::Partial`] instead.
     Failed,
     /// The receiver answered a liveness register, but the only operation that
     /// can produce an authoritative device list failed. The ledger may replay
     /// its last-good snapshot briefly, but must eventually reopen the channel.
     AliveButIncomplete,
-    /// The receiver answered its pairing-count register, but not every
-    /// counted slot was readable. The walk is not authoritative — the ledger
-    /// replays the last-good snapshot as for [`Self::Failed`] — but the link
-    /// is alive, which the ledger's channel-eviction backoff must see.
-    Partial,
-    /// The node was not checked at all: another OpenLogi process held its
-    /// receiver register phase, so this probe skipped the node's I/O and has
-    /// no evidence either way. The ledger replays the last-good snapshot
-    /// without counting a failure — a channel that was never asked cannot
-    /// have failed, and must not be retired for it — and the node's cache
-    /// entries are held out of miss aging, while the one-shot retry
-    /// re-probes as it would after a failure.
+    /// The receiver answered its pairing-count register, but not every counted
+    /// slot was readable. The walk is not authoritative, but the link is alive,
+    /// which the ledger's channel-eviction backoff must see.
+    Partial(DeviceInventory),
+    /// Another OpenLogi process held the node's receiver register phase, so this
+    /// probe skipped the node's I/O and has no evidence either way. A channel
+    /// that was never asked cannot have failed, and must not be retired for it.
     Deferred,
-    /// The node produced an authoritative inventory — the only verdict that
-    /// counts as stability evidence. `complete` reports whether every expected
-    /// device was seen, which is what lets the one-shot retry stop early.
-    Healthy {
-        /// Every expected device is present in this probe's inventory.
-        complete: bool,
-    },
+    /// Every expected device was seen, or the node was rejected as a
+    /// non-peripheral. The one-shot retry can stop early.
+    Healthy(Option<DeviceInventory>),
+    /// An authoritative Unifying arrival drain listed fewer slots than the
+    /// pairing count. The one-shot retry waits for a second identical answer.
+    Shortfall(DeviceInventory),
 }
 
-impl ProbeVerdict {
-    /// The node produced an authoritative inventory this tick.
-    pub(super) fn is_healthy(self) -> bool {
-        matches!(self, Self::Healthy { .. })
+impl ProbeResult {
+    /// Only authoritative answers count as stability evidence.
+    pub(super) fn is_healthy(&self) -> bool {
+        matches!(self, Self::Healthy(_) | Self::Shortfall(_))
     }
 
-    /// The node was never asked this tick: another process held it.
-    pub(super) fn is_deferred(self) -> bool {
+    pub(super) fn is_deferred(&self) -> bool {
         matches!(self, Self::Deferred)
     }
 
-    /// Every expected device was seen (the one-shot retry's stop signal).
-    pub(super) fn is_complete(self) -> bool {
-        matches!(self, Self::Healthy { complete: true })
+    pub(super) fn is_complete(&self) -> bool {
+        matches!(self, Self::Healthy(_))
+    }
+
+    pub(super) fn inventory(&self) -> Option<&DeviceInventory> {
+        match self {
+            Self::Healthy(inventory) => inventory.as_ref(),
+            Self::Shortfall(inventory) | Self::Partial(inventory) => Some(inventory),
+            Self::Failed | Self::AliveButIncomplete | Self::Deferred => None,
+        }
     }
 }
 
-/// One probed node's contribution this tick: its inventory (if any), the
-/// [`ProbeVerdict`] the ledger and the one-shot retry act on (see
-/// [`super::ledger::NodeLedger::settle`]), and each device's cache
-/// contribution for the caller to apply and to drive eviction.
 pub(super) struct NodeProbe {
-    pub(super) inventory: Option<DeviceInventory>,
-    pub(super) verdict: ProbeVerdict,
+    pub(super) result: ProbeResult,
     pub(super) outcomes: Vec<CacheOutcome>,
 }
 
 impl NodeProbe {
-    /// A probe that got no answer at all (budget timeout).
     pub(super) fn failed() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::Failed,
+            result: ProbeResult::Failed,
             outcomes: Vec::new(),
         }
     }
@@ -355,46 +332,30 @@ impl NodeProbe {
     /// synthetic arrival trigger remains usable for existing control capture.
     fn arrival_replay_failed() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::AliveButIncomplete,
+            result: ProbeResult::AliveButIncomplete,
             outcomes: Vec::new(),
         }
     }
 
-    /// A probe that never ran: another process held the receiver's register
-    /// phase for longer than it was willing to wait.
     pub(super) fn deferred() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::Deferred,
+            result: ProbeResult::Deferred,
             outcomes: Vec::new(),
         }
     }
 }
 
-/// Probe one open HID++ node (channel reused across ticks by the caller),
-/// under the pass's timeouts.
-///
-/// A receiver's probe first takes the node's register phase
-/// ([`host_lock::lock_receiver_registers`]) — or settles as
-/// [`ProbeVerdict::Deferred`] when another OpenLogi process still holds it
-/// after [`ProbeTimeouts::register_lock`] — and only then starts its
-/// I/O budget. The wait is time spent not talking to the receiver, so it
-/// must not count against the budget the receiver's real worst case was
-/// sized for: taken together, a four-second wait plus a legitimate deep
-/// slot walk would have tripped the budget, and a budget timeout is a
-/// *failure* — two in a row retire the channel — not a deferral.
+/// The wait for a receiver's register phase is time spent not talking to the
+/// receiver, so it must not count against the budget the receiver's real worst
+/// case was sized for: taken together, a four-second wait plus a legitimate deep
+/// slot walk would have tripped the budget, and a budget timeout is a *failure*
+/// — two in a row retire the channel — not a deferral.
 pub(super) async fn probe_one(
     info: NodeInfo,
     channel: Arc<HidppChannel>,
     pass: PassContext<'_>,
 ) -> NodeProbe {
-    // Receivers answer register reads over local USB in milliseconds; only
-    // direct (esp. Bluetooth) devices need the long feature-walk budget. A
-    // tight receiver budget bounds the outage when its channel's input-report
-    // delivery dies (writes accepted, replies never seen — observed on macOS
-    // with concurrent opens of one node).
-    let receiver = is_receiver_pid(info.product_id);
+    let receiver = is_receiver_pid(info.usb.product);
     let budget = if receiver {
         pass.timeouts.receiver
     } else {
@@ -424,16 +385,14 @@ pub(super) async fn probe_one(
             .await
         }
         None | Some(_) => {
-            // No recognised receiver — this might be a directly-paired device
-            // (Bluetooth-direct, USB-C cable). HID++ at device-index 0xff
-            // addresses the device's own features. Probe in case it answers.
-            // P2.4 — verified path; no Bolt-pairing slot indirection needed.
+            // This might be a directly-paired device (Bluetooth-direct, USB-C
+            // cable): HID++ at device-index 0xff addresses the device's own
+            // features.
             within_budget(budget, receiver, probe_direct(channel, &info, pass)).await
         }
     }
 }
 
-/// Take the receiver's register phase for this probe, or `None` to defer it.
 async fn lock_receiver_registers(
     info: &NodeInfo,
     timeouts: &ProbeTimeouts,
@@ -441,10 +400,9 @@ async fn lock_receiver_registers(
     host_lock::lock_receiver_registers(&info.id, timeouts.register_lock).await
 }
 
-/// Bound a probe's device I/O by `budget`. Burning the whole budget — an
-/// asleep direct device, or a channel whose input-report delivery died
-/// (writes accepted, replies never seen) — is "couldn't check", not
-/// "nothing there": a failed probe, for the ledger to replay through.
+/// Burning the whole budget — an asleep direct device, or a channel whose
+/// input-report delivery died (writes accepted, replies never seen) — is
+/// "couldn't check", not "nothing there".
 async fn within_budget(
     budget: Duration,
     receiver: bool,

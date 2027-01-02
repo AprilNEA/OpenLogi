@@ -1,0 +1,11 @@
+id: core-physical-key-parts-owner
+language: rust
+severity: error
+message: Use openlogi_core::device_order::PhysicalDeviceKey::parts for physical receiver-slot keys.
+note: PhysicalDeviceKey owns the serialized receiver-key grammar and retains its parsed ReceiverUid and slot.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/device_order.rs
+rule:
+  pattern: $KEY.strip_prefix("receiver:")

@@ -16,9 +16,9 @@ fn the_warm_up_window_is_never_shown() {
 }
 
 #[gpui::test]
-fn warm_up_keeps_one_parked_ring_window_for_reuse(cx: &mut TestAppContext) {
-    cx.update(warm_up);
-    cx.run_until_parked();
+async fn warm_up_keeps_one_parked_ring_window_for_reuse(cx: &mut TestAppContext) {
+    let mut app = cx.to_async();
+    warm_up(&mut app).await;
     let windows = cx.update(|cx| cx.windows());
     assert_eq!(
         windows.len(),
@@ -34,8 +34,6 @@ fn warm_up_keeps_one_parked_ring_window_for_reuse(cx: &mut TestAppContext) {
         "the warm-up ring window must finish parked with no active session"
     );
 
-    // A second warm-up call must not allocate a duplicate window.
-    cx.update(warm_up);
-    cx.run_until_parked();
+    warm_up(&mut app).await;
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }

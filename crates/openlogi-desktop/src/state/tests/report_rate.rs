@@ -1,6 +1,3 @@
-//! Report rate: a pick persists the setting and writes the mouse through the
-//! agent, but only for a rate the mouse's last reading lists.
-
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadReportRate, SetReportRate};
@@ -27,9 +24,8 @@ fn info(current: u16, supported: &[u16]) -> ReportRateInfo {
     }
 }
 
-/// The known mouse on its cable, with or without a report-rate control.
 fn mouse_inventory(report_rate: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -38,34 +34,11 @@ fn mouse_inventory(report_rate: bool) -> DeviceInventory {
     inventory
 }
 
-/// The same mouse moved onto a Bolt receiver: its unit id, and so its key,
-/// stays; its route does not.
-fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
-    inventory.receiver = ReceiverInfo {
-        name: "Bolt Receiver".to_string(),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
-    };
-    inventory.paired[0].slot = 1;
-    inventory
-}
-
-/// The known mouse, with or without a report-rate control, and the channel
-/// its writes go out on.
 fn mouse_state(report_rate: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(report_rate)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[mouse_inventory(report_rate)])
 }
 
-/// Move the fixture mouse onto its receiver and return its new route, after
-/// checking the move kept its key.
-fn move_onto_receiver(state: &mut AppState, key: &DeviceKey) -> DeviceRoute {
+fn move_onto_receiver(state: &mut AppState, key: &ConfigKey) -> DeviceRoute {
     let resolver = AssetResolver::new();
     let _ = state.refresh_inventories(&[on_receiver(mouse_inventory(true))], &[], &resolver, &[]);
     let record = state.current_record().expect("the mouse stays selected");
@@ -86,8 +59,10 @@ fn only_a_rate_the_last_reading_lists_is_a_pick_target() {
     for unread in [
         Load::Unknown,
         Load::Loading,
-        Load::Failed("unreachable".to_string()),
-        Load::Unsupported("no report-rate feature".to_string()),
+        Load::Failed(WriteError::AgentUnavailable),
+        Load::Unsupported(WriteError::FeatureUnsupported {
+            feature_hex: 0x8061,
+        }),
     ] {
         assert!(pick_target(&unread, ReportRate::new(1000)).is_none());
     }
@@ -105,7 +80,10 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
 
     assert_eq!(events, [StateEvent::ReportRateChanged(key.clone())]);
     assert_eq!(
-        state.config.report_rate(KNOWN_MOUSE_KEY),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
         Some(ReportRate::new(500))
     );
     let commands = drain(&mut receiver);
@@ -115,6 +93,7 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
             route: written_route,
             rate,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -133,7 +112,13 @@ fn a_pick_is_inert_on_a_mouse_without_the_control() {
 
     let _ = state.commit_report_rate(ReportRate::new(1000));
 
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -148,12 +133,16 @@ fn a_pick_before_the_mouse_was_read_writes_nothing() {
 
     // Without a reading there is no list to check the rate against, and the
     // panel offers no pills to click.
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
-/// Answer the report-rate read the state has queued, returning the route it
-/// was asked on. Every other read is left unanswered.
 fn answer_rate_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: &ReportRateInfo,
@@ -169,33 +158,16 @@ fn answer_rate_read(
     answered.expect("the state asked the mouse for its report rate")
 }
 
-/// Install `state` with live swr-backed reads, as the app does, and have it
-/// read the selected mouse.
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
-}
-
-/// Hand the mouse's answer to the state and return what it announced.
 fn written(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     result: Result<ReportRateInfo, WriteError>,
 ) -> StateEvents {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_report_rate_written(key, route, result)
+            let write = state.begin_device_write::<ReportRateInfo>(key);
+            state.apply_report_rate_written(key, route, write, result)
         })
     })
 }
@@ -237,14 +209,16 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     // Nothing has subscribed to this mouse's report rate, so nothing shows
     // an answer for it.
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Ok(info(500, &[125, 500])))
+            .apply_report_rate_written(&key, &route, write, Ok(info(500, &[125, 500])))
             .is_empty()
     );
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Err(WriteError::AgentUnavailable))
+            .apply_report_rate_written(&key, &route, write, Err(WriteError::AgentUnavailable))
             .is_empty()
     );
 }
@@ -272,8 +246,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         "the pick is written over the cable"
     );
 
-    // The mouse moves before the write is answered; the receiver connection
-    // offers its own rates, read over the receiver.
     let moved = cx.update(|cx| {
         let moved = AppState::update(cx, |state, _| move_onto_receiver(state, &key));
         AppState::load_current_device_reads(cx);
@@ -289,8 +261,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         Load::Ready(Arc::new(receiver_reading.clone()))
     );
 
-    // The cable write's answer — or its refusal — arrives late, and
-    // concerns no connection the mouse is on.
     let cable_answer = info(500, &[125, 250, 500, 1000]);
     assert!(written(cx, &key, &cable, Ok(cable_answer)).is_empty());
     assert!(written(cx, &key, &cable, Err(WriteError::AgentUnavailable)).is_empty());
@@ -303,7 +273,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         "a late refusal does not re-read the mouse"
     );
 
-    // An answer over the receiver still lands.
     let receiver_answer = info(2000, &[125, 250, 500, 1000, 2000, 4000]);
     assert_eq!(
         written(cx, &key, &moved, Ok(receiver_answer.clone())),

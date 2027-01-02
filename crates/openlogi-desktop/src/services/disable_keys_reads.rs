@@ -2,22 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{DeviceRoute, DisableKeysState, WriteError};
-use swr_core::{QueryOptions, QueryState, Retry, RetryPolicy, Runtime, SwrClient};
+use swr_core::{QueryOptions, Retry, Runtime, SwrClient};
 use swr_gpui::Query;
 use tokio::sync::mpsc;
 
+use super::device_reads::{
+    READ_RETRY_POLICY, feature_unsupported, project_load, read_ipc, read_through,
+};
 use super::ipc::{Command, ConfigReloadContext, ReadDisableKeys};
-use crate::state::{AppState, DeviceKey, DisableKeysError, DisableKeysLoad, Load};
+use crate::state::{AppState, ConfigKey, DisableKeysError, DisableKeysLoad, Load};
 
 const ROOT: &str = "disable-keys-read";
-const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
-    interval: Duration::ZERO,
-    max_retries: Some(2),
-};
 
 type Cached = Option<Arc<DisableKeysState>>;
 
@@ -29,10 +27,8 @@ struct DisableKeysRead {
     _observer: Subscription,
 }
 
-/// Whether hardware snapshots can describe the externally adopted file.
-///
-/// One fence for every keyboard. It meets each device's own transaction
-/// phase only in [`AppState::disable_keys_controls_enabled`].
+/// One fence for every keyboard. It meets each device's own transaction phase
+/// only in [`AppState::disable_keys_controls_enabled`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) enum ConfigReconciliation {
     /// No external adoption is waiting for an agent receipt.
@@ -46,31 +42,27 @@ pub(crate) enum ConfigReconciliation {
     Awaiting(ConfigReloadContext),
 }
 
-/// Dedicated owner of Disable Keys reads and their route generations.
 #[derive(Default)]
 pub(crate) struct DisableKeysReads {
     client: Option<SwrClient>,
     runtime: Option<Arc<dyn Runtime>>,
     next_generation: u64,
-    reads: BTreeMap<DeviceKey, DisableKeysRead>,
-    confirmed: BTreeMap<DeviceKey, Arc<DisableKeysState>>,
+    reads: BTreeMap<ConfigKey, DisableKeysRead>,
+    confirmed: BTreeMap<ConfigKey, Arc<DisableKeysState>>,
     reconciliation: ConfigReconciliation,
-    next_reconciliation_id: u64,
     #[cfg(test)]
-    test_generations: BTreeMap<DeviceKey, u64>,
+    test_generations: BTreeMap<ConfigKey, u64>,
 }
 
 impl DisableKeysReads {
-    /// Attach the shared SWR cache and runtime.
     pub(crate) fn connect(&mut self, client: SwrClient, runtime: Arc<dyn Runtime>) {
         self.client = Some(client);
         self.runtime = Some(runtime);
     }
 
-    /// Start a query unless this exact route already has an active subscription.
     pub(crate) fn ensure(
         &mut self,
-        key: DeviceKey,
+        key: ConfigKey,
         route: DeviceRoute,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
@@ -90,28 +82,22 @@ impl DisableKeysReads {
         let fetcher = Retry::new(
             runtime,
             move |_| {
-                let commands = commands.clone();
                 let route = fetch_route.clone();
-                async move {
-                    let (reply, result) = tokio::sync::oneshot::channel();
-                    commands
-                        .send(ReadDisableKeys { route, reply }.into())
-                        .map_err(|_| WriteError::AgentUnavailable)?;
-                    result
-                        .await
-                        .map_err(|_| WriteError::AgentUnavailable)?
-                        .map(|state| Some(Arc::new(state)))
-                }
+                read_ipc(
+                    move |reply| ReadDisableKeys { route, reply }.into(),
+                    commands.clone(),
+                )
             },
             READ_RETRY_POLICY,
         )
-        .retry_if(|error| !matches!(error, WriteError::FeatureUnsupported { .. }));
+        .retry_if(|error| !feature_unsupported(error));
         let handle = client.subscribe(query_key(&key), fetcher, QueryOptions::immutable());
-        let query = Query::new(&client, handle, cx);
-        let load = project_load(query.read(cx));
+        read_through(&client, query_key(&key), &handle);
+        let query = Query::from_handle(handle, cx);
+        let load = project_load(query.read(cx), feature_unsupported);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
-            let load = project_load(query_state.read(cx));
+            let load = project_load(query_state.read(cx), feature_unsupported);
             state
                 .apply_disable_keys_read(&observed_key, route_generation, load)
                 .emit(cx);
@@ -128,8 +114,7 @@ impl DisableKeysReads {
         );
     }
 
-    /// Retry an exhausted active query.
-    pub(crate) fn retry(&mut self, key: &DeviceKey) {
+    pub(crate) fn retry(&mut self, key: &ConfigKey) {
         let Some(read) = self.reads.get_mut(key) else {
             return;
         };
@@ -139,21 +124,21 @@ impl DisableKeysReads {
         read.query.revalidate();
     }
 
-    /// Re-read after an unsolicited settings report. Invalidation fences any
-    /// older fetch without retiring the route generation of an active write.
-    pub(crate) fn revalidate_device_settings(&mut self, key: &DeviceKey) {
+    /// Invalidation fences any older fetch without retiring the route generation of
+    /// an active write.
+    pub(crate) fn revalidate_device_settings(&mut self, key: &ConfigKey) {
         self.invalidate_snapshot(key);
     }
 
     /// A failed write may already have changed hardware. Retire the old value
     /// and fence any in-flight read before allowing another edit.
-    pub(crate) fn reconcile_after_write(&mut self, key: &DeviceKey) {
+    pub(crate) fn reconcile_after_write(&mut self, key: &ConfigKey) {
         self.invalidate_snapshot(key);
     }
 
-    /// An external config reload may change every managed keyboard. Clear
-    /// retained offline values too, and return the keys whose UI must update.
-    pub(crate) fn reconcile_external_config(&mut self) -> BTreeSet<DeviceKey> {
+    /// An external config reload may change every managed keyboard, so retained
+    /// offline values go too. Returns the keys whose UI must update.
+    pub(crate) fn reconcile_external_config(&mut self) -> BTreeSet<ConfigKey> {
         self.reconciliation = ConfigReconciliation::Required(DisableKeysError::RefreshFailed);
         self.invalidate_all_snapshots()
     }
@@ -163,16 +148,9 @@ impl DisableKeysReads {
         self.reconciliation = ConfigReconciliation::Required(DisableKeysError::ReloadFailed);
     }
 
-    /// Shared recovery state, independent of device connection lifetimes.
+    /// Independent of device connection lifetimes.
     pub(crate) fn reconciliation(&self) -> &ConfigReconciliation {
         &self.reconciliation
-    }
-
-    /// Allocate a route-independent receipt for an application-wide reload.
-    pub(crate) fn next_config_reload(&mut self) -> u64 {
-        let id = self.next_reconciliation_id;
-        self.next_reconciliation_id = self.next_reconciliation_id.saturating_add(1);
-        id
     }
 
     /// The latest save supersedes any older confirmation of the adopted file.
@@ -191,7 +169,7 @@ impl DisableKeysReads {
     pub(crate) fn confirm_config_reload(
         &mut self,
         context: &ConfigReloadContext,
-    ) -> BTreeSet<DeviceKey> {
+    ) -> BTreeSet<ConfigKey> {
         if !self.config_reload_matches(context) {
             return BTreeSet::new();
         }
@@ -210,7 +188,7 @@ impl DisableKeysReads {
         }
     }
 
-    fn invalidate_all_snapshots(&mut self) -> BTreeSet<DeviceKey> {
+    fn invalidate_all_snapshots(&mut self) -> BTreeSet<ConfigKey> {
         let keys: BTreeSet<_> = self
             .reads
             .keys()
@@ -223,10 +201,9 @@ impl DisableKeysReads {
         keys
     }
 
-    /// Clear a stale snapshot before the active query obtains a new device
-    /// reading. Both an unsolicited revision and an unconfirmed write need
-    /// this same fail-closed transition.
-    fn invalidate_snapshot(&mut self, key: &DeviceKey) {
+    /// Both an unsolicited revision and an unconfirmed write need this same
+    /// fail-closed transition.
+    fn invalidate_snapshot(&mut self, key: &ConfigKey) {
         self.confirmed.remove(key);
         if let Some(read) = self.reads.get_mut(key) {
             read.load = Load::Loading;
@@ -237,9 +214,8 @@ impl DisableKeysReads {
         }
     }
 
-    /// Drop the active subscription and fence its completion, retaining the
-    /// last confirmed snapshot for offline rendering.
-    pub(crate) fn remove(&mut self, key: &DeviceKey) {
+    /// Retains the last confirmed snapshot for offline rendering.
+    pub(crate) fn remove(&mut self, key: &ConfigKey) {
         if matches!(&self.reconciliation,
             ConfigReconciliation::Awaiting(ConfigReloadContext::DisableKeys(context)) if &context.key == key)
         {
@@ -251,27 +227,28 @@ impl DisableKeysReads {
         if let Some(read) = self.reads.remove(key) {
             drop(read);
             if let Some(client) = &self.client {
+                // Only clear and fence the old flight: a dropped Query unsubscribes
+                // when its watcher next runs, so invalidating here would read
+                // through the old route's fetcher. [`read_through`] reads once the
+                // next subscription has replaced it.
                 client.set::<_, Cached, WriteError>(query_key(key), None);
-                client.invalidate(query_key(key));
             }
         }
     }
 
-    /// Forget a device that left the catalog: its subscription goes as in
-    /// [`Self::remove`], and so does the snapshot that method retains, since
-    /// there is no card left to render it.
-    pub(crate) fn forget(&mut self, key: &DeviceKey) {
+    /// Drops the snapshot that [`Self::remove`] retains too, since there is no card
+    /// left to render it.
+    pub(crate) fn forget(&mut self, key: &ConfigKey) {
         self.remove(key);
         self.confirmed.remove(key);
     }
 
-    /// Forget devices no longer represented by any catalog record.
-    pub(crate) fn retain_present(&mut self, present: impl Fn(&str) -> bool) {
+    pub(crate) fn retain_present(&mut self, present: impl Fn(&ConfigKey) -> bool) {
         let removed: BTreeSet<_> = self
             .reads
             .keys()
             .chain(self.confirmed.keys())
-            .filter(|key| !present(key.as_str()))
+            .filter(|key| !present(key))
             .cloned()
             .collect();
         for key in removed {
@@ -279,9 +256,9 @@ impl DisableKeysReads {
         }
     }
 
-    /// Current projected load, falling back to a retained confirmed snapshot
-    /// after the active query was removed by an offline transition.
-    pub(crate) fn load(&self, key: &DeviceKey) -> DisableKeysLoad {
+    /// A retained confirmed snapshot stands in after the active query was removed
+    /// by an offline transition.
+    pub(crate) fn load(&self, key: &ConfigKey) -> DisableKeysLoad {
         self.reads
             .get(key)
             .map(|read| read.load.clone())
@@ -289,14 +266,12 @@ impl DisableKeysReads {
             .unwrap_or(Load::Unknown)
     }
 
-    /// Last device-confirmed snapshot, independent of active subscription.
     #[cfg(test)]
-    pub(crate) fn confirmed(&self, key: &DeviceKey) -> Option<Arc<DisableKeysState>> {
+    pub(crate) fn confirmed(&self, key: &ConfigKey) -> Option<Arc<DisableKeysState>> {
         self.confirmed.get(key).cloned()
     }
 
-    /// Replace the retained and visible snapshot after a confirmed write.
-    pub(crate) fn set_confirmed(&mut self, key: &DeviceKey, state: DisableKeysState) {
+    pub(crate) fn set_confirmed(&mut self, key: &ConfigKey, state: DisableKeysState) {
         let state = Arc::new(state);
         self.confirmed.insert(key.clone(), state.clone());
         if let Some(read) = self.reads.get_mut(key) {
@@ -307,8 +282,8 @@ impl DisableKeysReads {
         }
     }
 
-    /// Generation of the active subscription, or `None` when detached/offline.
-    pub(crate) fn generation(&self, key: &DeviceKey) -> Option<u64> {
+    /// `None` when detached/offline.
+    pub(crate) fn generation(&self, key: &ConfigKey) -> Option<u64> {
         if let Some(read) = self.reads.get(key) {
             return Some(read.route_generation);
         }
@@ -323,7 +298,7 @@ impl DisableKeysReads {
     }
 
     #[cfg(test)]
-    pub(crate) fn install_generation_for_test(&mut self, key: DeviceKey, generation: u64) {
+    pub(crate) fn install_generation_for_test(&mut self, key: ConfigKey, generation: u64) {
         self.test_generations.insert(key, generation);
     }
 
@@ -335,7 +310,7 @@ impl DisableKeysReads {
 
     pub(crate) fn update(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route_generation: u64,
         load: DisableKeysLoad,
     ) -> bool {
@@ -357,25 +332,8 @@ impl DisableKeysReads {
     }
 }
 
-fn query_key(key: &DeviceKey) -> (&'static str, String) {
+fn query_key(key: &ConfigKey) -> (&'static str, String) {
     (ROOT, key.to_string())
-}
-
-fn project_load(state: &QueryState<Cached, WriteError>) -> DisableKeysLoad {
-    let data = state.data.as_deref().and_then(Option::as_ref);
-    if state.is_validating && data.is_none() {
-        return Load::Loading;
-    }
-    if !state.is_validating
-        && let Some(error) = state.error.as_deref()
-    {
-        return if matches!(error, WriteError::FeatureUnsupported { .. }) {
-            Load::Unsupported(error.to_string())
-        } else {
-            Load::Failed(error.to_string())
-        };
-    }
-    data.cloned().map_or(Load::Unknown, Load::Ready)
 }
 
 #[cfg(test)]
@@ -384,7 +342,7 @@ mod tests {
 
     #[test]
     fn external_reload_clears_retained_offline_snapshots() {
-        let key = DeviceKey::from("offline-keyboard");
+        let key = ConfigKey::legacy_model("offline-keyboard");
         let mut reads = DisableKeysReads::default();
         reads.set_confirmed(&key, DisableKeysState::default());
         assert!(matches!(reads.load(&key), Load::Ready(_)));
@@ -398,7 +356,7 @@ mod tests {
 
     #[test]
     fn stale_disable_keys_generation_cannot_replace_newer_snapshot() {
-        let key = DeviceKey::from("keyboard");
+        let key = ConfigKey::legacy_model("keyboard");
         let mut reads = DisableKeysReads::default();
         reads.confirmed.insert(
             key.clone(),

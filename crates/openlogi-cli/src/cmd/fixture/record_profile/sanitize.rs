@@ -1,7 +1,5 @@
-//! Relation-preserving synthetic identity projection for semantic profiles.
-
 use anyhow::{Result, anyhow};
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, StandaloneDevice, UnitId};
 use openlogi_core::hid::EasySwitchHosts;
 use openlogi_fixture::{
     SyntheticIdentityKind, SyntheticIdentityOrdinal, SyntheticIdentityValue,
@@ -15,7 +13,7 @@ pub(super) fn inventory(inventory: &mut DeviceInventory) -> Result<()> {
         } else {
             SyntheticIdentityKind::BoltReceiverUid
         };
-        inventory.receiver.unique_id = Some(profile_identity(kind, ordinal(0)?)?);
+        inventory.receiver.unique_id = Some(profile_identity(kind, ordinal(0)?)?.into());
     }
     for (index, device) in inventory.paired.iter_mut().enumerate() {
         let Some(model) = device.model_info.as_mut() else {
@@ -28,7 +26,7 @@ pub(super) fn inventory(inventory: &mut DeviceInventory) -> Result<()> {
                 ordinal,
             )?);
         }
-        if model.unit_id != [0; 4] {
+        if model.unit_id.is_known() {
             model.unit_id = unit_id(ordinal)?;
         }
     }
@@ -45,19 +43,18 @@ pub(super) fn standalone(device: &mut StandaloneDevice) -> Result<()> {
             ordinal,
         )?);
     }
-    if device.unit_id != [0; 4] {
+    if device.unit_id.is_known() {
         device.unit_id = unit_id(ordinal)?;
     }
     Ok(())
 }
 
-/// Replace every computer name with `Computer N`, N the one-based slot: a
-/// host name is whatever its owner called the computer, often their own name.
-/// Cut to the slot's size so the profile still validates.
+/// A host name is whatever its owner called the computer, often their own name.
+/// The replacement is cut to the slot's size so the profile still validates.
 pub(super) fn easy_switch_hosts(hosts: &mut EasySwitchHosts) {
     for slot in &mut hosts.slots {
         if let Some(name) = slot.name.as_mut() {
-            let mut synthetic = format!("Computer {}", u16::from(slot.index) + 1);
+            let mut synthetic = format!("Computer {}", slot.index.display_number());
             synthetic.truncate(usize::from(slot.name_max_len).max(1));
             *name = synthetic;
         }
@@ -81,7 +78,7 @@ fn profile_identity(
         .ok_or_else(|| anyhow!("fixture identity policy returned the wrong representation"))
 }
 
-fn unit_id(ordinal: SyntheticIdentityOrdinal) -> Result<[u8; 4]> {
+fn unit_id(ordinal: SyntheticIdentityOrdinal) -> Result<UnitId> {
     match generate_synthetic_identity(SyntheticIdentityKind::DeviceUnitId, ordinal) {
         SyntheticIdentityValue::DeviceUnitId(value) => Ok(value),
         _ => Err(anyhow!(

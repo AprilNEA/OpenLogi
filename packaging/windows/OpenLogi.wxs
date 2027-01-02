@@ -87,8 +87,9 @@
         or a major upgrade, never a repair or uninstall of the same package),
         and the launch uses the same condition. Order="1" runs it before the
         EndDialog below. In-app updates never see this page: gpui-updater
-        applies the MSI at /passive, where no authored dialog is shown, and its
-        apply script relaunches the app itself.
+        applies the MSI at /passive, where no authored dialog is shown.
+        "Restart to Update" relaunches the app itself, and an install on quit
+        leaves it closed (see StartAgent below for the agent).
         The launch is WixToolset.Util's predefined ShellExec action for this
         architecture. It starts the target in the target's own directory
         (INSTALLFOLDER, like the Start Menu shortcut), not in msiexec's
@@ -134,14 +135,12 @@
         <File Id="OpenLogiExe" Name="OpenLogi.exe" Source="$(var.ExeFile)" KeyPath="yes" />
       </Component>
       <Component Id="AgentExecutable">
-        <!-- The background agent owns all device I/O, the input hook, and the
-             IPC server; the GUI is a thin client that spawns a sibling
-             `openlogi-agent.exe` when the pipe is absent (agent_binary_path()
-             in openlogi-desktop's ipc_client.rs) — the name must match exactly. -->
+        <!-- The GUI spawns a sibling `openlogi-agent.exe` when the pipe is absent
+             (agent_binary_path() in openlogi-desktop's services/ipc/launch.rs) —
+             the name must match exactly. -->
         <File Id="OpenLogiAgentExe" Name="openlogi-agent.exe" Source="$(var.AgentExeFile)" KeyPath="yes" />
       </Component>
       <Component Id="OverlayExecutable">
-        <!-- Warm, non-activating GPUI host for the Actions Ring. -->
         <File Id="OpenLogiOverlayExe" Name="openlogi-overlay.exe" Source="$(var.OverlayExeFile)" KeyPath="yes" />
       </Component>
     </ComponentGroup>
@@ -179,8 +178,8 @@
       Run key, registered by the agent on first run). The agent is headless —
       it owns no top-level window, so WM_CLOSE / end-session messages never
       reach it — hence TerminateProcess (which requires RebootPrompt="no").
-      Terminating it is safe: it holds no unsaved state, and the GUI's
-      spawn-retry (or the Run key at next login) restarts the new binary.
+      Terminating it is safe: it holds no unsaved state, and StartAgent below
+      or the GUI starts the new binary.
       The GUI does have a window, so ask it to close first; terminate as the
       fallback so silent upgrades (msiexec /qn, the future auto-updater) never
       stall on a FilesInUse prompt.
@@ -220,6 +219,29 @@
                            RebootPrompt="no"
                            Timeout="5"
                            TerminateProcess="0" />
+
+    <!--
+      Start the new agent after an upgrade without authored dialogs: an in-app
+      update, or msiexec with /passive or /qn. Button remapping runs in the
+      agent. Without this action, an update that installs as the GUI quits stops
+      remapping until the user opens OpenLogi or logs in again. A second agent
+      exits on agent.lock, so this action does not conflict with a GUI that
+      starts its own.
+      At full UI (UILevel 5) the checkbox on the final page decides instead.
+      The condition cannot ask whether the agent was running:
+      RemoveExistingProducts runs first, and the old package's own CloseAgent
+      has terminated it by then.
+    -->
+    <CustomAction Id="StartAgent"
+                  FileRef="OpenLogiAgentExe"
+                  ExeCommand=""
+                  Execute="immediate"
+                  Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="StartAgent"
+              After="InstallFinalize"
+              Condition="WIX_UPGRADE_DETECTED AND UILevel &lt; 5" />
+    </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramMenuFolder">
       <!-- Shortcuts cannot be a component KeyPath; the HKCU marker stands in,

@@ -1,8 +1,8 @@
 # Owner: openlogi_agent_core::hardware::DeviceAccess — the handles every
 # device read and write goes through (capture channel slot, channel registry,
 # receiver lease, io gate), bound to a device with DeviceAccess::op.
-# SharedHandles (orchestrator.rs) owns the handles themselves and builds the
-# bundle.
+# SharedHandles (orchestrator/shared_handles.rs) owns the handles themselves and
+# builds the bundle.
 id: agent-device-access-owner
 language: rust
 severity: error
@@ -17,7 +17,7 @@ files:
   - crates/openlogi-agent/**/*.rs
 ignores:
   - crates/openlogi-agent-core/src/hardware.rs
-  - crates/openlogi-agent-core/src/orchestrator.rs
+  - crates/openlogi-agent-core/src/orchestrator/shared_handles.rs
 rule:
   all:
     - any:

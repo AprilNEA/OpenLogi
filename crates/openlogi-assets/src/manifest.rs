@@ -1,10 +1,7 @@
-//! Parses the per-depot `manifest.json` from a Logi Options+ payload.
-//!
 //! Each depot ships one entry per color / SKU variant. The base entry's
 //! `modelId` matches the HID++ device's bolt PID (e.g. `"2b042"` for an
 //! MX Master 4); colour variants append `_extN` matching the device's
-//! [`extended_model_id`](https://en.wikipedia.org/wiki/USB_human_interface_device_class)
-//! byte (so `_ext1`, `_ext2`, …).
+//! `extended_model_id` byte (so `_ext1`, `_ext2`, …).
 //!
 //! Schema (observed-from-the-wild):
 //!
@@ -28,9 +25,8 @@
 //! }
 //! ```
 //!
-//! Only `device_image` is consumed today — that's the PNG the GUI
-//! renders. The rest of the schema is parsed permissively so additional
-//! fields don't break older clients.
+//! The rest of the schema is parsed permissively so additional fields don't
+//! break older clients.
 
 use std::path::Path;
 
@@ -39,8 +35,6 @@ use serde::Deserialize;
 use crate::error::AssetError;
 use crate::http;
 
-/// Top-level `manifest.json` document.
-///
 /// Supports both the multi-variant `{"devices": [...]}` schema and the
 /// single-depot flat `{"resources": [...]}` schema (as seen in the K380 depot).
 #[derive(Debug, Deserialize)]
@@ -59,13 +53,42 @@ pub struct ManifestDevice {
     pub resources: Vec<ManifestResource>,
 }
 
-/// One (`key`, `src`) pair. `key` is a stable Logitech identifier
-/// (`device_image`, `device_buttons_image`, …); `src` is a filename
-/// relative to the depot directory.
+/// `key` is a stable Logitech identifier (`device_image`,
+/// `device_buttons_image`, …); `src` is a filename relative to the depot
+/// directory.
 #[derive(Debug, Deserialize)]
 pub struct ManifestResource {
     pub key: String,
     pub src: String,
+}
+
+/// Render and metadata resources understood by OpenLogi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepotResource {
+    /// Main device render.
+    Front,
+    /// Render calibrated for button markers.
+    Buttons,
+    /// Additional side render.
+    Side,
+    /// Camera hero render.
+    Camera,
+    /// Marker positions and image origins.
+    Metadata,
+}
+
+impl DepotResource {
+    /// Logitech's manifest and metadata identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Front => "device_image",
+            Self::Buttons => "device_buttons_image",
+            Self::Side => "device_side",
+            Self::Camera => "device_camera_image",
+            Self::Metadata => "image_metadata",
+        }
+    }
 }
 
 impl DepotManifest {
@@ -74,19 +97,12 @@ impl DepotManifest {
         http::load_json(path)
     }
 
-    /// Returns the `device_image` filename for the variant matching
-    /// `model_id` (case-insensitive). `None` when the manifest doesn't
-    /// know that variant — callers fall back to `front_core.png`.
-    #[must_use]
-    pub fn device_image_for(&self, model_id: &str) -> Option<&str> {
-        self.resource_for(model_id, "device_image")
-    }
-
     /// Returns the `src` filename of the manifest resource whose `key`
     /// equals `resource_key` (e.g. `"device_buttons_image"`) for the
     /// variant matching `model_id`. Case-insensitive on the model id.
     #[must_use]
-    pub fn resource_for(&self, model_id: &str, resource_key: &str) -> Option<&str> {
+    pub fn resource_for(&self, model_id: &str, resource: DepotResource) -> Option<&str> {
+        let resource_key = resource.as_str();
         self.devices
             .iter()
             .find(|d| d.model_id.eq_ignore_ascii_case(model_id))
@@ -110,21 +126,14 @@ impl DepotManifest {
         &self,
         base_model_id: &str,
         ext: u8,
-        resource_key: &str,
+        resource: DepotResource,
     ) -> Option<&str> {
-        self.resource_for(&variant_model_id(base_model_id, ext), resource_key)
+        self.resource_for(&variant_model_id(base_model_id, ext), resource)
     }
 }
 
-/// Build the variant model-id string a HID++ device should match
-/// against the depot manifest.
-///
-/// - `ext == 0` → the bare base model id.
-/// - `ext == N` → `"{base}_ext{N}"`.
-///
-/// Logitech's stable convention; documented separately so future
-/// firmware quirks (different separators, lossy encoding) only need
-/// one site updated.
+/// Logitech's stable convention; separate so future firmware quirks (different
+/// separators, lossy encoding) only need one site updated.
 #[must_use]
 pub fn variant_model_id(base: &str, ext: u8) -> String {
     if ext == 0 {
@@ -158,18 +167,19 @@ mod tests {
         }"#;
 
         let manifest: DepotManifest = serde_json::from_str(json).unwrap();
-        assert_eq!(manifest.device_image_for("2b042"), Some("front_core.png"));
         assert_eq!(
-            manifest.resource_for_variant("2b042", 1, "device_image"),
+            manifest.resource_for("2b042", DepotResource::Front),
+            Some("front_core.png")
+        );
+        assert_eq!(
+            manifest.resource_for_variant("2b042", 1, DepotResource::Front),
             Some("front_ext1.png")
         );
-        assert_eq!(manifest.device_image_for("unknown"), None);
+        assert_eq!(manifest.resource_for("unknown", DepotResource::Front), None);
     }
 
     // Regression: single-depot manifests list `resources` at the root, with no
     // `devices` array (for example the K380 asset depot).
-    // Counter-proof: removing `DepotManifest::resource_for`'s top-level
-    // `resources` fallback makes `device_image_for` return `None` here.
     #[test]
     fn parses_flat_resources_manifest() {
         let json = r#"{
@@ -181,15 +191,18 @@ mod tests {
         }"#;
 
         let manifest: DepotManifest = serde_json::from_str(json).unwrap();
-        assert_eq!(manifest.device_image_for("1b342"), Some("front.png"));
         assert_eq!(
-            manifest.resource_for_variant("1b342", 0, "device_image"),
+            manifest.resource_for("1b342", DepotResource::Front),
             Some("front.png")
         );
         assert_eq!(
-            manifest.resource_for_variant("1b342", 0, "image_metadata"),
+            manifest.resource_for_variant("1b342", 0, DepotResource::Front),
+            Some("front.png")
+        );
+        assert_eq!(
+            manifest.resource_for_variant("1b342", 0, DepotResource::Metadata),
             Some("metadata.json")
         );
-        assert_eq!(manifest.resource_for("any_id", "non_existent"), None);
+        assert_eq!(manifest.resource_for("any_id", DepotResource::Side), None);
     }
 }

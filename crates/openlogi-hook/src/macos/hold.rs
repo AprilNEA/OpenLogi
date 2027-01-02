@@ -32,7 +32,7 @@ use core_graphics::event::{CGEvent, CGEventType};
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGWarpMouseCursorPosition};
 
-use crate::{EventDisposition, HookBackend, HookEvent, MouseEvent};
+use crate::{CursorPosition, EventDisposition, HookBackend, HookEvent, MouseEvent};
 
 /// How long macOS ignores the mouse after each warp of a hold, in seconds. Its
 /// own default, set all the same in case this process has changed it.
@@ -150,12 +150,15 @@ fn hold(event: &CGEvent) {
 /// Start a hold where the pointer is reported, which is where it was before
 /// the first held motion.
 fn begin() -> Option<Held> {
-    let at = <super::Backend as HookBackend>::cursor_position()?;
+    let CursorPosition::Logical { x, y } = <super::Backend as HookBackend>::cursor_position()?
+    else {
+        return None;
+    };
     let source = session_source()?;
     let usual_pause = CGEventSource::local_events_suppression_interval(Some(&source));
     CGEventSource::set_local_events_suppression_interval(Some(&source), PAUSE);
     Some(Held {
-        at: CGPoint::new(at.x, at.y),
+        at: CGPoint::new(x, y),
         usual_pause,
     })
 }

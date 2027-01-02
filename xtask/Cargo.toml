@@ -25,14 +25,14 @@ flate2 = "1.1.9"
 fs-err = "3.3.0"
 # The release side of gpui-updater: the Sparkle appcast (with its deltas),
 # EdDSA signing, and verified Sparkle deltas made with Sparkle's BinaryDelta.
-gpui-updater-release = { version = "0.4.4", default-features = false }
+gpui-updater-release = { version = "0.5.4", default-features = false }
 # Writing the `.deb` data member as xz. `static` builds the bundled xz, so the
 # lockfile pins the encoder; without `bindgen` the build needs no libclang.
 liblzma = { version = "0.4.9", default-features = false, features = ["static"] }
 # For `brand`: the bundle-identifier family stamped into every Info.plist and
 # advertised by the update manifest. The app reads the same constants at
 # runtime, so what packaging builds and what the app claims cannot diverge.
-openlogi-core = { version = "0.9.0", path = "../crates/openlogi-core" }
+openlogi-core = { version = "0.9.1", path = "../crates/openlogi-core" }
 path-absolutize = "3.1.1"
 plist = "1.10.0"
 # For `lint sweep-allows`: parsing each `allow` attribute the lexical scan finds,
@@ -41,14 +41,14 @@ quote = "1.0.47"
 # `release channels` reads the release records' appcasts the way an XML
 # parser (Sparkle's) sees them, and copies their items byte for byte.
 roxmltree = "0.20.0"
-semver = "1.0.28"
+semver = { version = "1.0.28", features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2_hasher = { version = "0.3.2", features = ["sync"] }
 strum = { version = "0.27", features = ["derive"] }
 syn = "2.0.117"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 time = { version = "0.3", features = ["formatting"] }
 toml.workspace = true
 toml_edit = "0.22"

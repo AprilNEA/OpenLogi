@@ -1,12 +1,10 @@
-//! Application menus and actions.
-//!
 //! GPUI's menu support is driven by registered actions + a `Keymap`: the
 //! platform layer reads bindings via `cx.set_menus` and stamps the matching
 //! `keyEquivalent` onto each `NSMenuItem`. Window-level actions wrap the Kit
 //! root, so both application content and overlays dispatch through them.
 //!
-//! On Linux/Windows the menus + key bindings are stored but never surfaced
-//! in a top-of-screen bar — calling `install` there is a harmless no-op.
+//! On Linux/Windows the menus are stored but never surfaced in a top-of-screen
+//! bar; the action handlers and key bindings still work there.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
@@ -20,50 +18,29 @@ use url::Url;
 use crate::state::AppState;
 use crate::ui::battery::value_label;
 
-/// Keymap context installed on the main application surface.
 pub(crate) const APP_KEY_CONTEXT: &str = "OpenLogi";
-/// Key context of the small task windows (Add Device, update consent), where
-/// Escape answers the way their Cancel / Not now button does.
 pub(crate) const DIALOG_KEY_CONTEXT: &str = "OpenLogiDialog";
 
 actions!(
     openlogi,
     [
-        /// Close the focused window.
         CloseWindow,
-        /// Bring all OpenLogi windows to the front.
         BringAllToFront,
-        /// Check for an application update.
         CheckForUpdates,
-        /// Dismiss a task window the way its Cancel / Not now button does.
         Dismiss,
-        /// Hide the OpenLogi window (macOS).
         Hide,
-        /// Hide every other application (macOS).
         HideOthers,
-        /// Minimize the active window.
         Minimize,
-        /// Return from device details to the device gallery.
         NavigateBack,
-        /// Open the About window.
         OpenAbout,
-        /// Open the Add Device (pairing) window.
         OpenAddDevice,
-        /// Open the user's OpenLogi configuration folder.
         OpenConfigFolder,
-        /// Open the OpenLogi help page.
         OpenHelp,
-        /// Open the latest release page.
         OpenLatestRelease,
-        /// Open the OpenLogi GitHub repository.
         OpenRepository,
-        /// Open the Settings window.
         OpenSettings,
-        /// Quit the application.
         Quit,
-        /// Reveal every hidden application (macOS).
         ShowAll,
-        /// Zoom (maximize) the active window.
         Zoom,
     ]
 );
@@ -154,16 +131,14 @@ pub fn install(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
-/// Re-publish the menu bar with the current locale's titles. Called after a
-/// live language switch — unlike [`install`] it only restamps the menu strings,
-/// leaving the already-registered action handlers and key bindings untouched.
+/// Unlike [`install`], leaves the already-registered action handlers and key
+/// bindings untouched.
 pub fn rebuild(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
-/// Run a manual update check and show its progress: Sparkle in its own window,
-/// the built-in engine on Settings → Updates. Shared by the app menu, agent
-/// tray IPC commands and deep links.
+/// Sparkle shows its progress in its own window, the built-in engine on
+/// Settings → Updates.
 pub fn check_for_updates(cx: &mut App) {
     let updater = crate::platform::updater::shared(cx);
     if let Some(updater) = &updater {
@@ -295,15 +270,11 @@ pub(crate) fn file_url(path: &std::path::Path) -> Option<String> {
     Url::from_file_path(path).ok().map(Into::into)
 }
 
-/// Reveal the user's configuration directory in the OS file manager.
-///
 /// Every in-window button that offers this calls here directly instead of
-/// dispatching [`OpenConfigFolder`]. `App::dispatch_action` routes through
-/// the *active* window and drops the action when that window cannot be
-/// resolved — it logs "window not found" and swallows the error — which left
-/// the button on the fail-closed configuration-error screen doing nothing at
-/// all. Only the menu bar, which has no view to call from, goes through the
-/// action.
+/// dispatching [`OpenConfigFolder`]. `App::dispatch_action` routes through the
+/// *active* window and drops the action when that window cannot be resolved —
+/// it logs "window not found" and swallows the error — which left the button on
+/// the fail-closed configuration-error screen doing nothing at all.
 pub(crate) fn open_config_folder(cx: &mut App) {
     if let Ok(path) = openlogi_core::paths::config_dir()
         && let Some(url) = file_url(&path)

@@ -28,20 +28,18 @@ use crate::backend::NodeId;
 use crate::channel::route::DeviceRoute;
 
 use super::illumination::{Illumination, RESOLVE_TIMEOUT};
-use super::{LightCommand, device_lock};
+use super::{DEVICE_LOCKS, LightCommand};
 
 /// A link is kept per route and OS node: a light that comes back as another
 /// node gets a new link.
-pub(super) type LinkKey = (String, NodeId);
+pub(super) type LinkKey = (DeviceRoute, NodeId);
 
-/// A light reached over HID++ `0x1990`, kept open.
 pub(super) struct LiveLink {
     pub(super) light: Illumination,
     /// What the light last read as, with the controls OpenLogi wrote since,
     /// for the watcher to tell a change made on the light from its own write.
     /// Written under the route's device lock.
     last: Mutex<LightState>,
-    /// What the light read back after OpenLogi's latest write.
     written: watch::Sender<LightState>,
     /// Set once a newer link replaces this one or it stops answering, so a
     /// watcher on it reconnects.
@@ -54,13 +52,12 @@ fn links() -> MutexGuard<'static, HashMap<LinkKey, Arc<LiveLink>>> {
     LINKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The link a command or watcher opened for `key`, if it is still kept.
 pub(super) fn kept(key: &LinkKey) -> Option<Arc<LiveLink>> {
     links().get(key).cloned()
 }
 
-/// Keep `light` open for `key`, last read as `state`. A link the same route
-/// had on another node is retired: the light came back as a new node.
+/// A link the same route had on another node is retired: the light came back as a
+/// new node.
 pub(super) fn keep(key: LinkKey, light: Illumination, state: LightState) -> Arc<LiveLink> {
     let link = Arc::new(LiveLink {
         light,
@@ -82,8 +79,7 @@ pub(super) fn keep(key: LinkKey, light: Illumination, state: LightState) -> Arc<
     link
 }
 
-/// Stop keeping the link for `key`, which stopped answering. A watcher on it
-/// reconnects, and the next command opens the light again.
+/// A watcher on the link reconnects, and the next command opens the light again.
 pub(super) fn retire(key: &LinkKey) {
     if let Some(old) = links().remove(key) {
         old.retired.send_replace(true);
@@ -95,11 +91,9 @@ impl LiveLink {
         self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Record the control `command` wrote at the value the light read back,
-    /// so the watcher takes the light's echo for OpenLogi's own write. The
-    /// other controls keep their last value: a change made on the light
-    /// meanwhile is still the watcher's to report. The whole state read back
-    /// goes to the watcher too.
+    /// Records only the control `command` wrote, so the watcher takes the light's
+    /// echo for OpenLogi's own write. The other controls keep their last value: a
+    /// change made on the light meanwhile is still the watcher's to report.
     pub(super) fn note_written(&self, command: LightCommand, state: &LightState) {
         {
             let mut last = self.last();
@@ -134,8 +128,7 @@ pub struct LightChange {
     /// What the light reads back now.
     pub state: LightState,
     /// The controls changed on the light itself — its buttons or another
-    /// program — rather than by OpenLogi or by a brightness limit. None for a
-    /// write OpenLogi made or a new brightness limit.
+    /// program — rather than by OpenLogi or by a brightness limit.
     pub on_light: LightControls,
 }
 
@@ -157,11 +150,8 @@ fn limit_explains(before: &LightState, after: &LightState) -> bool {
     lowered || released
 }
 
-/// What woke a [`LightWatch`].
 enum Woke {
-    /// The light sent this notification.
     Notified(IlluminationEvent),
-    /// OpenLogi wrote to the light.
     Written,
 }
 
@@ -176,7 +166,6 @@ pub struct LightWatch {
     events: Boxed<IlluminationEvent>,
     written: watch::Receiver<LightState>,
     retired: watch::Receiver<bool>,
-    /// The state last reported.
     state: LightState,
     /// The brightness a clamp reported since the watcher last compared a
     /// read with the state before it, when a request rather than the light's
@@ -188,8 +177,7 @@ pub struct LightWatch {
 }
 
 impl LightWatch {
-    /// Watch `link`, whose light was just read as `state`. Called under the
-    /// route's device lock.
+    /// Called under the route's device lock.
     pub(super) fn new(route: DeviceRoute, link: Arc<LiveLink>, state: LightState) -> Self {
         *link.last() = state;
         let events = link.light.listen().fuse().boxed();
@@ -213,25 +201,18 @@ impl LightWatch {
         self.state
     }
 
-    /// Wait for the light to change, and read it.
-    ///
     /// After a notification the light is read again rather than trusted from
     /// the notification, and only a value that differs from the last one read
     /// or written counts as changed on the light. A brightness the light's
-    /// limit explains — lowered to a lower limit, or back up once the limit
-    /// it sat at rose — is a change of state, not one made on the light,
+    /// limit explains is a change of state, not one made on the light,
     /// whichever notification is read first. So is a brightness a clamp
     /// reports: a request above the limit leaves the light at its limit, which
     /// nobody chose; a clamp the light's button made still follows a press on
-    /// it. A write OpenLogi made is reported
-    /// with the state it read back and no control changed on the light, once,
-    /// whether the light announces it or not — unless a read after a
-    /// notification already took its place.
+    /// it. A write OpenLogi made is reported once, whether the light announces
+    /// it or not — unless a read after a notification already took its place.
     ///
     /// A notification that arrives while the light is read makes the watcher
-    /// read it again, so a press the read had already passed is not lost. A
-    /// light that keeps notifying during the reads is read again on the next
-    /// call, without waiting for another notification.
+    /// read it again, so a press the read had already passed is not lost.
     ///
     /// Returns `None` once the link is gone — the light stopped answering, or
     /// came back as another node — and the caller should watch it again.
@@ -261,7 +242,7 @@ impl LightWatch {
                     }
                 }
             }
-            let _guard = device_lock(&self.route).await;
+            let _guard = DEVICE_LOCKS.lock(&self.route).await;
             // Each write read the light back and noted it under this lock, so
             // the read below is newer than every state a write noted so far.
             self.written.mark_unchanged();
@@ -300,8 +281,8 @@ impl LightWatch {
         }
     }
 
-    /// Read the light, or `None` when it does not answer. Takes `&mut self`
-    /// so that [`Self::next`] stays `Send`: the event stream is not `Sync`.
+    /// Takes `&mut self` so that [`Self::next`] stays `Send`: the event stream
+    /// is not `Sync`.
     async fn read(&mut self) -> Option<LightState> {
         match tokio::time::timeout(RESOLVE_TIMEOUT, self.link.light.read_state()).await {
             Ok(Ok(state)) => Some(state),
@@ -316,7 +297,6 @@ impl LightWatch {
         }
     }
 
-    /// Take the notifications already waiting, and whether there were any.
     async fn take_queued(&mut self) -> bool {
         let mut took = false;
         while let Some(Some(event)) = poll_once(self.events.next()).await {
@@ -326,9 +306,8 @@ impl LightWatch {
         took
     }
 
-    /// Keep the evidence of a clamp a request made. A clamp the button made,
-    /// or a later brightness other than the clamped one, drops it: that
-    /// clamp no longer explains the light's brightness.
+    /// A clamp the button made, or a later brightness other than the clamped one,
+    /// drops the evidence: that clamp no longer explains the light's brightness.
     fn note(&mut self, event: IlluminationEvent) {
         match event {
             IlluminationEvent::BrightnessClamped { source, brightness } => {
@@ -346,9 +325,6 @@ impl LightWatch {
         }
     }
 
-    /// Take `state` as the one reported, and the change to report: one when
-    /// it differs from the state last reported or a control was changed on
-    /// the light.
     fn report(&mut self, state: LightState, on_light: LightControls) -> Option<LightChange> {
         let reported = std::mem::replace(&mut self.state, state);
         (reported != state || on_light != LightControls::default())

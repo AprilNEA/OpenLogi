@@ -19,11 +19,10 @@ use gpui_updater_release::{
     Appcast, AppcastItem, Enclosure, ReleaseNotes, SparkleKey, ensure_sparkle_version,
 };
 use openlogi_core::update_feed::UpdateChannel;
-use strum::VariantArray as _;
 use time::{OffsetDateTime, format_description::well_known::Rfc2822};
 
 use crate::support::release_tag::{BUILD_VERSION_ENV, BuildVersion, ReleaseTag};
-use crate::support::update_feed::{self, MacArch};
+use crate::support::update_feed::{self, MacArch, PerArch};
 
 /// The base64 private key: the 32-byte seed Sparkle's `generate_keys -x`
 /// exports. Read only from the environment, so it never shows up in a
@@ -50,7 +49,7 @@ pub(crate) struct Args {
     build_version: String,
     /// Public update base URL, for example `https://updates.openlogi.org`.
     #[arg(long, env = update_feed::BASE_URL_ENV)]
-    base_url: String,
+    base_url: update_feed::UpdateHost,
     /// The public key the bundles embed (`SUPublicEDKey`). Signing fails unless
     /// the private key belongs to it: a feed signed with any other key is one
     /// every installed app rejects.
@@ -61,18 +60,12 @@ pub(crate) struct Args {
     release_notes: Option<PathBuf>,
 }
 
-/// Everything an appcast item says about the release besides its enclosures.
-struct Release<'a> {
-    /// `CFBundleVersion` of the bundles in the DMGs, which Sparkle compares
-    /// against the running app's. `macos package` stamps the build version
-    /// there in place of cargo-bundle's build timestamp.
-    bundle_version: &'a str,
-    /// The version people read: the tag's, `X.Y.Z` or `X.Y.Z-beta.N`.
-    version: &'a str,
-    /// The channel the release publishes to.
-    channel: UpdateChannel,
+struct Release {
+    /// `CFBundleVersion` of the bundles in the DMGs, which Sparkle compares against
+    /// the running app's.
+    build: BuildVersion,
+    tag: ReleaseTag,
     pub_date: String,
-    page_url: String,
     notes: Option<String>,
 }
 
@@ -102,19 +95,17 @@ fn write_appcasts(args: &Args, private_key: &str) -> Result<()> {
                 .with_context(|| format!("could not read release notes {}", path.display()))
         })
         .transpose()?;
-    let version = tag.version().to_string();
+    let release_base = args.base_url.release_url(&tag);
+    let record_base = args.base_url.record_url(&tag);
+    let output_dir = args.stage.join(update_feed::record_dir(&tag));
     let release = Release {
-        bundle_version: &bundle_version,
-        version: &version,
-        channel: tag.channel(),
+        build,
+        tag,
         pub_date: OffsetDateTime::now_utc()
             .format(&Rfc2822)
             .context("could not format the publication date")?,
-        page_url: update_feed::release_page_url(&tag),
         notes,
     };
-    let release_base = update_feed::release_url(&args.base_url, &tag);
-    let record_base = update_feed::record_url(&args.base_url, &tag);
 
     // Collect every record before writing any, so a bad delta leaves no
     // record half-written next to the others.
@@ -136,7 +127,6 @@ fn write_appcasts(args: &Args, private_key: &str) -> Result<()> {
         records.push((arch, record(&record_url, &release, arch, item), record_url));
     }
 
-    let output_dir = args.stage.join(update_feed::record_dir(&tag));
     fs_err::create_dir_all(&output_dir)
         .with_context(|| format!("could not create {}", output_dir.display()))?;
     for (arch, xml, record_url) in records {
@@ -147,11 +137,9 @@ fn write_appcasts(args: &Args, private_key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse a bundle version Sparkle would order wrongly. Its comparator
-/// (`SUStandardVersionComparator`) stops at the first `-`, so it reads
-/// `1.2.0-rc.1` as `1.2.0`: whoever took the pre-release would never be
-/// offered the final 1.2.0. A stable release's bundle version is
-/// `MAJOR.MINOR.PATCH`, and a beta's has a fourth numeric field.
+/// Sparkle's comparator (`SUStandardVersionComparator`) stops at the first `-`,
+/// so it reads `1.2.0-rc.1` as `1.2.0`: whoever took the pre-release would
+/// never be offered the final 1.2.0.
 fn ensure_sparkle_orders(bundle_version: &str, channel: UpdateChannel) -> Result<()> {
     let (parts, shape) = match channel {
         UpdateChannel::Stable => (3, "MAJOR.MINOR.PATCH"),
@@ -165,9 +153,9 @@ fn ensure_sparkle_orders(bundle_version: &str, channel: UpdateChannel) -> Result
     })
 }
 
-/// The key behind Sparkle's exported private key: base64 of the 32-byte
-/// Ed25519 seed. Sparkle 1's 96-byte export is an expanded key that no
-/// longer yields its seed; re-export it with Sparkle 2's `generate_keys -x`.
+/// `encoded` is base64 of the 32-byte Ed25519 seed. Sparkle 1's 96-byte export
+/// is an expanded key that no longer yields its seed; re-export it with Sparkle
+/// 2's `generate_keys -x`.
 fn signing_key(encoded: &str) -> Result<SparkleKey> {
     SparkleKey::from_base64(encoded).with_context(|| format!("{PRIVATE_KEY_ENV} is not usable"))
 }
@@ -178,11 +166,13 @@ fn file_name(path: &Path) -> Result<&str> {
         .with_context(|| format!("{} has no UTF-8 file name", path.display()))
 }
 
-/// The release DMG of every macOS architecture in `dist`, in [`MacArch`]
-/// order. Both are required: the publish gate guarantees them, and a feed
-/// left behind would keep offering that architecture the previous release.
-fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
-    let mut dmgs: Vec<(MacArch, PathBuf)> = Vec::new();
+/// Both architectures are required: the publish gate guarantees them, and a
+/// feed left behind would keep offering that architecture the previous release.
+fn release_dmgs(dist: &Path) -> Result<PerArch<PathBuf>> {
+    let mut dmgs: PerArch<Option<PathBuf>> = PerArch {
+        arm64: None,
+        x86_64: None,
+    };
     for entry in fs_err::read_dir(dist)
         .with_context(|| format!("could not read artifact directory {}", dist.display()))?
     {
@@ -194,7 +184,11 @@ fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
         else {
             continue;
         };
-        if let Some((_, other)) = dmgs.iter().find(|(seen, _)| *seen == arch) {
+        let slot = match arch {
+            MacArch::Arm64 => &mut dmgs.arm64,
+            MacArch::X86_64 => &mut dmgs.x86_64,
+        };
+        if let Some(other) = slot {
             bail!(
                 "two {} DMGs: {} and {}",
                 arch.as_str(),
@@ -202,25 +196,17 @@ fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
                 path.display()
             );
         }
-        dmgs.push((arch, path));
+        *slot = Some(path);
     }
-    for arch in MacArch::VARIANTS {
-        ensure!(
-            dmgs.iter().any(|(seen, _)| seen == arch),
-            "no {} DMG in {}",
-            arch.as_str(),
-            dist.display()
-        );
-    }
-    dmgs.sort_by_key(|(arch, _)| MacArch::VARIANTS.iter().position(|a| a == arch));
-    Ok(dmgs)
+    PerArch::try_from_fn(|arch| {
+        dmgs.get(arch)
+            .clone()
+            .with_context(|| format!("no {} DMG in {}", arch.as_str(), dist.display()))
+    })
 }
 
-/// The Sparkle deltas in `dist` that update to the DMG named `dmg`, in file
-/// name order. Each must carry the metadata `release sparkle-deltas` wrote
-/// next to it, be named for the version it updates from, and produce
-/// `bundle_version`: a delta to any other build would hand the app a bundle
-/// the feed does not describe.
+/// A delta to any build but `bundle_version` would hand the app a bundle the
+/// feed does not describe.
 fn release_deltas(dist: &Path, dmg: &str, bundle_version: &str) -> Result<Vec<SparkleDelta>> {
     let prefix = format!("{dmg}.");
     let mut paths = Vec::new();
@@ -261,19 +247,19 @@ fn release_deltas(dist: &Path, dmg: &str, bundle_version: &str) -> Result<Vec<Sp
         .collect()
 }
 
-/// The appcast item for `release`, offering `enclosure`.
-fn item(release: &Release<'_>, enclosure: Enclosure) -> AppcastItem {
-    let mut item = AppcastItem::new(release.bundle_version, enclosure)
-        .title(format!("OpenLogi {}", release.version))
+fn item(release: &Release, enclosure: Enclosure) -> AppcastItem {
+    let page_url = update_feed::release_page_url(&release.tag);
+    let mut item = AppcastItem::new(release.build.to_string(), enclosure)
+        .title(format!("OpenLogi {}", release.tag.version()))
         .pub_date(Some(release.pub_date.clone()))
-        .short_version(release.version)
+        .short_version(release.tag.version().to_string())
         .minimum_system_version(update_feed::MACOS_MINIMUM_OS_VERSION)
-        .link(&release.page_url)
-        .full_release_notes_link(&release.page_url);
+        .link(&page_url)
+        .full_release_notes_link(&page_url);
     // Sparkle offers an item without a channel to everyone, and one with a
     // channel only to apps that allow it.
-    if release.channel != update_feed::APPCAST_CHANNEL {
-        item = item.channel(release.channel.as_str());
+    if release.tag.channel() != update_feed::APPCAST_CHANNEL {
+        item = item.channel(release.tag.channel().as_str());
     }
     match &release.notes {
         Some(notes) => item.notes(ReleaseNotes::Markdown(notes.clone())),
@@ -281,13 +267,11 @@ fn item(release: &Release<'_>, enclosure: Enclosure) -> AppcastItem {
     }
 }
 
-/// `release`'s feed record for `arch`, at `record_url`: an appcast with the
-/// one item.
-fn record(record_url: &str, release: &Release<'_>, arch: MacArch, item: AppcastItem) -> String {
+fn record(record_url: &str, release: &Release, arch: MacArch, item: AppcastItem) -> String {
     Appcast::new("OpenLogi", record_url)
         .description(format!(
             "OpenLogi {} for {} (feed record)",
-            release.version,
+            release.tag.version(),
             arch.as_str()
         ))
         .item(item)

@@ -1,5 +1,3 @@
-//! Cross-asset schema, relationship, privacy, and replay verification.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -120,12 +118,8 @@ impl FixtureVerificationError {
 }
 
 impl FixtureManifest {
-    /// Verify a semantic profile and complete named cassette set against this ledger.
-    ///
-    /// Verification re-extracts every supported identity field, classifies its
-    /// value under the shared synthetic policy, and compares exact principal,
-    /// location, relationship, and count evidence. It trusts no capture audit or
-    /// sanitization declaration.
+    /// Trusts no capture audit or sanitization declaration: every supported
+    /// identity field is re-extracted from the assets.
     pub fn verify(
         &self,
         profile: &DeviceProfile,
@@ -255,15 +249,7 @@ impl<'a> LedgerIndex<'a> {
     ) -> Result<&str, FixtureError> {
         classify_synthetic_identity_bytes(kind, value)
             .map_err(|error| FixtureError::invalid("fixture verification", error.to_string()))?;
-        self.values
-            .get(&(kind, value.to_vec()))
-            .copied()
-            .ok_or_else(|| {
-                FixtureError::invalid(
-                    "fixture verification",
-                    format!("extra synthetic {kind:?} value not declared by the ledger"),
-                )
-            })
+        self.principal(kind, value)
     }
 
     fn resolve_profile(
@@ -273,8 +259,12 @@ impl<'a> LedgerIndex<'a> {
     ) -> Result<&str, FixtureError> {
         classify_synthetic_profile_identity(kind, value)
             .map_err(|error| FixtureError::invalid("fixture verification", error.to_string()))?;
+        self.principal(kind, value.as_bytes())
+    }
+
+    fn principal(&self, kind: SyntheticIdentityKind, value: &[u8]) -> Result<&str, FixtureError> {
         self.values
-            .get(&(kind, value.as_bytes().to_vec()))
+            .get(&(kind, value.to_vec()))
             .copied()
             .ok_or_else(|| {
                 FixtureError::invalid(
@@ -300,13 +290,13 @@ fn verify_profile<'a>(
     let mut seen_principals = BTreeSet::new();
     let mut receivers = BTreeMap::new();
     for inventory in &profile.inventories {
-        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_deref() {
+        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_ref() {
             let kind = if speaks_unifying_protocol(inventory.receiver.product_id) {
                 SyntheticIdentityKind::UnifyingReceiverRoute
             } else {
                 SyntheticIdentityKind::BoltReceiverUid
             };
-            let principal = ledger.resolve_profile(kind, identity)?;
+            let principal = ledger.resolve_profile(kind, identity.as_str())?;
             observe_profile(
                 observed,
                 principal,
@@ -369,23 +359,24 @@ fn verify_profile<'a>(
             SyntheticIdentityKind::RawHidProfileIdentity,
             ProfileIdentityField::RawHidAddressIdentity,
         );
-        if device.unit_id != [0; 4] {
-            observe_bytes_for_principal(
+        if device.unit_id.is_known() {
+            observe_for_principal(
                 observed,
-                ledger,
+                ledger.resolve_bytes(
+                    SyntheticIdentityKind::DeviceUnitId,
+                    device.unit_id.as_bytes(),
+                )?,
                 principal,
                 SyntheticIdentityKind::DeviceUnitId,
-                &device.unit_id,
                 ProfileIdentityField::DeviceUnitId,
             )?;
         }
         if let Some(serial) = device.serial_number.as_deref() {
-            observe_profile_for_principal(
+            observe_for_principal(
                 observed,
-                ledger,
+                ledger.resolve_profile(SyntheticIdentityKind::DeviceSerialNumber, serial)?,
                 principal,
                 SyntheticIdentityKind::DeviceSerialNumber,
-                serial,
                 ProfileIdentityField::DeviceSerialNumber,
             )?;
         }
@@ -408,23 +399,24 @@ fn observe_device_model(
     ledger: &LedgerIndex<'_>,
     observed: &mut BTreeMap<CountKey, u32>,
 ) -> Result<(), FixtureError> {
-    if model.unit_id != [0; 4] {
-        observe_bytes_for_principal(
+    if model.unit_id.is_known() {
+        observe_for_principal(
             observed,
-            ledger,
+            ledger.resolve_bytes(
+                SyntheticIdentityKind::DeviceUnitId,
+                model.unit_id.as_bytes(),
+            )?,
             principal,
             SyntheticIdentityKind::DeviceUnitId,
-            &model.unit_id,
             ProfileIdentityField::DeviceUnitId,
         )?;
     }
     if let Some(serial) = model.serial_number.as_deref() {
-        observe_profile_for_principal(
+        observe_for_principal(
             observed,
-            ledger,
+            ledger.resolve_profile(SyntheticIdentityKind::DeviceSerialNumber, serial)?,
             principal,
             SyntheticIdentityKind::DeviceSerialNumber,
-            serial,
             ProfileIdentityField::DeviceSerialNumber,
         )?;
     }
@@ -439,8 +431,10 @@ fn verify_setting_routes(
     for settings in &profile.settings {
         match &settings.route {
             DeviceRoute::Bolt { receiver_uid, .. } => {
-                let principal =
-                    ledger.resolve_profile(SyntheticIdentityKind::BoltReceiverUid, receiver_uid)?;
+                let principal = ledger.resolve_profile(
+                    SyntheticIdentityKind::BoltReceiverUid,
+                    receiver_uid.as_str(),
+                )?;
                 observe_profile(
                     observed,
                     principal,
@@ -449,8 +443,10 @@ fn verify_setting_routes(
                 );
             }
             DeviceRoute::Unifying { receiver_uid, .. } => {
-                let principal = ledger
-                    .resolve_profile(SyntheticIdentityKind::UnifyingReceiverRoute, receiver_uid)?;
+                let principal = ledger.resolve_profile(
+                    SyntheticIdentityKind::UnifyingReceiverRoute,
+                    receiver_uid.as_str(),
+                )?;
                 observe_profile(
                     observed,
                     principal,
@@ -648,33 +644,13 @@ fn require_device_route(
     }
 }
 
-fn observe_bytes_for_principal(
+fn observe_for_principal(
     observed: &mut BTreeMap<CountKey, u32>,
-    ledger: &LedgerIndex<'_>,
+    actual: &str,
     principal: &str,
     kind: SyntheticIdentityKind,
-    value: &[u8],
     field: ProfileIdentityField,
 ) -> Result<(), FixtureError> {
-    let actual = ledger.resolve_bytes(kind, value)?;
-    if actual != principal {
-        return invalid(format!(
-            "{kind:?} belongs to principal {actual}, not profile principal {principal}"
-        ));
-    }
-    observe_profile(observed, principal, kind, field);
-    Ok(())
-}
-
-fn observe_profile_for_principal(
-    observed: &mut BTreeMap<CountKey, u32>,
-    ledger: &LedgerIndex<'_>,
-    principal: &str,
-    kind: SyntheticIdentityKind,
-    value: &str,
-    field: ProfileIdentityField,
-) -> Result<(), FixtureError> {
-    let actual = ledger.resolve_profile(kind, value)?;
     if actual != principal {
         return invalid(format!(
             "{kind:?} belongs to principal {actual}, not profile principal {principal}"

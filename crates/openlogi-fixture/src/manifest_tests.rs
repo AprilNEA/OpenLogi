@@ -1,5 +1,4 @@
-//! Manifest and complete asset verification tests.
-
+use openlogi_core::device::UnitId;
 use openlogi_core::hid::DeviceRoute;
 
 use super::*;
@@ -64,10 +63,10 @@ fn verifier_rejects_real_values_wrong_principals_and_profile_route_mismatches() 
     let manifest = canonical_manifest();
 
     let mut real = canonical_profile();
-    real.inventories[0].receiver.unique_id = Some("ABCDEF0123456789".to_string());
+    real.inventories[0].receiver.unique_id = Some("ABCDEF0123456789".into());
     for settings in &mut real.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = "ABCDEF0123456789".to_string();
+            *receiver_uid = "ABCDEF0123456789".into();
         }
     }
     let error = manifest
@@ -123,7 +122,7 @@ fn verifier_rejects_missing_and_extra_occurrence_counts() {
         .model_info
         .as_mut()
         .expect("canonical mouse has model info")
-        .unit_id = [0; 4];
+        .unit_id = UnitId::UNKNOWN;
     let error = canonical_manifest()
         .verify(&missing, &[])
         .expect_err("missing profile occurrence must fail");
@@ -237,10 +236,10 @@ fn detailed_verifier_classifies_schema_relationship_privacy_and_replay_failures(
     assert_eq!(error.stage(), FixtureVerificationStage::Relationship);
 
     let mut privacy = canonical_profile();
-    privacy.inventories[0].receiver.unique_id = Some("REAL-RECEIVER-ID".to_string());
+    privacy.inventories[0].receiver.unique_id = Some("REAL-RECEIVER-ID".into());
     for settings in &mut privacy.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = "REAL-RECEIVER-ID".to_string();
+            *receiver_uid = "REAL-RECEIVER-ID".into();
         }
     }
     let error = canonical_manifest()
@@ -482,10 +481,10 @@ fn long(device: u8, feature: u8, function: u8, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
-    use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection};
+    use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostSlot};
 
     let slot = |index, name: Option<&str>| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -493,10 +492,18 @@ fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
         os: None,
     };
     let valid = EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![slot(0, Some("Computer 1")), slot(1, None)],
         can_rename: true,
     };
+    let encoded = serde_json::to_value(&valid).expect("fixture hosts serialize");
+    assert_eq!(encoded["current"], 0);
+    assert_eq!(encoded["slots"][0]["index"], 0);
+    assert_eq!(encoded["slots"][1]["index"], 1);
+    assert_eq!(
+        serde_json::from_value::<EasySwitchHosts>(encoded).unwrap(),
+        valid
+    );
     let with_hosts = |hosts: EasySwitchHosts| {
         let mut profile = canonical_profile();
         profile.inventories[0]
@@ -520,7 +527,7 @@ fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
     unordered.slots.swap(0, 1);
     cases.push((unordered, "numbered 0, 1, 2"));
     let mut current = valid.clone();
-    current.current = Some(2);
+    current.current = HostSlot::new(2);
     cases.push((current, "current slot"));
     let mut unpaired = valid.clone();
     unpaired.slots[1].name = Some("Ghost".into());
