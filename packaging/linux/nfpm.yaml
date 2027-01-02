@@ -115,7 +115,7 @@ overrides:
     depends:
       - dbus
       - fontconfig
-      - gcc-libs
+      - libgcc
       - glibc
       - libglvnd
       - libxcb
