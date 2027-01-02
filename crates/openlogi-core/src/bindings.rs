@@ -35,6 +35,11 @@ pub fn bindings_for(
 /// Unlike [`bindings_for`], this preserves threshold-based long presses. A
 /// sparse gesture map receives only its missing `Click` default so it keeps its
 /// gesture identity while retaining the same plain-click fallback.
+///
+/// A keypad grid slot that shows a live value
+/// ([`DeviceConfig::live_keys`](crate::config::DeviceConfig::live_keys))
+/// runs [`Action::ActivateLiveKey`] whatever it stores, and the keypad's
+/// paging buttons are seeded when they can adjust one.
 #[must_use]
 pub fn button_bindings_for(
     config: &Config,
@@ -51,7 +56,11 @@ pub fn button_bindings_for(
         .copied()
         .map(|button| (button, Binding::Single(default_binding_on(layout, button))))
         .collect();
-    if config_key.is_some_and(|key| config.device(key).keypad_pages > KeypadPage::FIRST) {
+    let device = config_key.map(|key| config.device(key));
+    if device.as_ref().is_some_and(|device| {
+        device.keypad_pages > KeypadPage::FIRST
+            || device.live_grid_keys().any(|(_, key)| key.is_adjustable())
+    }) {
         bindings.extend(keypad_paging_defaults());
     }
     for (button, mut binding) in stored {
@@ -61,14 +70,18 @@ pub fn button_bindings_for(
         }
         bindings.insert(button, binding);
     }
+    for (slot, _) in device.iter().flat_map(|device| device.live_grid_keys()) {
+        bindings.insert(slot, Binding::Single(Action::ActivateLiveKey(slot)));
+    }
     bindings
 }
 
-/// Seeded only once a device has more than one page — the page count is a
-/// per-device config fact, so no device kind or model stands in for it. With
-/// one page there is nothing to page through and the buttons stay native;
-/// seeding them for every device would make every keyboard look bound and
-/// start a capture session for it.
+/// Seeded only once a device has more than one page, or a live key whose
+/// value the paging buttons can adjust — both per-device
+/// config facts, so no device kind or model stands in for them. Otherwise
+/// there is nothing to page through and the buttons stay native; seeding them
+/// for every device would make every keyboard look bound and start a capture
+/// session for it.
 fn keypad_paging_defaults() -> [(ButtonId, Binding); 2] {
     let [left, right] = Cid::PAGING;
     [
@@ -666,11 +679,11 @@ mod tests {
         });
         assert!(
             !cfg.device(&ConfigKey::legacy_model("keypad"))
-                .keypad_page_binds(page(2))
+                .keypad_page_has_settings(page(2))
         );
         assert!(
             !cfg.device(&ConfigKey::legacy_model("unknown"))
-                .keypad_page_binds(page(1))
+                .keypad_page_has_settings(page(1))
         );
 
         cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
@@ -684,15 +697,180 @@ mod tests {
 
         assert!(
             cfg.device(&ConfigKey::legacy_model("keypad"))
-                .keypad_page_binds(page(2))
+                .keypad_page_has_settings(page(2))
         );
         assert!(
             cfg.device(&ConfigKey::legacy_model("keypad"))
-                .keypad_page_binds(page(3))
+                .keypad_page_has_settings(page(3))
         );
         assert!(
             !cfg.device(&ConfigKey::legacy_model("keypad"))
-                .keypad_page_binds(page(1))
+                .keypad_page_has_settings(page(1))
+        );
+    }
+
+    /// A page with no binding but a styled face or a live key still holds
+    /// what the user set: removing it drops them, so it asks first.
+    #[test]
+    fn removing_live_or_styled_page_requires_confirmation() {
+        use crate::binding::{GridKey, GridSlot};
+        use crate::config::{KeyFaceStyle, LiveKey, LiveSource};
+        let page = |number| KeypadPage::new(number).unwrap();
+        let keypad = ConfigKey::legacy_model("keypad");
+        let mut cfg = Config::default();
+        cfg.edit_device(&keypad, |device| {
+            device.set_keypad_pages(page(3));
+            device.set_key_face_in_profile(
+                slot(2, GridKey::Middle),
+                None,
+                Some(KeyFaceStyle {
+                    label: Some("Build".into()),
+                    ..KeyFaceStyle::default()
+                }),
+            );
+            device.live_keys.insert(
+                ButtonId::Grid(GridSlot {
+                    page: page(3),
+                    key: GridKey::TopLeft,
+                }),
+                LiveKey::new(LiveSource::Clock),
+            );
+        });
+
+        assert!(
+            cfg.device(&keypad).keypad_page_has_settings(page(2)),
+            "a styled face"
+        );
+        assert!(
+            cfg.device(&keypad).keypad_page_has_settings(page(3)),
+            "a live key"
+        );
+        assert!(!cfg.device(&keypad).keypad_page_has_settings(page(1)));
+    }
+
+    /// A live key's slot runs its activation whatever it stores, the paging
+    /// buttons are seeded only for a live key they can adjust, and a
+    /// `live_keys` entry under a button that is not an LCD key is ignored.
+    #[test]
+    fn a_live_key_runs_its_activation_and_seeds_the_paging_buttons_to_adjust_it() {
+        use crate::binding::{Cid, GridKey};
+        use crate::config::{LiveKey, LiveSource};
+        let keypad = ConfigKey::legacy_model("keypad");
+        let mut cfg = Config::default();
+        let middle = slot(1, GridKey::Middle);
+        cfg.edit_device(&keypad, |device| {
+            device
+                .bindings
+                .insert(middle, Binding::Single(Action::Copy));
+            for button in [middle, ButtonId::Back] {
+                device
+                    .live_keys
+                    .insert(button, LiveKey::new(LiveSource::Volume));
+            }
+        });
+        let [left, right] = Cid::PAGING;
+
+        let bindings = button_bindings_for(&cfg, Some(&keypad), None, None);
+
+        assert_eq!(
+            bindings[&middle],
+            Binding::Single(Action::ActivateLiveKey(middle))
+        );
+        assert_ne!(
+            bindings[&ButtonId::Back],
+            Binding::Single(Action::ActivateLiveKey(ButtonId::Back))
+        );
+        assert_eq!(
+            bindings[&ButtonId::Control(left)],
+            Binding::Single(Action::PreviousKeypadPage)
+        );
+        assert_eq!(
+            bindings[&ButtonId::Control(right)],
+            Binding::Single(Action::NextKeypadPage)
+        );
+
+        cfg.edit_device(&keypad, |device| {
+            device
+                .live_keys
+                .insert(middle, LiveKey::new(LiveSource::Clock));
+        });
+        let bindings = button_bindings_for(&cfg, Some(&keypad), None, None);
+        assert_eq!(
+            bindings[&middle],
+            Binding::Single(Action::ActivateLiveKey(middle))
+        );
+        for paging in Cid::PAGING {
+            assert_eq!(
+                bindings.get(&ButtonId::Control(paging)),
+                None,
+                "nothing to adjust: {paging:?} stays native"
+            );
+        }
+    }
+
+    /// Removing a page drops the key faces styled on it with its bindings,
+    /// in every app profile too, and a profile left with no face goes.
+    #[test]
+    fn shrinking_the_pages_drops_their_key_faces() {
+        use crate::binding::GridKey;
+        use crate::config::KeyFaceStyle;
+        let page = |number| KeypadPage::new(number).unwrap();
+        let keypad = ConfigKey::legacy_model("keypad");
+        let mut cfg = Config::default();
+        cfg.edit_device(&keypad, |device| device.set_keypad_pages(page(3)));
+        let labelled = |label: &str| {
+            Some(KeyFaceStyle {
+                label: Some(label.into()),
+                ..KeyFaceStyle::default()
+            })
+        };
+        cfg.edit_device(&keypad, |device| {
+            for (page, label) in [(1, "kept"), (3, "dropped")] {
+                let slot = slot(page, GridKey::TopLeft);
+                device.set_key_face_in_profile(slot, None, labelled(label));
+            }
+        });
+        let app_face = |app, page, label| {
+            Some(KeyFaceStyle {
+                image: Some(format!("/pictures/{label}.png").into()),
+                ..labelled(label).unwrap()
+            })
+            .map(|style| (app, slot(page, GridKey::TopLeft), style))
+        };
+        for (app, button, style) in [
+            app_face("com.example.kept", 1, "app-kept"),
+            app_face("com.example.kept", 3, "app-dropped"),
+            app_face("com.example.gone", 3, "gone"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            cfg.edit_device(&keypad, |device| {
+                device.set_key_face_in_profile(button, Some(&app.into()), Some(style));
+            });
+        }
+        assert!(cfg.device(&keypad).keypad_page_has_settings(page(3)));
+        assert_eq!(cfg.key_picture_paths().len(), 3);
+
+        cfg.edit_device(&keypad, |device| device.set_keypad_pages(page(2)));
+
+        assert!(
+            cfg.device(&keypad)
+                .key_faces
+                .contains_key(&slot(1, GridKey::TopLeft))
+        );
+        assert!(
+            !cfg.device(&keypad)
+                .key_faces
+                .contains_key(&slot(3, GridKey::TopLeft))
+        );
+        assert_eq!(
+            cfg.device(&keypad).app_profiles().collect::<Vec<_>>(),
+            [&"com.example.kept".into()]
+        );
+        assert_eq!(
+            cfg.key_picture_paths(),
+            [std::path::PathBuf::from("/pictures/app-kept.png")].into()
         );
     }
 

@@ -10,7 +10,8 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::{
-    Config, ConfigError, ConfigFile, ConfigKey, ConfigRevision, DisableKey, LinkSetting, SmartShift,
+    Config, ConfigError, ConfigFile, ConfigKey, ConfigRevision, DisableKey, KeyDisplayBrightness,
+    LinkSetting, SmartShift,
 };
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
@@ -81,6 +82,9 @@ pub enum DeviceSetting {
     KeepOsLayout(bool),
     /// [`DeviceConfig::report_rate`](super::DeviceConfig::report_rate).
     ReportRate(ReportRate),
+    /// A keypad's LCD brightness:
+    /// [`DeviceConfig::key_display_brightness`](super::DeviceConfig::key_display_brightness).
+    KeyDisplayBrightness(KeyDisplayBrightness),
     /// [`DeviceConfig::disabled_keys`](super::DeviceConfig::disabled_keys), from
     /// the mask the keyboard confirmed.
     DisabledKeys(DisableKeysMask),
@@ -167,6 +171,11 @@ impl DeviceEdit {
             }
             DeviceSetting::ReportRate(rate) => {
                 config.edit_device(key, |device| device.report_rate = Some(rate));
+            }
+            DeviceSetting::KeyDisplayBrightness(brightness) => {
+                config.edit_device(key, |device| {
+                    device.key_display_brightness = Some(brightness);
+                });
             }
             DeviceSetting::DisabledKeys(mask) => {
                 config.edit_device(key, |device| {

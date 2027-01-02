@@ -93,6 +93,8 @@ mod force_sensing;
 mod gaming_keys;
 mod host_switch;
 mod inventory;
+mod key_brightness;
+mod key_faces;
 mod light;
 mod lighting;
 mod load;
@@ -238,6 +240,7 @@ impl AppState {
             state.load_current::<openlogi_core::hid::PointerSpeed>(cx);
             state.load_current::<openlogi_core::hid::SidetoneLevel>(cx);
             state.load_current::<openlogi_core::hid::ForceSensingInfo>(cx);
+            state.load_current::<openlogi_core::config::KeyDisplayBrightness>(cx);
             state.load_current::<openlogi_core::hid::BacklightState>(cx);
             state.load_current::<openlogi_core::hid::EasySwitchHosts>(cx);
             state.load_current_disable_keys(cx);
@@ -529,18 +532,14 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .into_iter()
             .flat_map(move |key| {
-                self.config
-                    .device(key)
-                    .per_app_bindings
-                    .keys()
-                    .map(move |app| {
-                        let count = self
-                            .config
-                            .device(key)
-                            .per_app_overrides(app)
-                            .map_or(0, BTreeMap::len);
-                        (app, count)
-                    })
+                self.config.device(key).app_profiles().map(move |app| {
+                    let count = self
+                        .config
+                        .device(key)
+                        .per_app_overrides(app)
+                        .map_or(0, BTreeMap::len);
+                    (app, count)
+                })
             })
     }
 

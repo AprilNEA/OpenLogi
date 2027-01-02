@@ -47,6 +47,7 @@ mod fn_lock;
 mod force_sensing;
 mod haptic;
 mod hires_wheel;
+mod key_brightness;
 mod key_display;
 mod lighting;
 mod litra;
@@ -91,7 +92,11 @@ pub use hires_wheel::{
     get_scroll_wheel_mode, get_scroll_wheel_mode_on, set_scroll_resolution, set_wheel_mode,
     set_wheel_mode_on,
 };
-pub use key_display::{KeyDisplay, KeyImageJpeg, key_display_for, write_key_image_on};
+pub use key_brightness::{get_key_display_brightness_on, set_key_display_brightness_on};
+pub use key_display::{
+    KEY_IMAGE_DEADLINE, KEY_IMAGE_SINGLE_PACKET_MAX, KeyDisplay, KeyImageJpeg, KeyImageWrites,
+    key_display_for, write_key_image_on,
+};
 pub use lighting::{
     LightingMethod, LightingWrite, LitZone, RgbControlLease, ZoneWalkStep, release_rgb_control,
     set_keyboard_color_on, set_keyboard_color_with_on, walk_per_key_zones, walk_per_key_zones_on,
@@ -123,7 +128,7 @@ pub use smartshift::{
     set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
 };
 pub use unit_id::get_unit_id_on;
-pub(crate) use unit_id::unit_id;
+pub(crate) use unit_id::{device_information, unit_id};
 
 // commands_for_light_settings operates purely on openlogi_core config/device
 // types with no HID++ I/O, so it lives in `openlogi_core::hid::light`.
@@ -218,13 +223,32 @@ pub(crate) async fn write_whole_raw_report(
     report: &[u8],
     operation: HidppOperation,
 ) -> Result<(), WriteError> {
-    let written = channel
-        .write_raw_report(report)
-        .await
-        .map_err(|error| match error {
-            ChannelError::Timeout => WriteError::RequestTimedOut { operation },
-            other => WriteError::Hidpp(format!("{other:?}")),
-        })?;
+    whole_report_written(channel.write_raw_report(report).await, report, operation)
+}
+
+/// [`write_whole_raw_report`] for a task that holds the channel until the
+/// native write has ended ([`HidppChannel::write_raw_report_through`]).
+pub(crate) async fn write_whole_raw_report_through(
+    channel: &HidppChannel,
+    report: &[u8],
+    operation: HidppOperation,
+) -> Result<(), WriteError> {
+    whole_report_written(
+        channel.write_raw_report_through(report).await,
+        report,
+        operation,
+    )
+}
+
+fn whole_report_written(
+    written: Result<usize, ChannelError>,
+    report: &[u8],
+    operation: HidppOperation,
+) -> Result<(), WriteError> {
+    let written = written.map_err(|error| match error {
+        ChannelError::Timeout => WriteError::RequestTimedOut { operation },
+        other => WriteError::Hidpp(format!("{other:?}")),
+    })?;
     if written == report.len() {
         Ok(())
     } else {

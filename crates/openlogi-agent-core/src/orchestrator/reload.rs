@@ -11,8 +11,9 @@ use crate::pointer_speed::ReloadChange;
 
 use super::Orchestrator;
 use super::devices::{
-    assignments_changed, changed_follower_cookies, changed_force_sensing, config_keeps_os_layout,
-    configured_dpi, configured_fn_lock, newly_kept_os_layouts, pick_current,
+    assignments_changed, changed_follower_cookies, changed_force_sensing, changed_key_brightness,
+    config_keeps_os_layout, configured_dpi, configured_fn_lock, newly_kept_os_layouts,
+    pick_current,
 };
 use super::lights::{ConfigSource, LightWrite};
 
@@ -78,6 +79,7 @@ impl Orchestrator {
         self.rebuild();
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);
+        self.apply_changed_key_brightness(&previous);
         self.apply_changed_force_sensing(&previous);
         for dev in &self.devices {
             let was_enabled = dev
@@ -146,6 +148,17 @@ impl Orchestrator {
             if let Some(fn_lock) = fn_lock {
                 self.shared.write_fn_lock_in_background(&route, fn_lock);
             }
+        }
+    }
+
+    /// Push a changed display-key brightness to the online, enabled device
+    /// that measured `0x8040` — [`changed_key_brightness`] picks the writes.
+    /// An unrelated save writes nothing, as for
+    /// [`Self::apply_changed_fn_locks`].
+    fn apply_changed_key_brightness(&self, previous: &Config) {
+        for (route, brightness) in changed_key_brightness(previous, &self.config, &self.devices) {
+            self.shared
+                .write_key_brightness_in_background(&route, brightness);
         }
     }
 

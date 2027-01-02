@@ -17,6 +17,13 @@ const IDLE_RECOVERY_PERIOD: Duration = Duration::from_secs(30);
 
 const OBSERVER_RETRY_PERIOD: Duration = Duration::from_secs(2);
 
+/// How long "no foreground app" must hold before it is published. Between two
+/// windows a desktop may report that none is active — KWin does so on every
+/// switch, well under a millisecond before it names the next one — and
+/// publishing it would put the default bindings and key faces in front for
+/// that moment.
+const NO_APP_SETTLE: Duration = Duration::from_millis(50);
+
 fn next_idle_recovery_deadline(now: Instant) -> Instant {
     now + IDLE_RECOVERY_PERIOD
 }
@@ -133,7 +140,8 @@ fn spawn_native() -> mpsc::UnboundedReceiver<ForegroundUpdate> {
                     match native_rx.recv_timeout(timeout) {
                         Ok(()) => {
                             while native_rx.try_recv().is_ok() {}
-                            if !publish_current(&tx, &mut changes) {
+                            let current = settled(&native_rx, openlogi_hook::frontmost_application);
+                            if !publish(&tx, &mut changes, current) {
                                 return;
                             }
                             recovery_deadline = next_idle_recovery_deadline(Instant::now());
@@ -186,6 +194,26 @@ fn spawn_native() -> mpsc::UnboundedReceiver<ForegroundUpdate> {
     rx
 }
 
+/// The foreground app `read` answers after a native event, with "none" taken
+/// at its word only once it has held for [`NO_APP_SETTLE`].
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn settled(
+    native: &std::sync::mpsc::Receiver<()>,
+    mut read: impl FnMut() -> ForegroundUpdate,
+) -> ForegroundUpdate {
+    let deadline = Instant::now() + NO_APP_SETTLE;
+    loop {
+        let current = read();
+        if current.is_some()
+            || native
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_err()
+        {
+            return current;
+        }
+    }
+}
+
 fn publish_current(
     tx: &mpsc::UnboundedSender<ForegroundUpdate>,
     changes: &mut ForegroundChanges,
@@ -228,6 +256,30 @@ mod tests {
         assert!(!changes.observe(&Some(app("com.example.One"))));
         assert!(changes.observe(&Some(app("com.example.Two"))));
         assert!(changes.observe(&None));
+    }
+
+    /// KWin names no window between two windows and the next one right after:
+    /// only the next one is published, so its bindings and faces are never
+    /// preceded by the default ones.
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    fn no_app_between_two_windows_is_skipped() {
+        let (native, events) = std::sync::mpsc::sync_channel(1);
+        let mut reads = [None, Some(app("next"))].into_iter();
+
+        let settled = settled(&events, || {
+            let _ = native.try_send(());
+            reads.next().expect("a settled app is not read again")
+        });
+
+        assert_eq!(settled, Some(app("next")));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    fn no_app_that_holds_is_published() {
+        let (_native, events) = std::sync::mpsc::sync_channel(1);
+        assert_eq!(settled(&events, || None), None);
     }
 
     #[test]

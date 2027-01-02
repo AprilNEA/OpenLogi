@@ -19,6 +19,8 @@
 
 use std::fmt;
 
+use openlogi_device_registry::dialpad::find_dialpad;
+pub use openlogi_device_registry::dialpad::{DialpadDescriptor, DialpadKey, DialpadKeyPosition};
 pub use openlogi_device_registry::keypad::KeypadDescriptor;
 use openlogi_device_registry::keypad::find_keypad;
 pub use openlogi_device_registry::receiver::{
@@ -181,6 +183,28 @@ impl DeviceRoute {
         })
     }
 
+    /// The known dialpad this route reaches, or `None` for any other device.
+    ///
+    /// Only a direct route carries a product identity. A dialpad paired to a
+    /// receiver is named by its paired product IDs instead
+    /// ([`paired_dialpad`]). Everything that needs "is this that dialpad" —
+    /// which roller is the dial, where its keys sit — asks one of the two
+    /// rather than matching against the registry itself.
+    #[must_use]
+    pub fn dialpad(&self) -> Option<&'static DialpadDescriptor> {
+        let Self::Direct {
+            vendor_id,
+            product_id,
+        } = self
+        else {
+            return None;
+        };
+        find_dialpad(UsbId {
+            vendor: *vendor_id,
+            product: *product_id,
+        })
+    }
+
     /// Any receiver that does not speak the Unifying protocol — including future
     /// Bolt variants whose PID is not yet registered — defaults to
     /// [`DeviceRoute::Bolt`] so writes keep working rather than silently
@@ -218,6 +242,28 @@ impl DeviceRoute {
     }
 }
 
+/// The product IDs that may name a device paired to a receiver, whose route
+/// carries only a pairing slot: its wireless PID, then the model IDs it
+/// reports through HID++ `0x0003` (`DeviceModelInfo::model_ids`).
+///
+/// A Bolt device's wireless PID is its Bluetooth PID, so the registry entry
+/// that names a product on a direct route names it here too. An asleep slot
+/// has no wireless PID, and a slot whose probe failed has no model IDs, so
+/// either names the device alone. The inventory's kind and
+/// [`paired_dialpad`] both read this list, so a slot listed as a known
+/// product is also recognized as one.
+pub fn paired_product_ids(wpid: Option<u16>, model_ids: &[u16]) -> impl Iterator<Item = u16> + '_ {
+    wpid.into_iter().chain(model_ids.iter().copied())
+}
+
+/// The known dialpad a device paired to a receiver is, named by
+/// [`paired_product_ids`], or `None` for any other device.
+/// [`DeviceRoute::dialpad`] answers for a direct one.
+#[must_use]
+pub fn paired_dialpad(wpid: Option<u16>, model_ids: &[u16]) -> Option<&'static DialpadDescriptor> {
+    paired_product_ids(wpid, model_ids).find_map(|id| find_dialpad(UsbId::logitech(id)))
+}
+
 impl fmt::Display for DeviceRoute {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -249,7 +295,8 @@ mod tests {
     use crate::device::{DeviceInventory, ReceiverInfo};
 
     use super::{
-        DIRECT_DEVICE_INDEX, DeviceRoute, RECEIVERS, ReceiverProtocol, receiver_display_name,
+        DIRECT_DEVICE_INDEX, DeviceRoute, RECEIVERS, ReceiverProtocol, paired_dialpad,
+        receiver_display_name,
     };
 
     fn inv(product_id: u16, unique_id: Option<&str>) -> DeviceInventory {
@@ -341,6 +388,18 @@ mod tests {
             slot: 3,
         };
         assert_eq!(r.to_string(), "slot 3 on receiver AABBCC");
+    }
+
+    /// Awake, a paired dialpad's wireless PID names it even when its probe
+    /// read no model IDs; asleep, the model IDs it reported do.
+    #[test]
+    fn a_paired_dialpad_is_known_by_its_wireless_pid_or_its_model_ids() {
+        let name = |wpid, model_ids: &[u16]| paired_dialpad(wpid, model_ids).map(|d| d.name);
+        assert_eq!(name(Some(0xbc00), &[]), Some("MX Creative Dialpad"));
+        assert_eq!(name(None, &[0xbc00, 0, 0]), Some("MX Creative Dialpad"));
+        // An MX Master 3S, and a device that reports nothing.
+        assert_eq!(name(Some(0xb034), &[0xb034, 0, 0]), None);
+        assert_eq!(name(None, &[0, 0, 0]), None);
     }
 
     #[test]

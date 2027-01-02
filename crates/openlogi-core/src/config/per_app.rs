@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
+//! A profile's button overrides and key faces share its key and apply as one.
 
-use super::{Config, ConfigKey, DeviceConfig};
-use crate::app::{AppContext, AppId, AppProfileKey, overlay_for, profile_key_for};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Config, ConfigKey, DeviceConfig, KeyFaceStyle};
+use crate::app::{AppContext, AppId, AppProfileKey, profile_key_across};
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
@@ -15,8 +17,9 @@ impl Config {
     ) -> BTreeMap<ButtonId, Binding> {
         let device = self.device(device_key);
         let mut out = device.bindings.clone();
-        if let Some(bid) = app
-            && let Some(overlay) = overlay_for(&device.per_app_bindings, &self.apps, bid)
+        if let Some(overlay) = app
+            .and_then(|app| self.running_profile(device, app))
+            .and_then(|profile| device.per_app_bindings.get(profile))
         {
             for (k, v) in overlay {
                 out.insert(*k, Binding::Single(v.clone()));
@@ -60,23 +63,131 @@ impl DeviceConfig {
     }
 }
 
+impl DeviceConfig {
+    /// Every application key with a profile — button overrides, key faces, or
+    /// both — in key order.
+    pub fn app_profiles(&self) -> impl Iterator<Item = &AppProfileKey> {
+        let keys: BTreeSet<&AppProfileKey> = self
+            .per_app_bindings
+            .keys()
+            .chain(self.per_app_key_faces.keys())
+            .collect();
+        keys.into_iter()
+    }
+
+    /// Drop the whole profile for `app`: its button overrides and its key
+    /// faces. Returns whether there was one.
+    pub fn remove_app_profile(&mut self, app: &AppProfileKey) -> bool {
+        let bindings = self.per_app_bindings.remove(app).is_some();
+        let faces = self.per_app_key_faces.remove(app).is_some();
+        bindings || faces
+    }
+
+    /// The face the LCD key at grid `slot` shows under the profile keyed
+    /// exactly `profile` — the one an editor has open — or device-wide with
+    /// `None`. Decided as [`Config::key_face_in_front`] decides.
+    #[must_use]
+    pub fn key_face_in_profile(
+        &self,
+        slot: ButtonId,
+        profile: Option<&AppProfileKey>,
+    ) -> Option<&KeyFaceStyle> {
+        // A live key runs its activation and shows its value in every profile.
+        let Some(profile) = profile.filter(|_| !self.live_keys.contains_key(&slot)) else {
+            return self.key_faces.get(&slot);
+        };
+        if let Some(face) = self
+            .per_app_key_faces
+            .get(profile)
+            .and_then(|faces| faces.get(&slot))
+        {
+            return Some(face);
+        }
+        let rebound = self
+            .per_app_bindings
+            .get(profile)
+            .is_some_and(|overrides| overrides.contains_key(&slot));
+        (!rebound).then(|| self.key_faces.get(&slot)).flatten()
+    }
+
+    /// Store `style` as the face of the LCD key at grid `slot` under the
+    /// profile keyed exactly `profile`, or device-wide with `None`. A live key
+    /// has one face in every profile, so its face is always stored
+    /// device-wide. `None`, or a style that changes nothing, removes the
+    /// entry — under a profile the key then falls back as
+    /// [`Self::key_face_in_profile`] says — and prunes an emptied profile.
+    pub fn set_key_face_in_profile(
+        &mut self,
+        slot: ButtonId,
+        profile: Option<&AppProfileKey>,
+        style: Option<KeyFaceStyle>,
+    ) {
+        let live = self.live_keys.contains_key(&slot);
+        let faces = match profile.filter(|_| !live) {
+            Some(profile) => self.per_app_key_faces.entry(profile.clone()).or_default(),
+            None => &mut self.key_faces,
+        };
+        match style.filter(|style| !style.is_default()) {
+            Some(style) => faces.insert(slot, style),
+            None => faces.remove(&slot),
+        };
+        self.per_app_key_faces.retain(|_, faces| !faces.is_empty());
+    }
+}
+
 impl Config {
+    /// The face the LCD key at grid `slot` of `device_key` shows while `app`
+    /// is in front (`None`: no application known), under the profile whose
+    /// overrides [`Self::effective_bindings`] applies. `None` is the default
+    /// face: the icon of the action the key runs.
+    ///
+    /// A profile's own face for the key wins. A key whose action the profile
+    /// overrides without giving it a face shows that action's icon, not the
+    /// device-wide face, whose label names a different action. Every other
+    /// key, and a live key in every profile, shows the device-wide face.
+    #[must_use]
+    pub fn key_face_in_front(
+        &self,
+        device_key: &ConfigKey,
+        slot: ButtonId,
+        app: Option<&AppId>,
+    ) -> Option<&KeyFaceStyle> {
+        let device = self.device(device_key);
+        let profile = app.and_then(|app| self.running_profile(device, AppContext::Foreground(app)));
+        device.key_face_in_profile(slot, profile)
+    }
+
     /// Whether `device_key` has a non-empty overlay for the foreground app `app`.
     #[must_use]
     pub fn has_app_override(&self, device_key: &ConfigKey, app: &AppId) -> bool {
-        overlay_for(
-            &self.device(device_key).per_app_bindings,
-            &self.apps,
-            AppContext::Foreground(app),
-        )
-        .is_some_and(|overlay| !overlay.is_empty())
+        let device = self.device(device_key);
+        self.running_profile(device, AppContext::Foreground(app))
+            .and_then(|profile| device.per_app_bindings.get(profile))
+            .is_some_and(|overlay| !overlay.is_empty())
     }
 
-    /// Matched as [`Self::effective_bindings`] matches it; `None` when the global
-    /// bindings apply.
+    /// Matched across button overrides and key faces; `None` when the global
+    /// bindings and faces apply.
     #[must_use]
     pub fn app_profile_for(&self, device_key: &ConfigKey, app: &AppId) -> Option<&AppProfileKey> {
-        profile_key_for(&self.device(device_key).per_app_bindings, &self.apps, app)
+        self.running_profile(self.device(device_key), AppContext::Foreground(app))
+    }
+
+    /// The key of the one profile `device` runs `app` under: the most
+    /// specific key that holds its button overrides or its key faces. Both
+    /// halves are read from that profile alone, so a key it rebinds never
+    /// shows a face a less specific profile gave it for another action.
+    fn running_profile<'a>(
+        &self,
+        device: &'a DeviceConfig,
+        app: AppContext<'_>,
+    ) -> Option<&'a AppProfileKey> {
+        profile_key_across(
+            &device.per_app_bindings,
+            &device.per_app_key_faces,
+            &self.apps,
+            app,
+        )
     }
 
     /// A profile whose `app:` key names no defined alias could never apply, so
@@ -87,6 +198,7 @@ impl Config {
             device
                 .per_app_bindings
                 .keys()
+                .chain(device.per_app_key_faces.keys())
                 .chain(device.action_ring.per_app.keys())
                 .find(|key| self.apps.is_undefined_reference(key))
                 .map(|key| (device_key.as_str(), key.as_str()))

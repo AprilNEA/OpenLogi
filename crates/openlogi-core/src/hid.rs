@@ -42,8 +42,9 @@ pub use pairing::{Click, PairingError, PasskeyMethod, ReceiverSelector};
 pub use pointer_speed::PointerSpeed;
 pub use report_rate::{ReportRate, ReportRateInfo};
 pub use route::{
-    DIRECT_DEVICE_INDEX, DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, RECEIVERS,
-    ReceiverBrand, ReceiverDescriptor, ReceiverProtocol, UsbId, find_receiver, is_receiver_pid,
+    DIRECT_DEVICE_INDEX, DeviceRoute, DialpadDescriptor, DialpadKey, DialpadKeyPosition,
+    KeypadDescriptor, LOGITECH_VENDOR_ID, RECEIVERS, ReceiverBrand, ReceiverDescriptor,
+    ReceiverProtocol, UsbId, find_receiver, is_receiver_pid, paired_dialpad, paired_product_ids,
     receiver_display_name, speaks_unifying_protocol,
 };
 pub use scroll::{ScrollReportingTarget, ScrollWheelMode};

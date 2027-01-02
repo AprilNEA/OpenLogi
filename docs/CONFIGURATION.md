@@ -69,10 +69,13 @@ sync on.
 v12 also adds the microphone indicator settings. A v11 file without them loads
 with the indicator off.
 v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
+v14 adds the MX Creative Keypad's per-device `key_display_brightness`,
+`key_faces`, `per_app_key_faces` and `live_keys`. Older readers reject a v14
+header before parsing its fields. A v13 file loads with all four unset.
 
 ## Shape
 
-`schema_version` is required and currently `13`. `selected_device` is an
+`schema_version` is required and currently `14`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -518,6 +521,122 @@ be detected from a slot alone when neither snapshot provides distinguishing
 identity, and a direct keyboard without a nonzero unit ID counts as new when its
 identity changes.
 
+### MX Creative Console
+
+The MX Creative Keypad and the MX Creative Dialpad are configured on their Keys
+tab. Their bindings live in the device's `bindings` like any other key:
+
+- Keypad grid keys are `gridTopLeft` … `gridBottomRight` on page 1 and
+  `page2:gridTopLeft` … on later pages (`keypad_pages` is the page count). The
+  two keys under the grid turn the page.
+- The dialpad's four keys are its `0x1b04` controls. Its dial and roller are
+  `DialLeft`/`DialRight` and `RollerUp`/`RollerDown`. A direction runs its
+  binding once per step, or scrolls when bound to a scroll action. Binding
+  either direction takes that whole control from the device: the other
+  direction then does nothing until it is bound too. A control with no bound
+  direction stays native. A direction has no press to hold, so a custom
+  shortcut on it is always tapped. The device's `thumbwheel_sensitivity` (else the
+  app-wide one) sets how many steps a turn makes.
+- A single-page keypad keeps its two paging keys native unless it has a live
+  key (below) whose value they can adjust.
+
+The keypad's LCD keys have four more per-device settings:
+
+- `key_display_brightness`, `1` through `100` (percent of the range the keypad
+  reports, never its bottom value). The agent writes it when the keypad
+  connects and when it changes, and only to a keypad that reported HID++
+  `0x8040` — the app shows the control only then; absent leaves the panel as
+  it is. Of several quick changes, the newest is the level that stays. The
+  app's slider shows the level the keypad reads, writes it straight to the
+  keypad and saves it once the keypad reads it back; a level the keypad does
+  not take is noted beside the slider and not saved. While the keypad is
+  asleep or unplugged the app shows no slider and says why.
+  `openlogi api key-brightness --save` sets it from the command line.
+- `key_faces`, by grid key: how a key is drawn instead of its action's icon.
+
+  ```toml
+  [devices."unit:01020304".key_faces.gridTopLeft]
+  label = "Build\nall"
+  background = "1e3a8a"
+  color = "ffffff"
+  icon = true
+  symbol = { lucide = "hammer" }
+  ```
+
+  `label` takes up to two lines, `background`/`color`/`icon_color` are
+  `RRGGBB` hex without `#`, `gradient` replaces the background with two colours and a
+  `direction` (`vertical`, `horizontal` or `diagonal`), `image` is a picture
+  file drawn behind the label, `symbol` is `{ lucide = "<icon name>" }` or an
+  `{ emoji = "…" }`, and `icon` keeps the action's icon. A picture file
+  replaced at the same path is drawn again within two seconds. A key styled on a
+  page that `keypad_pages` later removes loses its style with its binding.
+- `per_app_key_faces`, by application and then grid key: the faces a key shows
+  while that application is in front, in the same form as `key_faces`. The
+  keys are those of `per_app_bindings` and match the application the same way
+  (see [Application aliases](#application-aliases)), so a key's label can
+  follow its per-app action.
+
+  ```toml
+  [devices."unit:01020304".per_app_key_faces."com.anthropic.claudefordesktop".gridBottomRight]
+  label = "Best\nPractices"
+  symbol = { lucide = "star" }
+
+  [devices."unit:01020304".per_app_key_faces."app:chrome".gridBottomRight]
+  label = "Next tab"
+  ```
+
+  A profile's `per_app_bindings` and `per_app_key_faces` under one key are one
+  profile: the application runs under the most specific key either of them
+  holds, and takes both its bindings and its faces from that profile alone.
+  A profile's own face wins. A key whose action the profile overrides in
+  `per_app_bindings` without a face of its own shows that action's icon, not
+  the `key_faces` label, which names a different action. Every other key
+  shows its `key_faces` entry. A live key shows one value in every
+  application, so it always uses its `key_faces` entry. With an app profile
+  open, the Keys tab's Appearance edits that profile's faces; Reset returns
+  the key to what the profile inherits. Removing the app profile removes its
+  faces with its bindings.
+- `live_keys`, by grid key: a key that shows a value instead of running a
+  binding.
+
+  ```toml
+  [devices."unit:01020304".live_keys.gridMiddle]
+  source = "Volume"
+  refresh_secs = 5
+  on_press = "MuteVolume"
+  ```
+
+  `source` is `"Volume"`, `"Clock"`, `{ Battery = "<device key>" }` or
+  `{ Command = "<shell command>" }`, whose first output line (or a JSON
+  object with `label` and `progress` 0–100) becomes the key's text and bar.
+  The key also says what the value is of: a battery source draws a battery
+  filled to its charge (red when low, with a bolt while charging) and the
+  device's name, and a volume source draws a speaker. The key's own
+  `key_faces` entry names any live value: its `symbol` replaces that icon, its
+  `label` stands under the value in place of the device's name, and
+  `icon = false` hides the icon. A clock shows the time alone.
+  A key is read every `refresh_secs` (1–3600) while its page is in view. A key
+  on another page is not read and keeps its last value; turning to its page
+  reads it at once when `refresh_secs` have passed meanwhile, and shows the
+  last value until the read ends. The command runs through the same shell as
+  `RunShellCommand`, for at most five seconds; a command still running is not
+  started again, at most four commands run at once, and a slow one delays no
+  other key. Changing a key's source drops the old source's value and reads
+  the new one within a second. What `on_press`, `decrement` or `increment`
+  changed is read without waiting for `refresh_secs`: as soon as a shell
+  command, AppleScript or workflow has ended, and 0.3 seconds after any other
+  action, which does not report its end. A change that shows up later still
+  appears with the next regular read. Pressing the key runs
+  `on_press`. A key with a `decrement` or `increment` (a volume source has
+  both by default) also becomes active for `timeout_secs` (2–300, default 10)
+  and is framed: meanwhile the two keys under the grid run `decrement` and
+  `increment` instead of turning the page, and a second press ends it without
+  running `on_press`. A key with neither, such as a switch, never becomes
+  active and runs `on_press` on every press. Volume is read on macOS and Linux only, so the app offers it
+  only there; a key set to it elsewhere shows `—`. Linux reads it with
+  `wpctl` (WirePlumber) or, where that fails, `pactl` (PulseAudio's tool);
+  without either the key shows `—`.
+
 ### Application aliases
 
 `[apps.<alias>]` names one application on every platform, so one per-app
@@ -542,8 +661,8 @@ windows = "exe:chrome.exe"
 Back = "PrevTab"
 ```
 
-A profile keyed `app:<alias>` in `per_app_bindings` or `action_ring.per_app`
-applies when the application in front has one of the alias's identifiers for
+A profile keyed `app:<alias>` in `per_app_bindings`, `per_app_key_faces` or
+`action_ring.per_app` applies when the application in front has one of the alias's identifiers for
 the running platform. On a platform the alias lists no identifier for, the
 profile stays in the file and does not apply.
 
@@ -555,7 +674,9 @@ The most specific key wins, in this order:
 4. the alias that lists `exe:<filename>`
 
 A key in the platform's own namespace therefore wins over an alias profile for
-the same application.
+the same application. A profile's `per_app_bindings` and `per_app_key_faces`
+share its key, so a key that holds only key faces wins the same way, and the
+application then runs the device-wide bindings.
 
 The config stops loading when an `app:` key names an alias that `[apps]` does
 not define. It also stops loading when two aliases list the same identifier

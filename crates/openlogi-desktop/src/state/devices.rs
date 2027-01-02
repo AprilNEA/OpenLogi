@@ -14,7 +14,8 @@ use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceKeyParts, DeviceStableId, PhysicalDeviceKey,
 };
 use openlogi_core::hid::{
-    DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand, find_receiver,
+    DeviceRoute, DialpadDescriptor, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand,
+    find_receiver, paired_dialpad,
 };
 use tracing::debug;
 
@@ -218,9 +219,36 @@ impl super::AppState {
     /// profiles.
     #[must_use]
     pub fn current_keypad(&self) -> Option<&'static KeypadDescriptor> {
+        self.current_route_identity(DeviceRoute::keypad)
+    }
+
+    /// The known dialpad the selected device is ([`DeviceRoute::dialpad`]),
+    /// or `None` for any other device. Like [`Self::current_keypad`], an
+    /// offline dialpad is still recognized through its saved links, so it
+    /// keeps its dial, roller, and keys while it sleeps. One paired to a
+    /// receiver has no product in its route or links: its wireless PID or the
+    /// model IDs it reported name it ([`paired_dialpad`]), as they name its
+    /// kind in the inventory.
+    #[must_use]
+    pub fn current_dialpad(&self) -> Option<&'static DialpadDescriptor> {
+        self.current_route_identity(DeviceRoute::dialpad)
+            .or_else(|| {
+                let record = self.current_record()?;
+                let model_ids = record
+                    .model_info
+                    .as_ref()
+                    .map_or(&[][..], |model| &model.model_ids[..]);
+                paired_dialpad(record.wpid, model_ids)
+            })
+    }
+
+    /// What `identify` says the selected device is: asked of its live route
+    /// online, or of the direct routes its saved entry's `links` record while
+    /// it is offline.
+    fn current_route_identity<T>(&self, identify: impl Fn(&DeviceRoute) -> Option<T>) -> Option<T> {
         let record = self.current_record()?;
         if let Some(route) = &record.route {
-            return route.keypad();
+            return identify(route);
         }
         self.config
             .devices
@@ -228,7 +256,7 @@ impl super::AppState {
             .links
             .keys()
             .filter_map(|key| DeviceStableId::direct_route_of_key(key))
-            .find_map(|route| route.keypad())
+            .find_map(|route| identify(&route))
     }
 
     /// Presentation only. After restart, only a sole recorded link is unambiguous:

@@ -34,6 +34,7 @@ pub mod standalone;
 use cache::{CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached};
 use channel_cache::ChannelCache;
 use events::{ChannelEventSubscriptions, EventNotifier, EventSubscriptionHandle};
+pub(crate) use features::went_unanswered;
 use persist::{ProbeCacheSnapshot, ProbeCacheStore};
 use probe::{NodeProbe, PassContext, ProbeResult, ProbeTimeouts, probe_one};
 #[cfg(test)]

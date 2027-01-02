@@ -59,7 +59,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Scroll(direction) => dispatch_scroll(direction),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
-        Effect::Script(script) => super::dispatch_script(script),
+        Effect::Script(script) => super::dispatch_script(script, || {}),
         Effect::Text(text) => super::text::dispatch(text),
         Effect::AgentSide => {
             tracing::debug!(
@@ -496,9 +496,14 @@ pub(super) fn run_apple_script(_src: &str) {
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
+    super::run_to_end(shell_command(cmd), "shell command");
+}
+
+/// The process that runs `cmd` through the platform shell.
+pub(super) fn shell_command(cmd: &str) -> std::process::Command {
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", cmd]);
-    super::run_to_end(command, "shell command");
+    command
 }
 
 /// `/dev/uinput` creation is synchronous, but udev, libinput, and the display

@@ -16,9 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
+use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey, Rotary};
 use openlogi_core::bindings::{GamingPress, gaming_press};
-use openlogi_core::config::{ConfigKey, GamingKeyMode};
+use openlogi_core::config::{ConfigKey, GamingKeyMode, ThumbwheelSensitivity};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
@@ -37,9 +37,11 @@ use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
 
-use rearm::{Failure, RearmPacing};
-
 mod rearm;
+mod rotary;
+
+use rearm::{Failure, RearmPacing};
+use rotary::{RotaryAccumulators, RotaryOutput};
 
 /// `wanted` and `grid` are not part of the hardware target. When a per-app
 /// profile binds a key the device-wide profile leaves native, the running
@@ -73,6 +75,12 @@ pub struct KeyboardSpec {
     pub gaming: GamingWanted,
     /// Applies only to a keyboard whose G-key row is taken.
     pub gaming_mode: GamingKeyMode,
+    /// A dialpad's rotary controls to divert, for exactly the ones with a
+    /// bound direction.
+    pub rotary: BTreeSet<Rotary>,
+    /// How many discrete steps (or how much scroll) a revolution of a rotary
+    /// control produces, relative to the default.
+    pub rotary_sensitivity: ThumbwheelSensitivity,
     /// Effective per-key immediate or threshold map (per-app overlay applied).
     pub bindings: BTreeMap<ButtonId, Binding>,
 }
@@ -101,6 +109,7 @@ struct KeyboardDispatchPlan {
     config_key: ConfigKey,
     bindings: BTreeMap<ButtonId, Binding>,
     gaming_mode: GamingKeyMode,
+    rotary_sensitivity: ThumbwheelSensitivity,
     keys: KeyboardWanted,
 }
 type RunningKeyboardSession =
@@ -132,6 +141,8 @@ struct KeyboardManagerState {
     /// reads it.
     keys: RouteKeys,
     profiles: GKeyProfiles,
+    /// Partial rotary steps per dialpad route.
+    rotary: HashMap<DeviceRoute, RotaryAccumulators>,
     /// A route's slot holds only what its session owes the firmware, never a
     /// restart deadline.
     rearm: RearmPacing,
@@ -187,8 +198,32 @@ fn dispatch_input(
     input: CapturedInput,
     bindings: &KeyboardDispatchPlan,
     dispatcher: &ActionDispatcher,
+    rotary: &mut RotaryAccumulators,
 ) {
     match input {
+        CapturedInput::Rotation { .. } => {
+            let Some((turn, action, output)) =
+                rotary.rotation(input, &bindings.bindings, bindings.rotary_sensitivity)
+            else {
+                return;
+            };
+            match output {
+                RotaryOutput::Idle => {}
+                // A diverted roller no longer scrolls by itself, and the
+                // keyboard plane has no smoothing runtime: post it directly.
+                RotaryOutput::Scroll(delta) => openlogi_inject::post_scroll(delta),
+                RotaryOutput::Fire(times) => {
+                    debug!(button = %turn.button, action = %action.label(), times, "dialpad rotary → action");
+                    for _ in 0..times {
+                        dispatcher.dispatch_pointer_action(
+                            &action,
+                            Some(&bindings.config_key),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
         CapturedInput::ButtonDown(button) => {
             let binding = bindings.bindings.get(&button);
             if let Some(binding) = binding {
@@ -293,10 +328,12 @@ fn wanted_sessions(
                     config_key: spec.config_key.clone(),
                     bindings: spec.bindings.clone(),
                     gaming_mode: spec.gaming_mode,
+                    rotary_sensitivity: spec.rotary_sensitivity,
                     keys: KeyboardWanted {
                         controls: spec.wanted.clone(),
                         grid: spec.grid.clone(),
                         gaming: spec.gaming.clone(),
+                        rotary: spec.rotary.clone(),
                     },
                 },
             )
@@ -436,6 +473,7 @@ impl KeyboardManagerState {
             dispatcher,
             keys: HashMap::new(),
             profiles: GKeyProfiles::default(),
+            rotary: HashMap::new(),
             rearm: RearmPacing::default(),
         }
     }
@@ -586,9 +624,13 @@ impl CaptureManager for KeyboardManagerState {
                     dispatch.gaming_mode,
                     input.input,
                 ) {
-                    Resolved::Dispatch(resolved) => {
-                        dispatch_input(running.id(), resolved, dispatch, &self.dispatcher);
-                    }
+                    Resolved::Dispatch(resolved) => dispatch_input(
+                        running.id(),
+                        resolved,
+                        dispatch,
+                        &self.dispatcher,
+                        self.rotary.entry(route.clone()).or_default(),
+                    ),
                     // G-keys held under the old profile would release as the
                     // new profile's: end them here instead. Other keys are
                     // bound the same in every profile and keep running.

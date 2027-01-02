@@ -33,6 +33,7 @@ use hook_retry::HookRetry;
 use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
+use openlogi_agent_core::live_keys::LiveAction;
 use openlogi_agent_core::observable::{HookState, ObservableState};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
@@ -50,6 +51,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::live_keys::LiveKeyWatcher;
 use crate::pairing::PairingManager;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
@@ -236,6 +238,7 @@ impl Wanted {
             observable,
             event_monitor,
             inputs,
+            live_keys,
             backlight_overlay,
             ring_haptics,
             pairing,
@@ -255,6 +258,7 @@ impl Wanted {
                 observable,
                 event_monitor,
                 inputs,
+                live_keys,
                 backlight_overlay,
                 ring_haptics,
                 pairing,
@@ -283,6 +287,7 @@ struct Running {
     observable: Arc<ObservableState>,
     event_monitor: Arc<EventMonitor>,
     inputs: InputServices,
+    live_keys: LiveKeyWatcher,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
     pairing: Arc<PairingManager>,
@@ -352,11 +357,24 @@ impl Armed {
                     }
                     ActionRequest::ActionsRingTriggerReleased => running.release_action_ring(),
                     ActionRequest::TurnKeypadPage { device_key, turn } => {
-                        running
+                        let adjust = running
                             .orchestrator
                             .lock()
                             .await
                             .turn_keypad_page(device_key.as_ref(), turn);
+                        if let Some(action) = adjust {
+                            running.run_live_action(action);
+                        }
+                    }
+                    ActionRequest::ActivateLiveKey { device_key, slot } => {
+                        let action = running.orchestrator.lock().await.press_live_key(
+                            device_key.as_ref(),
+                            slot,
+                            std::time::Instant::now(),
+                        );
+                        if let Some(action) = action {
+                            running.run_live_action(action);
+                        }
                     }
                     ActionRequest::SwitchHost { device_key, slot } => {
                         running
@@ -398,6 +416,16 @@ impl Armed {
 }
 
 impl Running {
+    /// Run what a live key's press or paging step asks for, and read the key
+    /// again once it shows.
+    fn run_live_action(&self, live: LiveAction) {
+        let end = self
+            .inputs
+            .dispatcher
+            .dispatch_watched(&live.action, Some(&live.key.0));
+        crate::live_keys::read_after(&self.orchestrator, live, end);
+    }
+
     /// The native callbacks have already been cleared — on macOS the tap thread
     /// disables its tap before it exits — so the interval before this check
     /// remains pass-through rather than suppressing input without a consumer.
@@ -763,7 +791,9 @@ impl Running {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     fn restart(&mut self, Replacement { path, retry }: Replacement) {
+        self.live_keys.stop_commands();
         let error = crate::binary_watch::replace_process(&path);
+        self.live_keys.resume_commands();
         warn!(%error, path = %path.display(), "exec of the updated agent failed — restoring the current image and retrying");
         self.restart_hidpp_watchers();
         let _ = retry.send(());
@@ -847,6 +877,7 @@ impl Running {
         shutdown::release_hook_and_exit(
             self.hook.take(),
             &mut self.inputs,
+            &self.live_keys,
             std::mem::take(&mut self.virtual_keyboard),
             reason,
             tray_guard,

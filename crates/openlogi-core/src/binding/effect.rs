@@ -277,7 +277,8 @@ impl Action {
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
-            | Action::HoldModifier(_) => Effect::AgentSide,
+            | Action::HoldModifier(_)
+            | Action::ActivateLiveKey(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll(ScrollDirection::Up),
             Action::ScrollDown => Effect::Scroll(ScrollDirection::Down),

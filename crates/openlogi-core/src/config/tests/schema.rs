@@ -144,6 +144,53 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
 }
 
+/// A v13 file has none of the keypad's LCD settings. It loads with them unset,
+/// a save stamps the current schema without writing the unset ones, and a set
+/// one survives the round trip.
+#[test]
+fn v13_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
+    const KEYPAD: &str = "unit:01020304";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 13\n[devices.\"unit:01020304\".bindings]\ngridTopLeft = \"Copy\"\n",
+    )
+    .expect("write v13 keypad config");
+
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load v13 keypad config");
+    assert_eq!(config.schema_version, SCHEMA_VERSION);
+    assert_eq!(
+        config
+            .device(&ConfigKey::legacy_model(KEYPAD))
+            .key_display_brightness,
+        None
+    );
+    file.save(&config).expect("save keypad config");
+    let mut saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    for field in ["key_display_brightness", "key_faces", "live_keys"] {
+        assert!(!saved.contains(field), "unset `{field}` was saved: {saved}");
+    }
+
+    saved.push_str(
+        "\n[devices.\"unit:01020304\".key_faces.gridTopLeft]\n\
+         label = \"Build\"\n",
+    );
+    fs::write(&path, saved).expect("add a key face");
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load console settings");
+    file.save(&config).expect("save console settings");
+    let reloaded = Config::load_from_path(&path).expect("reload console settings");
+    let faces = &reloaded.devices[KEYPAD].key_faces;
+    assert_eq!(
+        faces.values().next().and_then(|face| face.label.as_deref()),
+        Some("Build")
+    );
+}
+
 #[test]
 fn a_v12_file_keeps_its_settings_when_a_drag_hold_moves_it_to_the_current_schema() {
     use crate::binding::{DragHoldBinding, HeldDrag, WheelHoldBinding};

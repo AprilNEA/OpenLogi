@@ -33,6 +33,8 @@ udid = "udid"
 KEY_102ND = "KEY_102ND"
 
 [default.extend-words]
+# Lucide's icon name (`assets/lucide/astroid.svg`), not a misspelling.
+astroid = "astroid"
 # Technical terms and prefixes accepted in prose and compound identifiers.
 lod = "lod"
 mis = "mis"

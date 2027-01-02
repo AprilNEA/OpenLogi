@@ -5,6 +5,7 @@ devenv.local.yaml
 .direnv
 
 /target
+/target-*
 
 # Bytecode Python writes when the i18n scripts import each other.
 __pycache__/

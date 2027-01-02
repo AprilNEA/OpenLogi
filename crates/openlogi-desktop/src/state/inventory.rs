@@ -19,6 +19,13 @@ use super::load::Load;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// A device that came back answers anew, so its earlier refusals no longer
+    /// stand.
+    fn forget_refused_writes(&mut self, key: &ConfigKey) {
+        self.pointer.refused_pointer_speeds.remove(key);
+        self.pointer.refused_force_sensing.remove(key);
+    }
+
     /// Reads the UI's merged device list rather than only the latest live
     /// inventory, so a temporarily incomplete probe can still download art for a
     /// device restored from its persisted identity.
@@ -175,8 +182,8 @@ impl AppState {
                 self.revalidate_device_settings(key);
             }
             self.retry_failed_reads(key);
-            self.pointer.refused_pointer_speeds.remove(key);
-            self.pointer.refused_force_sensing.remove(key);
+            self.forget_refused_writes(key);
+            self.key_brightness_reconnected(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);

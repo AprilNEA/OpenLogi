@@ -2,17 +2,25 @@
 //! and show on its current page.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Instant;
 
 use openlogi_core::app::AppContext;
-use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
+use openlogi_core::binding::{
+    ActionRingIcon, Binding, ButtonId, GridKey, GridSlot, KeypadPage, ModeKey, Rotary,
+};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
-use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
+use openlogi_core::color::Rgb;
+use openlogi_core::config::{
+    Config, ConfigKey, GKeyOwner, GamingKeyMode, KeyFaceStyle, PictureRevisions,
+};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
 
+use crate::live_keys::{LiveAction, LiveGlyph, LiveValue, Paging};
 use crate::runtime::PageTurn;
-use crate::watchers::key_display::{KeyDisplaySpec, KeyFace};
+use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, KeyPicture, StyledFace};
 use crate::watchers::keyboard::KeyboardSpec;
 
 use super::{AgentDevice, Orchestrator};
@@ -106,6 +114,8 @@ impl Orchestrator {
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
                 gaming_mode: self.config.device(&chosen.dev.config_key).gaming_key_mode,
+                rotary: chosen.divert.rotary,
+                rotary_sensitivity: self.config.thumbwheel_sensitivity(&chosen.dev.config_key),
                 bindings: chosen.bindings,
             });
         }
@@ -140,11 +150,36 @@ impl Orchestrator {
     /// Move `device_key`'s keypad one page in `turn`'s direction, wrapping
     /// within its configured pages, and republish what its keys dispatch and
     /// show. A device with a single page (or no key) has nothing to turn.
-    pub fn turn_keypad_page(&mut self, device_key: Option<&ConfigKey>, turn: PageTurn) {
+    ///
+    /// While one of the keypad's live keys is active, the page keys adjust it
+    /// instead: the answer is the action to run then.
+    pub fn turn_keypad_page(
+        &mut self,
+        device_key: Option<&ConfigKey>,
+        turn: PageTurn,
+    ) -> Option<LiveAction> {
         let Some(key) = device_key else {
             debug!("keypad page turn without a device — ignored");
-            return;
+            return None;
         };
+        let live_keys = self.config.device(key).live_keys.clone();
+        let now = Instant::now();
+        // A key whose time is up loses its frame here, not only on the next
+        // watcher tick, and no longer takes the paging keys.
+        if self.live.expire(now) {
+            self.publish_device_runtime();
+        }
+        if let Paging::Adjust(action) =
+            self.live
+                .paging(key, turn, |slot| live_keys.get(slot).cloned(), now)
+        {
+            return action;
+        }
+        self.turn_page(key, turn);
+        None
+    }
+
+    fn turn_page(&mut self, key: &ConfigKey, turn: PageTurn) {
         let last = self.config.device(key).keypad_pages;
         if last == KeypadPage::FIRST {
             debug!(%key, "keypad page turn on a single-page device — ignored");
@@ -158,6 +193,7 @@ impl Orchestrator {
         info!(%key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
+        self.live_changed.notify_one();
     }
 
     /// Only a device whose panel the registry describes qualifies; no kind
@@ -173,9 +209,34 @@ impl Orchestrator {
                     &dev.config_key,
                     &self.foreground_key_bindings(&dev.config_key),
                 );
+                let page = self.keypad_page(&dev.config_key);
                 let faces = GridKey::ALL
                     .into_iter()
-                    .map(|key| (key, key_face(bindings.get(&ButtonId::grid(key)))))
+                    .map(|key| {
+                        let slot = ButtonId::Grid(GridSlot { page, key });
+                        let style = self.config.key_face_in_front(
+                            &dev.config_key,
+                            slot,
+                            self.current_app.as_ref(),
+                        );
+                        let live = self.config.device(&dev.config_key).live_keys.get(&slot);
+                        let face = if let Some(live) = live {
+                            let id = (dev.config_key.clone(), slot);
+                            live_face(
+                                style,
+                                self.live.value(&id),
+                                self.live_value_owner(&live.source),
+                                self.live.is_active(&id),
+                            )
+                        } else {
+                            key_face(
+                                bindings.get(&ButtonId::grid(key)),
+                                style,
+                                &self.picture_revisions,
+                            )
+                        };
+                        (key, face)
+                    })
                     .collect();
                 let generation = self.reapply.panel_generation(&route);
                 Some(KeyDisplaySpec {
@@ -204,11 +265,13 @@ struct KeyboardDivertSet {
     wanted: BTreeSet<ControlId>,
     reserved: Vec<u16>,
     grid: BTreeSet<GridKey>,
+    /// A dialpad's rotary controls with a stored direction binding.
+    rotary: BTreeSet<Rotary>,
 }
 
 impl KeyboardDivertSet {
     fn captures_nothing(&self) -> bool {
-        self.wanted.is_empty() && self.grid.is_empty()
+        self.wanted.is_empty() && self.grid.is_empty() && self.rotary.is_empty()
     }
 }
 
@@ -218,16 +281,86 @@ fn is_bound_key(binding: &Binding) -> bool {
     binding.key_action().is_some()
 }
 
-fn key_face(binding: Option<&Binding>) -> KeyFace {
-    binding
+/// A key the user styled ([`KeyFaceStyle`]) draws that style instead, with
+/// the action's icon only when the style asks for it.
+fn key_face(
+    binding: Option<&Binding>,
+    style: Option<&KeyFaceStyle>,
+    pictures: &PictureRevisions,
+) -> KeyFace {
+    let icon = binding
         .and_then(Binding::key_action)
-        .map_or(KeyFace::Blank, |action| {
-            KeyFace::Icon(ActionRingIcon::for_action(&action))
-        })
+        .map(|action| ActionRingIcon::for_action(&action));
+    let Some(style) = style.filter(|style| !style.is_default()) else {
+        return icon.map_or(KeyFace::Blank, KeyFace::Icon);
+    };
+    KeyFace::Styled(Arc::new(StyledFace {
+        icon: icon.filter(|_| style.icon),
+        label: style.trimmed_label().map(str::to_owned),
+        background: style.background.unwrap_or(Rgb::new(0, 0, 0)),
+        foreground: style.color.unwrap_or(Rgb::WHITE),
+        icon_color: style.icon_color.or(style.color).unwrap_or(Rgb::WHITE),
+        gradient: style.gradient,
+        image: style
+            .image
+            .as_deref()
+            .map(|path| KeyPicture::of(path, pictures)),
+        symbol: style.drawn_symbol(),
+        battery: None,
+        caption: None,
+        progress: None,
+        highlight: false,
+    }))
+}
+
+/// A live key's face: its value over the user's colours, and a frame while it
+/// is the active key. What the value is of stands above it, as the user's
+/// symbol or the value's own glyph — which the style can hide like an action's
+/// icon — and under it, as the user's label or `owner`. A percentage also has
+/// a bar, unless a battery already shows it.
+fn live_face(
+    style: Option<&KeyFaceStyle>,
+    value: Option<&LiveValue>,
+    owner: Option<String>,
+    active: bool,
+) -> KeyFace {
+    let glyph = value
+        .and_then(|value| value.glyph.as_ref())
+        .filter(|_| style.is_none_or(|style| style.icon));
+    let (battery, symbol) = match (style.and_then(KeyFaceStyle::drawn_symbol), glyph) {
+        (Some(chosen), _) => (None, Some(chosen)),
+        (None, Some(LiveGlyph::Battery(battery))) => (Some(*battery), None),
+        (None, Some(LiveGlyph::Symbol(symbol))) => (None, Some(symbol.clone())),
+        (None, None) => (None, None),
+    };
+    let accent = Rgb::new(0x6d, 0x5d, 0xfc);
+    KeyFace::Styled(Arc::new(StyledFace {
+        icon: None,
+        label: Some(value.map_or_else(|| "…".to_owned(), |value| value.label.clone())),
+        background: style
+            .and_then(|style| style.background)
+            .unwrap_or(Rgb::new(0x18, 0x1a, 0x22)),
+        foreground: style.and_then(|style| style.color).unwrap_or(Rgb::WHITE),
+        icon_color: style
+            .and_then(|style| style.icon_color.or(style.color))
+            .unwrap_or(accent),
+        gradient: style.and_then(|style| style.gradient),
+        image: None,
+        symbol,
+        battery,
+        caption: style
+            .and_then(KeyFaceStyle::trimmed_label)
+            .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+            .or(owner),
+        progress: value
+            .and_then(|value| value.progress)
+            .filter(|_| battery.is_none()),
+        highlight: active,
+    }))
 }
 
 /// A control is diverted whenever it is stored at all, even as
-/// [`Action::None`](openlogi_core::binding::Action::None) (which means
+/// [`openlogi_core::binding::Action::None`] (which means
 /// "suppress this key," not "leave native"):
 /// `button_bindings_for` seeds no default for a [`ButtonId::Control`], so
 /// presence here is always an explicit user choice (#1747). A keypad grid key
@@ -246,6 +379,12 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
             if is_bound_key(binding) {
                 set.grid.insert(slot.key);
             }
+            continue;
+        }
+        // A dialpad rotation direction diverts its whole roller; presence is
+        // an explicit choice, as for a control (no default is seeded).
+        if let Some(rotary) = Rotary::of(*button) {
+            set.rotary.insert(rotary);
             continue;
         }
         let Some(cid) = button.cid().map(openlogi_core::binding::Cid::raw) else {

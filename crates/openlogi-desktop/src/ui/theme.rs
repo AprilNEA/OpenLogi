@@ -469,6 +469,14 @@ pub fn accent_tint_hover() -> Hsla {
     accent().opacity(0.18)
 }
 
+/// The resting fill of the one item being configured among selectable
+/// ones — a key on the Keys tab while the pointer previews others with
+/// [`accent_tint`]: the depth of [`accent_tint_hover`], held without hover.
+#[must_use]
+pub fn accent_tint_configured() -> Hsla {
+    accent_tint_hover()
+}
+
 fn accent_tint_active() -> Hsla {
     accent().opacity(0.24)
 }

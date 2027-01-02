@@ -420,6 +420,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
             main_wheel: None,
             host: None,
             g_keys: None,
+            rollers: None,
         },
     )
     .expect("one diverted control should require restoration");
@@ -507,6 +508,7 @@ fn diverted_gesture(
             main_wheel: None,
             host: None,
             g_keys: None,
+            rollers: None,
         },
     )
     .expect("one diverted control should require restoration")
@@ -721,6 +723,7 @@ async fn replace_mid_restore(replies: bool) {
             main_wheel: None,
             host: None,
             g_keys: None,
+            rollers: None,
         },
     )
     .expect("one diverted control should require restoration");
@@ -792,6 +795,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
             main_wheel: None,
             host: None,
             g_keys: None,
+            rollers: None,
         },
     );
 
@@ -849,6 +853,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
             main_wheel: None,
             host: None,
             g_keys: None,
+            rollers: None,
         },
     );
     registry.replace_node(node.clone(), [sibling.clone()], channel.clone());

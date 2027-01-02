@@ -115,7 +115,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Media(MediaKey::MicrophoneMute) => microphone::toggle(),
         Effect::Media(key) => post_media_key(nx_key(key)),
         Effect::Native(native) => dispatch_native(native),
-        Effect::Script(script) => super::dispatch_script(script),
+        Effect::Script(script) => super::dispatch_script(script, || {}),
         Effect::Text(text) => type_text(text),
         Effect::AgentSide => {
             tracing::debug!(
@@ -271,9 +271,14 @@ pub(super) fn run_apple_script(src: &str) {
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
+    super::run_to_end(shell_command(cmd), "shell command");
+}
+
+/// The process that runs `cmd` through the platform shell.
+pub(super) fn shell_command(cmd: &str) -> std::process::Command {
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", cmd]);
-    super::run_to_end(command, "shell command");
+    command
 }
 
 /// Runs on the hook/gesture dispatch threads, which have no run loop to

@@ -91,31 +91,7 @@ pub(super) struct InvalidDrafts {
     pub command: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShortcutError {
-    Unrecognized,
-    /// Record cannot record Shift with a digit or symbol key (see
-    /// [`Recording::ShiftedSymbol`]). Typing the chord still works.
-    ///
-    /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
-    ShiftedSymbol,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ShortcutMode {
-    #[default]
-    Tap,
-    Hold,
-}
-
-impl ShortcutMode {
-    fn action(self, combo: openlogi_core::binding::KeyCombo) -> Action {
-        match self {
-            Self::Tap => Action::CustomShortcut(combo),
-            Self::Hold => Action::HoldShortcut(combo),
-        }
-    }
-}
+pub(super) use crate::features::binding_editor::{ShortcutError, ShortcutMode};
 
 pub(super) fn binding_inspector(
     data: BindingInspectorData<'_>,
@@ -1012,10 +988,6 @@ fn action_library(
 
 /// Makes the ring's custom action reachable from the plain per-button picker,
 /// not just the ring.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the editor lays out its mode, field and error rows inline"
-)]
 fn custom_shortcut_editor(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -1040,20 +1012,11 @@ fn custom_shortcut_editor(
         .child(editor_section(tr!("action_ring.custom_shortcut"), pal))
         .when(release == Release::Delivered, |editor| {
             editor.child(
-                h_flex()
-                    .gap_2()
-                    .child(shortcut_mode_button(
-                        id_prefix,
-                        picker,
-                        ShortcutMode::Tap,
-                        pal,
-                    ))
-                    .child(shortcut_mode_button(
-                        id_prefix,
-                        picker,
-                        ShortcutMode::Hold,
-                        pal,
-                    )),
+                h_flex().gap_2().flex_wrap().children(
+                    ShortcutMode::ALL
+                        .into_iter()
+                        .map(|option| shortcut_mode_button(id_prefix, picker, option, pal)),
+                ),
             )
         })
         .child(
@@ -1118,12 +1081,7 @@ fn custom_shortcut_editor(
                     .debug_selector(move || format!("{id_prefix}-custom-shortcut-error"))
                     .text_caption()
                     .text_color(pal.text_danger)
-                    .child(match error {
-                        ShortcutError::Unrecognized => {
-                            tr!("action_ring.custom_action_invalid_input")
-                        }
-                        ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
-                    }),
+                    .child(error.message()),
             )
         })
 }
@@ -1134,10 +1092,7 @@ fn shortcut_mode_button(
     option: ShortcutMode,
     pal: Palette,
 ) -> impl IntoElement {
-    let (id, label) = match option {
-        ShortcutMode::Tap => ("tap", tr!("actions.shortcut_tap")),
-        ShortcutMode::Hold => ("hold", tr!("actions.shortcut_hold")),
-    };
+    let (id, label) = (option.id(), option.label());
     let selected = picker.shortcut_mode == option;
     let view = picker.view.clone();
     control_button(format!("{id_prefix}-shortcut-{id}"))

@@ -6,6 +6,7 @@ use tracing::info;
 #[cfg(unix)]
 use tracing::warn;
 
+use crate::live_keys::LiveKeyWatcher;
 use crate::startup::InputServices;
 use crate::virtual_keyboard::VirtualKeyboard;
 
@@ -145,6 +146,7 @@ impl ShutdownSignals {
 pub(crate) fn release_hook_and_exit(
     hook: Option<Hook>,
     inputs: &mut InputServices,
+    live_keys: &LiveKeyWatcher,
     virtual_keyboard: VirtualKeyboard,
     reason: &str,
     _tray_guard: Option<oneshot::Sender<()>>,
@@ -152,6 +154,7 @@ pub(crate) fn release_hook_and_exit(
     info!(reason, "releasing the input hook and exiting");
     drop(hook);
     inputs.shutdown();
+    live_keys.stop_commands();
     virtual_keyboard.release();
     #[expect(
         clippy::exit,

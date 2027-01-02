@@ -1,0 +1,40 @@
+# Owner: openlogi_core::config::{PictureRevisions, Config::key_picture_paths}
+# — which files the key faces show, and which version of each was last read —
+# and PictureWatch, which reads them without one that hangs delaying the rest.
+id: core-key-picture-revision-owner
+language: rust
+severity: error
+message: PictureRevisions (openlogi-core config/key_face.rs) and Config::key_picture_paths (config/per_device.rs) decide which key pictures are watched and when one changed on disk; use them instead of collecting key-face pictures or versioning their files here, and follow the versions with PictureWatch rather than PictureRevisions::read.
+note: |
+  Only the agent versioned the pictures on keys, so a file replaced on disk
+  was redrawn on the keypad while the settings app kept showing the old
+  picture until it restarted. The agent and the app now read the same
+  versions of the same files. Both then read them in one blocking batch, so a
+  picture on a share that stopped answering kept every other replaced picture
+  from being seen; PictureWatch reads each on its own. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+  - xtask/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/key_face.rs
+  - crates/openlogi-core/src/config/key_face/watch.rs
+  - crates/openlogi-core/src/config/per_device.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    # A second file version for key pictures.
+    - kind: struct_item
+      has:
+        field: name
+        regex: '^(FileRevision|PictureRevisions)$'
+    # Gathering every face's picture by hand.
+    - pattern: $DEVICE.key_faces.values()
+    # A blocking batch outside a test.
+    - all:
+        - pattern: PictureRevisions::read($$$PATHS)
+        - not:
+            inside:
+              kind: mod_item
+              regex: '^mod tests\b'
+              stopBy: end

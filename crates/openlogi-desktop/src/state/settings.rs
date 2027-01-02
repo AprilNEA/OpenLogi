@@ -7,8 +7,8 @@ use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, ConfigKey, DeviceViewMode,
-    MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
-    UiScale, VerticalScrollSensitivity,
+    KeyDisplayBrightness, MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget,
+    ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -246,6 +246,13 @@ impl AppState {
         }
         self.persist_and_reload("device thumbwheel sensitivity");
         events
+    }
+
+    /// The keypad LCD brightness the user set for `key`, or `None` while
+    /// OpenLogi leaves the panel at whatever level it already shows.
+    #[must_use]
+    pub fn device_key_display_brightness(&self, key: &ConfigKey) -> Option<KeyDisplayBrightness> {
+        self.config.device(key).key_display_brightness
     }
 
     /// Devices without a per-device override follow it through the reloaded capture

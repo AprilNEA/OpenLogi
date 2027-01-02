@@ -17,9 +17,9 @@ use openlogi_core::app::ProcessId;
 use openlogi_core::binding::KeyboardUsage;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::Modifiers;
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::binding::WorkflowStep;
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton, Script};
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -33,6 +33,11 @@ pub(crate) use macos::{microphone_changed, microphone_muted};
 mod flick;
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
+
+mod shell_commands;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod shell_tree;
+pub use shell_commands::ShellCommands;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -360,22 +365,46 @@ fn parse_shortcut(text: &str) -> KeyCombo {
         .unwrap_or_else(|error| unreachable!("hardcoded shortcut table entry {text:?}: {error}"))
 }
 
+/// Run `script` as [`execute`] does and call `ended` once it has ended, for a
+/// caller that shows what it changed. Returns at once. `ended` is dropped
+/// uncalled when the script's thread panics.
+pub fn execute_script(script: Script<'_>, ended: impl FnOnce() + Send + 'static) {
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            dispatch_script(script, ended);
+        }
+        _ => {
+            tracing::warn!(?script, "scripts unsupported on this platform");
+            ended();
+        }
+    }
+}
+
 /// Off the caller's thread: a shell command, an AppleScript or a workflow can
 /// take seconds, and the caller is the input hook.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn dispatch_script(script: Script<'_>) {
+fn dispatch_script(script: Script<'_>, ended: impl FnOnce() + Send + 'static) {
     match script {
         Script::AppleScript(src) => {
             let src = src.to_string();
-            std::thread::spawn(move || platform::run_apple_script(&src));
+            std::thread::spawn(move || {
+                platform::run_apple_script(&src);
+                ended();
+            });
         }
         Script::ShellCommand(cmd) => {
             let cmd = cmd.to_string();
-            std::thread::spawn(move || platform::run_shell_command(&cmd));
+            std::thread::spawn(move || {
+                platform::run_shell_command(&cmd);
+                ended();
+            });
         }
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
-            std::thread::spawn(move || run_workflow(&steps));
+            std::thread::spawn(move || {
+                run_workflow(&steps);
+                ended();
+            });
         }
     }
 }
@@ -1260,6 +1289,122 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition};
     use super::{MouseButton, QuantizedScroll, ScrollQuantizer};
+
+    /// A command's output comes back with its quotes as the shell got them:
+    /// on Windows `cmd.exe` keeps the inner quotes of a JSON value.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn shell_output_answers_what_the_command_printed() {
+        use std::time::Duration;
+        #[cfg(windows)]
+        let cmd = r#"echo {"label":"OK","progress":42}"#;
+        #[cfg(not(windows))]
+        let cmd = r#"echo '{"label":"OK","progress":42}'"#;
+        let out = super::ShellCommands::default()
+            .output(cmd, Duration::from_secs(10), 4096)
+            .expect("the shell runs");
+        assert_eq!(out.trim(), r#"{"label":"OK","progress":42}"#);
+        let capped = super::ShellCommands::default()
+            .output("echo 0123456789", Duration::from_secs(10), 4)
+            .expect("runs");
+        assert_eq!(capped, "0123");
+    }
+
+    /// The command the app suggests for a live key runs in this shell and
+    /// prints the time: on Windows `cmd.exe` runs it, whose `date` would try to
+    /// set the date instead of printing one.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn the_suggested_live_key_command_prints_the_time() {
+        use std::time::Duration;
+        let command = openlogi_core::config::LiveSource::example_command();
+        let out = super::ShellCommands::default()
+            .output(command, Duration::from_secs(10), 4096)
+            .expect("the shell runs");
+        let line = out.lines().next().unwrap_or_default();
+        assert!(
+            shows_a_time(line),
+            "`{command}` printed {out:?}, not a time"
+        );
+    }
+
+    /// Whether `line` shows a time of day in some locale's short format: a
+    /// word of one or two digits, `:` or `.`, and two digits, with whatever
+    /// day-period marker the locale puts around it.
+    fn shows_a_time(line: &str) -> bool {
+        let digits = |text: &str| text.chars().all(|c| c.is_ascii_digit());
+        line.split_whitespace().any(|word| {
+            word.split_once([':', '.']).is_some_and(|(hours, minutes)| {
+                (1..=2).contains(&hours.len())
+                    && minutes.len() == 2
+                    && digits(hours)
+                    && digits(minutes)
+            })
+        })
+    }
+
+    /// `time /t` prints the locale's short time: a 24-hour or a 12-hour clock,
+    /// a day-period marker before or after it, `:` or `.` between hours and
+    /// minutes. Each is a time; `cmd.exe`'s refusal to set a date is not.
+    #[test]
+    fn a_time_in_any_short_format_counts() {
+        for time in [
+            "14:23",
+            "9:05",
+            "02:23 PM",
+            "2:23 PM",
+            "14.23",
+            "오후 2:23",
+            "14:23\r",
+        ] {
+            assert!(shows_a_time(time), "{time:?} is a time");
+        }
+        for other in [
+            "",
+            "Eingegebenes Datum kann nicht übernommen werden.",
+            "The system cannot accept the date entered.",
+            "1:2",
+            "123:45",
+            "14:2x",
+        ] {
+            assert!(!shows_a_time(other), "{other:?} is not a time");
+        }
+    }
+
+    /// A command that leaves a child running in the background with its
+    /// output still open answers at once: the child ends with the shell.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn shell_output_ends_what_the_command_left_running() {
+        use std::time::{Duration, Instant};
+        #[cfg(windows)]
+        let cmd = "start /b ping -n 30 127.0.0.1 & echo done";
+        #[cfg(not(windows))]
+        let cmd = "sleep 30 & echo done";
+        let started = Instant::now();
+        let out = super::ShellCommands::default()
+            .output(cmd, Duration::from_secs(20), 4096)
+            .expect("the shell finishes before its timeout");
+        assert!(out.contains("done"), "{out}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A command that outlives its timeout is killed and answers nothing.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn shell_output_gives_up_on_a_command_past_its_timeout() {
+        use std::time::{Duration, Instant};
+        #[cfg(windows)]
+        let cmd = "ping -n 30 127.0.0.1 >nul";
+        #[cfg(not(windows))]
+        let cmd = "sleep 30";
+        let started = Instant::now();
+        assert_eq!(
+            super::ShellCommands::default().output(cmd, Duration::from_millis(300), 4096),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     /// Eight eighth-ticks must total exactly one Windows/Linux wheel detent (120
     /// raw units). This is deterministic model data, not a hardware capture.

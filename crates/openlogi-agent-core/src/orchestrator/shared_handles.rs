@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, KeyDisplayBrightness};
 use openlogi_core::device::UnitId;
 use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
@@ -104,6 +104,7 @@ pub(super) struct WriteOrders {
     force_sensing: WriteOrder,
     sidetone: WriteOrder,
     backlight: WriteOrder,
+    key_brightness: WriteOrder,
     host_name: WriteOrder,
     pub(super) host_switch: WriteOrder,
     pub(super) follower_cookies: WriteOrder,
@@ -379,6 +380,34 @@ impl SharedHandles {
             .await
     }
 
+    /// Write `brightness` to the display keys of the device at `route` and
+    /// return the brightness it reads back. Ordered with the config-reload
+    /// and reconnect writes of the same keypad: when a newer brightness write
+    /// for the device is requested before this one gets its turn, this one
+    /// writes nothing and answers [`WriteError::WriteSuperseded`], so its
+    /// caller saves nothing — even a reading that happens to match — and the
+    /// newer write decides the level. Waiting for the turn does not count
+    /// against the write's deadline.
+    pub async fn set_key_brightness(
+        &self,
+        route: &DeviceRoute,
+        brightness: KeyDisplayBrightness,
+    ) -> Result<KeyDisplayBrightness, WriteError> {
+        let ticket = self.write_orders.key_brightness.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteKeyBrightness,
+                &ticket,
+                |c| async move { openlogi_hid::set_key_display_brightness_on(&c, brightness).await },
+                |_| async {
+                    Err(WriteError::WriteSuperseded {
+                        operation: HidppOperation::WriteKeyBrightness,
+                    })
+                },
+            )
+            .await
+    }
+
     /// A write superseded before its turn reads the headset instead of writing a
     /// level that is about to be replaced.
     pub async fn set_sidetone(
@@ -577,6 +606,22 @@ impl SharedHandles {
                 .invalidating_settings(&self.observable),
             self.write_orders.fn_lock.request(route),
             fn_lock,
+        );
+    }
+
+    /// Write a keypad's LCD brightness without waiting, for the config-reload
+    /// and reconnect paths. The ticket is taken here, when the change is
+    /// accepted, so of two saves in quick succession the newer one is the
+    /// level the keypad keeps.
+    pub(super) fn write_key_brightness_in_background(
+        &self,
+        route: &DeviceRoute,
+        brightness: KeyDisplayBrightness,
+    ) {
+        crate::hardware::write_key_brightness_in_background(
+            self.device(route),
+            self.write_orders.key_brightness.request(route),
+            brightness,
         );
     }
 

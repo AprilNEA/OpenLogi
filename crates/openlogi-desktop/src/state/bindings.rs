@@ -325,12 +325,13 @@ impl AppState {
         .collect()
     }
 
-    /// In any profile: what removing that page would drop.
+    /// A binding in any profile, a styled face or a live key: what removing that
+    /// page would drop.
     #[must_use]
-    pub fn current_keypad_page_binds(&self, page: KeypadPage) -> bool {
+    pub fn current_keypad_page_has_settings(&self, page: KeypadPage) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| self.config.device(key).keypad_page_binds(page))
+            .is_some_and(|key| self.config.device(key).keypad_page_has_settings(page))
     }
 
     /// Shrinking drops the removed pages' grid bindings (see
@@ -509,12 +510,11 @@ impl AppState {
     /// both editor selections intact.
     pub fn remove_all_app_profiles(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
         let changed = self.config.edit(|config| {
-            let Some(device) = config.devices.get_mut(key.as_str()) else {
-                return false;
-            };
-            let buttons = device.per_app_bindings.remove(app).is_some();
-            let ring = device.action_ring.per_app.remove(app).is_some();
-            buttons || ring
+            config.edit_device(key, |device| {
+                let buttons = device.remove_app_profile(app);
+                let ring = device.action_ring.per_app.remove(app).is_some();
+                buttons || ring
+            })
         });
         if changed && !self.persist_and_reload("all application profiles") {
             return StateEvent::BindingsChanged(key.clone()).into();
@@ -542,14 +542,17 @@ impl AppState {
     }
 
     fn clear_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
-        if !self.config.device(key).per_app_bindings.contains_key(app) {
+        if !self
+            .config
+            .device(key)
+            .app_profiles()
+            .any(|candidate| candidate == app)
+        {
             // An application selected but never edited is window-local only.
             return true;
         }
         self.config.edit(|config| {
-            config.edit_device(key, |device| {
-                device.per_app_bindings.remove(app);
-            });
+            config.edit_device(key, |device| device.remove_app_profile(app));
         });
         let saved = self.persist_and_reload("per-app profile");
         self.refresh_binding_projections();

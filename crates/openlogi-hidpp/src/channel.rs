@@ -50,6 +50,7 @@ pub use message::{
     is_hidpp_report_id,
 };
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
+pub use pending::RequestPause;
 pub use raw::{HidppReportSupport, RawHidChannel};
 
 use message::CorrelationKey;
@@ -628,6 +629,21 @@ impl HidppChannel {
             .map_err(ChannelError::Implementation)
     }
 
+    /// Keep every request that awaits a reply off the wire until the returned
+    /// guard drops. The guard is handed out once the requests already in
+    /// flight have been answered or abandoned.
+    ///
+    /// This is for a raw transaction that a device cannot take while it is
+    /// still answering HID++. The MX Creative Keypad drops a request that is
+    /// in flight when an image report arrives, and can restart seconds later.
+    ///
+    /// A request parked by the pause still counts against its own timeout.
+    /// The holder must not send a request on this channel itself: it would
+    /// wait for its own guard. [`Self::send_and_forget`] is not held back.
+    pub async fn pause_requests(&self) -> RequestPause {
+        RequestPause::acquire(Arc::clone(&self.pending_messages)).await
+    }
+
     /// Reports must contain `1..=4095` bytes, including their report ID. This is
     /// intended for report widths that [`HidppMessage`] cannot represent: the
     /// 64-byte `0x12` lighting frame, and the keypad's 4095-byte `0x14` image
@@ -643,6 +659,19 @@ impl HidppChannel {
         report: &[u8],
         timeout: Duration,
     ) -> Result<usize, ChannelError> {
+        let mut write = std::pin::pin!(self.write_raw_report_through(report).fuse());
+        select! {
+            result = write => result,
+            () = futures_timer::Delay::new(timeout).fuse() => Err(ChannelError::Timeout),
+        }
+    }
+
+    /// [`Self::write_raw_report`] without its timeout, for an owner that must
+    /// know the native write has ended before it lets other traffic go. The
+    /// contract of [`Self::send_write_through`] applies: the caller must drive
+    /// this future to completion, and requester deadlines belong outside the
+    /// task that owns it.
+    pub async fn write_raw_report_through(&self, report: &[u8]) -> Result<usize, ChannelError> {
         if !(1..=MAX_RAW_WRITE_LENGTH).contains(&report.len()) {
             return Err(ChannelError::InvalidRawReportLength(report.len()));
         }
@@ -653,11 +682,10 @@ impl HidppChannel {
                 report,
             }
         });
-        let mut write = std::pin::pin!(self.raw_channel.write_report(report).fuse());
-        select! {
-            result = write => result.map_err(ChannelError::Implementation),
-            () = futures_timer::Delay::new(timeout).fuse() => Err(ChannelError::Timeout),
-        }
+        self.raw_channel
+            .write_report(report)
+            .await
+            .map_err(ChannelError::Implementation)
     }
 
     /// Registers a listener for every incoming message and returns its handle.

@@ -415,7 +415,7 @@ pub(super) fn write_value<T>(lock: &RwLock<T>, value: T, name: &str) {
     }
 }
 
-fn publish_arc_if_changed<T: PartialEq>(publication: &watch::Sender<Arc<T>>, value: T) {
+pub(super) fn publish_arc_if_changed<T: PartialEq>(publication: &watch::Sender<Arc<T>>, value: T) {
     publication.send_if_modified(|current| {
         if current.as_ref() == &value {
             return false;

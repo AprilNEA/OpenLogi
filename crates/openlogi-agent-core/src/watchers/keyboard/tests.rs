@@ -25,6 +25,8 @@ fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
         grid: dispatch(Action::MissionControl).keys.grid,
         gaming: GamingWanted::default(),
         gaming_mode: GamingKeyMode::default(),
+        rotary: std::collections::BTreeSet::new(),
+        rotary_sensitivity: openlogi_core::config::ThumbwheelSensitivity::DEFAULT,
         bindings: dispatch(Action::MissionControl).bindings,
     }
 }
@@ -45,10 +47,12 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
         config_key: ConfigKey::legacy_model("keyboard-a"),
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
         gaming_mode: GamingKeyMode::default(),
+        rotary_sensitivity: openlogi_core::config::ThumbwheelSensitivity::DEFAULT,
         keys: KeyboardWanted {
             controls: BTreeSet::from([ControlId(0x00d4)]),
             grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
+            rotary: std::collections::BTreeSet::new(),
         },
     }
 }

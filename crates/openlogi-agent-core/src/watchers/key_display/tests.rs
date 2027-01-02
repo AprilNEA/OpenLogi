@@ -47,7 +47,7 @@ fn first_key(spec: &KeyDisplaySpec) -> Paint<'_> {
     Paint {
         spec,
         key: *key,
-        face: *face,
+        face: face.clone(),
     }
 }
 
@@ -166,12 +166,12 @@ fn panels_are_tracked_independently() {
 fn identical_faces_render_once() {
     let mut tiles = Tiles::default();
     let face = KeyFace::Icon(ActionRingIcon::Copy);
-    let first = tiles.get(face, 118).unwrap();
-    let second = tiles.get(face, 118).unwrap();
+    let first = tiles.get(&face, 118, None).unwrap();
+    let second = tiles.get(&face, 118, None).unwrap();
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(
         &first,
-        &tiles.get(KeyFace::Blank, 118).unwrap()
+        &tiles.get(&KeyFace::Blank, 118, None).unwrap()
     ));
 }
 
@@ -311,4 +311,214 @@ fn a_key_whose_write_failed_is_repainted_even_when_its_old_face_returns() {
 
     assert!(painted.plan(&copy, now + RETRY_DELAY).is_empty());
     assert_eq!(painted.next_retry(), None);
+}
+/// Every new value of a live key is a new face; the tile cache stays bounded
+/// however many it has seen.
+#[test]
+fn the_tile_cache_stays_bounded_as_live_values_change() {
+    use super::render::StyledFace;
+    use openlogi_core::color::Rgb;
+    let mut tiles = Tiles::default();
+    for value in 0..(MAX_TILES + 40) {
+        let face = KeyFace::Styled(Arc::new(StyledFace {
+            icon: None,
+            label: Some(value.to_string()),
+            background: Rgb::new(0, 0, 0),
+            foreground: Rgb::WHITE,
+            icon_color: Rgb::WHITE,
+            gradient: None,
+            image: None,
+            symbol: None,
+            battery: None,
+            caption: None,
+            progress: None,
+            highlight: false,
+        }));
+        tiles.get(&face, 32, None).expect("a label renders");
+        assert!(tiles.rendered.len() <= MAX_TILES);
+    }
+}
+
+fn device_access() -> (impl Sized, DeviceAccess) {
+    let (io, device_io) = openlogi_hid::device_io_channel();
+    let access = DeviceAccess {
+        device_io,
+        ..crate::test_support::device_access()
+    };
+    (io, access)
+}
+
+/// Faces that were replaced while a panel is painted are not sent any more;
+/// the key already written counts as painted, and the rest stay to do.
+#[tokio::test]
+async fn outdated_faces_are_not_painted_to_the_end() {
+    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_hid::KEY_IMAGE_DEADLINE;
+
+    let (_io, access) = device_access();
+    let route = keypad(0xc354);
+    let (_, reports) = publish_scripted_channel(
+        &access.registry,
+        "outdated-keypad",
+        route.clone(),
+        |request| {
+            (request.first() == Some(&0x14)).then(|| {
+                let mut ack = vec![0u8; 32];
+                ack[..7].copy_from_slice(&[0x13, 0xff, 0x02, 0x2b, 0xc1, 0x00, 0x01]);
+                ack
+            })
+        },
+    )
+    .await;
+    let specs = [spec(route, 0, &[])];
+    let mut painted = Painted::default();
+    let mut tiles = Tiles::default();
+    let writes = KeyImageWrites::default();
+
+    let pending = painted.plan(&specs, Instant::now());
+    tokio::time::timeout(
+        KEY_IMAGE_DEADLINE * 2,
+        paint_all(
+            &pending,
+            &mut painted,
+            (&mut tiles, &Pictures::default()),
+            &access,
+            &writes,
+            || true,
+        ),
+    )
+    .await
+    .expect("painting one key ends within its deadline");
+
+    let images = reports
+        .written_reports()
+        .into_iter()
+        .filter(|report| report.first() == Some(&0x14))
+        .count();
+    assert_eq!(images, 1);
+    assert_eq!(
+        keys(&painted.plan(&specs, Instant::now())),
+        GridKey::ALL[1..]
+    );
+}
+
+/// The watcher's write outlasts every step of an image, so it counts one as
+/// failed only once its deadline has passed. If a packet is still being
+/// written then, the image keeps the request pause, and the retry sends
+/// nothing until the write has ended.
+#[tokio::test(start_paused = true)]
+async fn image_deadline_covers_pause_write_and_ack() {
+    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_fixture::RequestMatch;
+    use openlogi_hid::KEY_IMAGE_DEADLINE;
+
+    use crate::hardware::WRITE_TIMEOUT;
+
+    assert!(
+        KEY_IMAGE_DEADLINE < WRITE_TIMEOUT,
+        "an image may take {KEY_IMAGE_DEADLINE:?}, its caller waits {WRITE_TIMEOUT:?}"
+    );
+
+    let (_io, access) = device_access();
+    let route = keypad(0xc354);
+    let (_, reports) =
+        publish_scripted_channel(&access.registry, "image-keypad", route.clone(), |_| None).await;
+    let spec = spec(route, 0, &[]);
+    let pending = [first_key(&spec)];
+    let mut tiles = Tiles::default();
+    let writes = KeyImageWrites::default();
+
+    // Written once to learn its bytes, then again with a write that hangs.
+    let mut painted = Painted::default();
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
+    .await;
+    let image = reports
+        .written_reports()
+        .into_iter()
+        .find(|report| report.first() == Some(&0x14))
+        .expect("the image was written");
+
+    let native_write = reports.hold_next_write_completion(RequestMatch::Exact, &image);
+    let mut painted = Painted::default();
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
+    .await;
+    assert!(painted.next_retry().is_some(), "the stuck image failed");
+
+    let images = || {
+        let written = reports.written_reports();
+        written.iter().filter(|report| **report == image).count()
+    };
+    let sent = images();
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
+    .await;
+    assert_eq!(
+        images(),
+        sent,
+        "the retry overlapped the image still landing"
+    );
+
+    native_write.release();
+    tokio::time::timeout(KEY_IMAGE_DEADLINE, writes.settled())
+        .await
+        .expect("the image ends once its native write has");
+}
+
+/// A picture on a share that stopped answering blocks its read for as long
+/// as the share is gone. The watcher still stops when asked: replacing the
+/// agent waits for that without a deadline.
+#[tokio::test]
+async fn stalled_picture_does_not_block_display_shutdown() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use super::super::shutdown::StopOutcome;
+
+    let (_io, access) = device_access();
+    let (stall, stalled) = channel::<()>();
+    let stalled = Mutex::new(stalled);
+    let (reading, read_started) = channel();
+    let pictures = Pictures::read_with(move |_, _| {
+        let _ = reading.send(());
+        let _ = stalled.lock().unwrap().recv();
+        None
+    });
+    let mut spec = spec(keypad(0xc354), 0, &[]);
+    spec.faces
+        .insert(GridKey::Middle, pictures::tests::face("gone.png"));
+    let (_specs, specs) = watch::channel(Arc::new(vec![spec]));
+    let watcher = WatcherHandle::spawn("openlogi-test-key-display", move |shutdown| {
+        manage(specs, access, pictures, shutdown)
+    });
+    read_started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the picture is read");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), watcher.stop_and_wait("test")).await;
+    drop(stall);
+    assert_eq!(
+        outcome.expect("the stalled picture held up the watcher's stop"),
+        StopOutcome::Stopped
+    );
 }

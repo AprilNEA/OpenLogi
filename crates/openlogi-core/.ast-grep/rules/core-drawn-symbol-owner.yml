@@ -1,0 +1,29 @@
+# Owner: openlogi_core::config::KeyFaceStyle::drawn_symbol — which symbol a
+# key face draws: the style's chosen symbol, normalized.
+id: core-drawn-symbol-owner
+language: rust
+severity: error
+message: KeyFaceStyle::drawn_symbol (openlogi-core config/key_face.rs) decides which symbol a key face draws; call it instead of normalizing a style's symbol here.
+note: |
+  The agent drew `symbol.as_ref().and_then(KeySymbol::normalized)` while the
+  app's keypad preview drew the stored symbol as typed, so `" Camera "` showed
+  a camera on the keypad and no icon in the app. One owner keeps the keypad
+  and its preview agreeing. Normalizing text typed into the symbol editor
+  (`KeySymbol::Emoji(text).normalized()`) is a different question and is not
+  matched. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/key_face.rs
+rule:
+  any:
+    # `.and_then(KeySymbol::normalized)` and any other use of the function
+    # as a value or by its path.
+    - pattern: KeySymbol::normalized
+    # `style.symbol.as_ref()?.normalized()` and the like: a stored symbol
+    # normalized as a method call.
+    - all:
+        - pattern: $SYMBOL.normalized()
+        - has:
+            field: function
+            regex: '\bsymbol\b'

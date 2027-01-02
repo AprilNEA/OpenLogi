@@ -800,7 +800,7 @@ async fn probe_force_sensing(feature: &ForceSensingButtonFeature) -> Result<bool
 /// Whether a failed read went unanswered: the channel failed or the device
 /// was busy. Any other error is the device's answer, and a retry would only
 /// get it again.
-fn went_unanswered(error: &Hidpp20Error) -> bool {
+pub(crate) fn went_unanswered(error: &Hidpp20Error) -> bool {
     match error {
         Hidpp20Error::Feature(error) => *error == ErrorType::Busy,
         // Covers a reply that is short or holds a value this crate does not

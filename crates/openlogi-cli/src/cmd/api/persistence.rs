@@ -32,7 +32,8 @@ impl Save {
                 device,
                 set: Some(_),
             }
-            | ApiCommand::OsLayout { device, .. } => device,
+            | ApiCommand::OsLayout { device, .. }
+            | ApiCommand::KeyBrightness { device, .. } => device,
             ApiCommand::Smartshift(args)
                 if args.mode.is_some() || args.auto_disengage.is_some() =>
             {

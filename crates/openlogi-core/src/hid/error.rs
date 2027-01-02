@@ -307,6 +307,12 @@ pub enum HidppOperation {
     ReadSidetone,
     /// Write the `0x8300` sidetone level.
     WriteSidetone,
+    /// Write a keypad's LCD brightness over HID++ `0x8040`. Appended last —
+    /// variant order is wire format.
+    WriteKeyBrightness,
+    /// Read a keypad's LCD brightness over HID++ `0x8040`. Appended after
+    /// `WriteKeyBrightness` — variant order is wire format.
+    ReadKeyBrightness,
 }
 
 /// Variant order is wire format because this travels inside [`WriteError`].

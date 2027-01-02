@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, Subscription};
+use openlogi_core::config::KeyDisplayBrightness;
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
@@ -23,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadKeyBrightness, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
@@ -291,6 +292,31 @@ impl DeviceSetting for ForceSensingInfo {
     }
 }
 
+impl DeviceSetting for KeyDisplayBrightness {
+    const KIND: &'static str = "key-brightness";
+    type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.key_brightness)
+    }
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.key_brightness
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.key_brightness
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadKeyBrightness { route, reply }.into()
+    }
+
+    fn changed(key: ConfigKey) -> StateEvent {
+        StateEvent::KeyBrightnessChanged(key)
+    }
+}
+
 impl DeviceSetting for BacklightState {
     const KIND: &'static str = "backlight";
     type Writes = BacklightWrites;
@@ -409,6 +435,7 @@ pub(crate) struct DeviceReads {
     pointer_speed: Reads<PointerSpeed>,
     sidetone: Reads<SidetoneLevel>,
     force_sensing: Reads<ForceSensingInfo>,
+    key_brightness: Reads<KeyDisplayBrightness>,
     backlight: Reads<BacklightState>,
     easy_switch: Reads<EasySwitchHosts>,
     onboard: Reads<OnboardState>,
@@ -478,7 +505,8 @@ macro_rules! for_each_setting {
     ($setting:ident => $body:expr) => {
         for_each_setting!(@ $setting $body;
             DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed
-            SidetoneLevel ForceSensingInfo BacklightState EasySwitchHosts OnboardState)
+            SidetoneLevel ForceSensingInfo KeyDisplayBrightness BacklightState
+            EasySwitchHosts OnboardState)
     };
     (@ $setting:ident $body:expr; $($read:ident)*) => {
         $({

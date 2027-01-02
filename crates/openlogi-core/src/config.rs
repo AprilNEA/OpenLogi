@@ -23,7 +23,9 @@ mod flow;
 mod function_key;
 mod gestures;
 mod identity;
+mod key_face;
 mod key_trigger;
+mod live_key;
 mod migrate;
 mod per_app;
 mod per_device;
@@ -54,16 +56,23 @@ pub use flow::{
 };
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
+#[cfg(feature = "fs")]
+pub use key_face::PictureWatch;
+pub use key_face::{
+    FileRevision, GradientDirection, KeyFaceStyle, KeyGradient, KeySymbol, PictureRevisions,
+    is_local_picture_path,
+};
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use live_key::{LiveKey, LiveSource};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
-    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MicrophoneIndicatorAppearance,
-    MicrophoneIndicatorPosition, MomentumParams, MomentumScrolling, MouseProfileTarget,
-    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
-    ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
-    WheelMode,
+    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, KeyDisplayBrightness, Lighting,
+    MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition, MomentumParams, MomentumScrolling,
+    MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity, WheelMode,
 };
 
 use crate::app::AppAliases;
@@ -93,9 +102,13 @@ const fn is_false(value: &bool) -> bool {
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
-pub const SCHEMA_VERSION: u32 = 13;
+/// v14 adds the MX Creative Keypad's per-device LCD settings:
+/// [`DeviceConfig::key_display_brightness`], the styled faces of its LCD keys
+/// ([`DeviceConfig::key_faces`], [`DeviceConfig::per_app_key_faces`]) and the
+/// keys that show a live value ([`DeviceConfig::live_keys`]). A file without
+/// them leaves the panel as the device holds it and draws each key's action
+/// icon.
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// An exact configuration entry key, distinct from a model or live inventory identifier.
 /// Deserialization preserves every released spelling, including legacy keys.

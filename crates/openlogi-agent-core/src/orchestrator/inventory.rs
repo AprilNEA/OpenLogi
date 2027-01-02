@@ -1,5 +1,6 @@
 //! Applying an inventory snapshot, and publishing the devices it holds.
 
+use openlogi_core::config::ConfigKey;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice, prettify_codename};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{InventoryHealth, NoticeKind};
@@ -168,6 +169,23 @@ impl Orchestrator {
         self.rebuild();
     }
 
+    /// What to call the device in text, in the precedence the tray and the GUI
+    /// use: the user's name, the model's, then the firmware's.
+    pub(super) fn device_name(&self, key: &ConfigKey, codename: Option<&str>) -> Option<String> {
+        let device = self.config.device(key);
+        device
+            .custom_name
+            .clone()
+            .or_else(|| {
+                device
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity.display_name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+            })
+            .or_else(|| codename.map(prettify_codename))
+    }
+
     /// An offline device's reading is only its last known one, and says nothing
     /// new.
     fn announce_low_batteries(&mut self, devices: &[AgentDevice]) {
@@ -182,22 +200,7 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            // The same precedence the tray and the GUI use.
-            let name = self
-                .config
-                .device(&device.config_key)
-                .custom_name
-                .as_deref()
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.config
-                        .device(&device.config_key)
-                        .identity
-                        .as_ref()
-                        .map(|identity| identity.display_name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                })
-                .or_else(|| device.codename.as_deref().map(prettify_codename));
+            let name = self.device_name(&device.config_key, device.codename.as_deref());
             info!(device = %device.config_key, ?battery, "announcing a low battery");
             self.observable.notices().post(
                 NoticeKind::LowBattery {

@@ -16,9 +16,9 @@ use crate::watchers::inventory::InventoryRefreshKind;
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
     VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_fn_lock,
-    configured_force_sensing, configured_report_rate, configured_wheel_mode, keeps_os_layout,
-    plan_disabled_keys_recovery, plan_reapply, reapply_targets, reconnect_follower_cookies,
-    saved_speed, stable_id,
+    configured_force_sensing, configured_key_brightness, configured_report_rate,
+    configured_wheel_mode, keeps_os_layout, plan_disabled_keys_recovery, plan_reapply,
+    reapply_targets, reconnect_follower_cookies, saved_speed, stable_id,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -320,6 +320,12 @@ impl Orchestrator {
         }
         if let Some(fn_lock) = configured_fn_lock(&self.config, dev) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
+        }
+        // A keypad's panel comes back at its firmware brightness after a
+        // power cycle, so the saved level is written on every reconnect.
+        if let Some(brightness) = configured_key_brightness(&self.config, dev) {
+            self.shared
+                .write_key_brightness_in_background(&route, brightness);
         }
         if let Some(force) = configured_force_sensing(&self.config, dev) {
             self.shared.write_force_sensing_in_background(&route, force);

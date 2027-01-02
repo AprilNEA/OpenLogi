@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 use crate::binding::{Action, ButtonId};
-use crate::config::{Config, ConfigKey, DeviceConfig, GKeyOwner, GamingKeyMode};
+use crate::config::{Config, ConfigKey, DeviceConfig, GKeyOwner, GamingKeyMode, LiveSource};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
 use crate::device::{Capabilities, UnitId};
@@ -171,11 +171,12 @@ impl Config {
     /// identity is known and the route can therefore be attributed to it with
     /// confidence.
     ///
-    /// Consuming a legacy entry is a rename, and a device key lives in three places
-    /// — the `devices` map, [`Config::selected_device`], and every entry of some
-    /// keyboard's [`DeviceConfig::host_switch_targets`]. All three are re-pointed
-    /// here; leaving either reference behind would drop the carousel selection and
-    /// silently unlink a host-switch target.
+    /// Consuming a legacy entry is a rename, and a device key lives in four places
+    /// — the `devices` map, [`Config::selected_device`], every entry of some
+    /// keyboard's [`DeviceConfig::host_switch_targets`], and the live keys that
+    /// show a device's battery ([`LiveSource::Battery`]). All four are re-pointed
+    /// here; leaving a reference behind would drop the carousel selection, silently
+    /// unlink a host-switch target, or leave a live key without its battery.
     pub fn adopt_route(
         &mut self,
         canonical: &PhysicalDeviceKey,
@@ -229,6 +230,14 @@ impl Config {
                     changed = true;
                 }
             }
+            for live in device.live_keys.values_mut() {
+                if let LiveSource::Battery(shown) = &mut live.source
+                    && shown.as_str() == old
+                {
+                    shown.clone_from(new);
+                    changed = true;
+                }
+            }
             let mut seen = std::collections::BTreeSet::new();
             device.host_switch_targets.retain(|target| {
                 let first = seen.insert(target.clone());
@@ -277,7 +286,11 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         camera_profiles,
         camera_profile,
         camera_stream_mode,
+        key_faces,
+        per_app_key_faces,
+        live_keys,
         thumbwheel_sensitivity,
+        key_display_brightness,
         invert_scroll,
         scroll_resolution,
         smooth_wheel,
@@ -322,6 +335,9 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
     fold_map_field!(camera_profiles);
+    fold_map_field!(key_faces);
+    fold_map_field!(per_app_key_faces);
+    fold_map_field!(live_keys);
     fold_map_field!(g_key_profile_names);
 
     let link = device.links.entry(route_key.to_string()).or_default();
@@ -385,6 +401,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_option_field!(camera_profile);
     fold_option_field!(camera_stream_mode);
     fold_option_field!(thumbwheel_sensitivity);
+    fold_option_field!(key_display_brightness);
     fold_option_field!(momentum_scrolling);
     fold_option_field!(fn_lock);
     fold_option_field!(keep_os_layout);
@@ -630,7 +647,7 @@ mod tests {
 
     #[test]
     fn adoption_repoints_the_selection_and_any_host_switch_target() {
-        // Adoption is a rename, and a device key lives in three places. A
+        // Adoption is a rename, and a device key lives in several places. A
         // stale `selected_device` silently jumps the carousel to the first
         // device; a stale host-switch target silently drops out of the group.
         let mut config = Config::default();
@@ -662,6 +679,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["unit:6be9d300".to_string()],
             "the keyboard still switches the mouse it was linked to"
+        );
+    }
+
+    #[test]
+    fn adoption_repoints_a_live_battery_key() {
+        use crate::binding::ButtonId;
+        use crate::config::LiveKey;
+        let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
+        let keypad = ConfigKey::legacy_model("unit:01020304");
+        let shows = |key: &str| LiveSource::Battery(ConfigKey::legacy_model(key));
+        let route = "receiver:82839805:slot:1";
+        let mut config = Config::default();
+        config.edit_device(&ConfigKey::legacy_model(route), |device| {
+            device.dpi = Some(Dpi::new(800));
+        });
+        config.edit_device(&keypad, |device| {
+            device.live_keys.insert(middle, LiveKey::new(shows(route)))
+        });
+
+        let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
+        assert!(config.adopt_route(&canonical, route, None));
+
+        assert_eq!(
+            config.device(&keypad).live_keys[&middle].source,
+            shows("unit:6be9d300"),
+            "the key still shows the battery it was set to"
         );
     }
 

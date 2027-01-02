@@ -15,8 +15,12 @@ use hidpp::register::battery::{
     ChargeReading, ChargingState as HidppRegisterChargingState, StatusLevel as HidppStatusLevel,
     StatusReading,
 };
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo,
+};
+use openlogi_core::hid::paired_product_ids;
 use openlogi_device_registry::UsbId;
+use openlogi_device_registry::dialpad::find_dialpad;
 use openlogi_device_registry::keypad::find_keypad;
 
 pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
@@ -93,16 +97,39 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 }
 
 /// For attached devices that answer HID++ but report no usable `0x0005` type and
-/// have no pairing register to fall back on. Without it such a device classifies
-/// `Unknown` and silently leaves the keyboard capture plane, so its bound keys
-/// stay native (the MX Creative Keypad, whose `DeviceType` is `None`, is why
-/// this exists).
+/// have no pairing register to fall back on; the Bolt path asks it of a slot's
+/// paired product IDs ([`bolt_identity_kind`]). Without it such a device
+/// classifies `Unknown` and silently leaves the keyboard capture plane, so its
+/// bound keys stay native (the MX Creative Keypad, whose `DeviceType` is `None`,
+/// is why this exists).
 pub(crate) fn direct_identity_kind(usb: UsbId) -> DeviceKind {
     if find_keypad(usb).is_some() {
         DeviceKind::Numpad
+    } else if find_dialpad(usb).is_some() {
+        // The MX Creative Dialpad names no modelled `DeviceType` either.
+        DeviceKind::Dialpad
     } else {
         DeviceKind::Unknown
     }
+}
+
+/// The Bolt path's register: the pairing register's kind, unless the slot's
+/// paired product IDs ([`paired_product_ids`]) name a product the identity
+/// registry claims.
+///
+/// The MX Creative Dialpad needs this: its pairing register says `Headset`
+/// and its `0x0005` type is one we don't model. The probe cache's model IDs
+/// back up a wireless PID the registry does not know.
+pub(crate) fn bolt_identity_kind(
+    wpid: u16,
+    model_info: Option<&DeviceModelInfo>,
+    register: DeviceKind,
+) -> DeviceKind {
+    let model_ids = model_info.map_or(&[][..], |model| &model.model_ids[..]);
+    paired_product_ids(Some(wpid), model_ids)
+        .map(|id| direct_identity_kind(UsbId::logitech(id)))
+        .find(|&kind| kind != DeviceKind::Unknown)
+        .unwrap_or(register)
 }
 
 pub(crate) fn map_battery_level(level: HidppBatteryLevel) -> BatteryLevel {
@@ -335,13 +362,14 @@ mod tests {
     use openlogi_device_registry::UsbId;
 
     use super::{
-        BatteryInfo, BatteryLevel, BatteryStatus, ChargeReading, DeviceKind,
+        BatteryInfo, BatteryLevel, BatteryStatus, ChargeReading, DeviceKind, DeviceModelInfo,
         HidppLegacyBatteryStatus, HidppVoltageChargingStatus, StatusReading, UnifyingDeviceKind,
-        charge_register_battery_info, coarse_legacy_battery_level, direct_identity_kind,
-        legacy_battery_info, legacy_battery_level_from_percentage, map_unifying_kind,
-        map_voltage_battery_status, resolve_device_kind, status_register_battery_info,
-        voltage_battery_percentage,
+        bolt_identity_kind, charge_register_battery_info, coarse_legacy_battery_level,
+        direct_identity_kind, legacy_battery_info, legacy_battery_level_from_percentage,
+        map_unifying_kind, map_voltage_battery_status, resolve_device_kind,
+        status_register_battery_info, voltage_battery_percentage,
     };
+    use openlogi_core::device::DeviceTransports;
 
     #[test]
     fn status_register_reports_a_level_and_never_a_percentage() {
@@ -672,6 +700,35 @@ mod tests {
             }),
             DeviceKind::Unknown
         );
+    }
+
+    /// The MX Creative Dialpad's pairing register says `Headset` (hardware).
+    /// Its wireless PID names it, or else its cached model IDs do.
+    #[test]
+    fn bolt_identity_kind_claims_a_dialpad_by_wpid_or_model_ids() {
+        let model = |id| DeviceModelInfo {
+            entity_count: 3,
+            serial_number: None,
+            unit_id: [1, 2, 3, 4].into(),
+            transports: DeviceTransports::default(),
+            model_ids: [id, 0, 0],
+            extended_model_id: 0,
+        };
+        let headset = DeviceKind::Headset;
+        assert_eq!(
+            bolt_identity_kind(0xbc00, None, headset),
+            DeviceKind::Dialpad
+        );
+        assert_eq!(
+            bolt_identity_kind(0, Some(&model(0xbc00)), headset),
+            DeviceKind::Dialpad
+        );
+        // Every other product keeps what its register says.
+        assert_eq!(
+            bolt_identity_kind(0xb034, Some(&model(0xb034)), DeviceKind::Mouse),
+            DeviceKind::Mouse
+        );
+        assert_eq!(bolt_identity_kind(0, None, headset), headset);
     }
 
     #[test]

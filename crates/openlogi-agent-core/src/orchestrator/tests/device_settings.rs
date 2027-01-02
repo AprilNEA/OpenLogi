@@ -770,6 +770,60 @@ fn a_reload_writes_a_changed_force_only_to_an_online_enabled_device() {
     );
 }
 
+/// A display-key brightness is written only to a device that measured
+/// `0x8040`: a keypad whose feature table is not known yet, or one without
+/// the feature, keeps its own level whatever is saved.
+#[test]
+fn key_brightness_requires_measured_support() {
+    let level = openlogi_core::config::KeyDisplayBrightness::try_new(40).expect("valid level");
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("pad"), |device| {
+        device.key_display_brightness = Some(level);
+    });
+    let mut keypad = dev("pad", 1, true);
+
+    keypad.capabilities = None;
+    assert_eq!(configured_key_brightness(&config, &keypad), None);
+    keypad.capabilities = Some(Capabilities::default());
+    assert_eq!(configured_key_brightness(&config, &keypad), None);
+    keypad.capabilities = Some(Capabilities {
+        key_brightness: true,
+        ..Capabilities::default()
+    });
+    assert_eq!(configured_key_brightness(&config, &keypad), Some(level));
+
+    let unmeasured = {
+        let mut device = dev("unmeasured", 2, true);
+        device.capabilities = None;
+        device
+    };
+    let mut both = config.clone();
+    both.edit_device(&ConfigKey::legacy_model("unmeasured"), |device| {
+        device.key_display_brightness = Some(level);
+    });
+    let devices = [keypad, unmeasured];
+    assert_eq!(
+        changed_key_brightness(&Config::default(), &both, &devices),
+        vec![(bolt(1), level)],
+        "only the measured keypad is written"
+    );
+
+    let mut disabled = config.clone();
+    disabled.edit_device(&ConfigKey::legacy_model("pad"), |device| {
+        device.enabled = false;
+    });
+    assert_eq!(
+        configured_key_brightness(&disabled, &devices[0]),
+        None,
+        "a disabled keypad is left native, on a reconnect too"
+    );
+    assert_eq!(
+        changed_key_brightness(&disabled, &config, &devices),
+        vec![(bolt(1), level)],
+        "enabling writes the level saved while disabled"
+    );
+}
+
 fn bolt(slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
         receiver_uid: "AA00".into(),
@@ -1810,6 +1864,133 @@ fn keypad_key_faces_follow_the_bound_actions() {
     assert_eq!(spec.display.key_size, 118);
 }
 
+/// Making the keypad's faces touches no file: a picture's version is only
+/// looked up, as last read by the watcher outside the orchestrator's lock,
+/// so a picture on a stalled share cannot hold up device updates. Handing in
+/// a newly read version repaints the key; an unchanged one publishes
+/// nothing.
+#[test]
+fn picture_revision_reads_do_not_block_device_updates() {
+    use crate::watchers::key_display::{KeyFace, KeyPicture};
+    use openlogi_core::config::{KeyFaceStyle, PictureRevisions};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("key.png");
+    std::fs::write(&path, b"first").expect("picture written");
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device.key_faces.insert(
+            ButtonId::grid(GridKey::Middle),
+            KeyFaceStyle {
+                image: Some(path.clone()),
+                ..KeyFaceStyle::default()
+            },
+        );
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+    let picture_of = |orch: &Orchestrator| {
+        let specs = orch.key_display_specs_for();
+        let [spec] = specs.as_slice() else {
+            panic!("one keypad publishes one spec: {specs:?}");
+        };
+        match &spec.faces[&GridKey::Middle] {
+            KeyFace::Styled(face) => face.image.clone().expect("the face has its picture"),
+            other => panic!("a styled face, got {other:?}"),
+        }
+    };
+
+    assert_eq!(orch.key_picture_paths(), BTreeSet::from([path.clone()]));
+    assert_eq!(
+        picture_of(&orch),
+        KeyPicture::of(&path, &PictureRevisions::default()),
+        "no version is read while making the faces"
+    );
+
+    let read = PictureRevisions::read(orch.key_picture_paths());
+    orch.set_picture_revisions(&read);
+    let first = picture_of(&orch);
+    assert_eq!(first, KeyPicture::of(&path, &read));
+    assert_ne!(first, KeyPicture::of(&path, &PictureRevisions::default()));
+
+    std::fs::write(&path, b"replaced, and longer").expect("picture replaced");
+    assert_eq!(picture_of(&orch), first, "still no file access of its own");
+    orch.set_picture_revisions(&PictureRevisions::read(orch.key_picture_paths()));
+    assert_ne!(
+        picture_of(&orch),
+        first,
+        "the replaced picture is a new face"
+    );
+}
+
+/// The keypad shows the faces of the application in front and repaints when
+/// another comes forward: the app's own face, its action's icon on a key the
+/// app rebinds without a face, and the device-wide face elsewhere.
+#[test]
+fn key_display_faces_follow_the_app_in_front() {
+    use crate::watchers::key_display::KeyFace;
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::binding::ActionRingIcon;
+    use openlogi_core::config::KeyFaceStyle;
+
+    let editor = "com.example.editor";
+    let labelled = |label: &str| {
+        Some(KeyFaceStyle {
+            label: Some(label.into()),
+            ..KeyFaceStyle::default()
+        })
+    };
+    let (labelled_key, rebound_key) = (GridKey::BottomRight, GridKey::Middle);
+    let mut config = Config::default();
+    for (key, action, label) in [
+        (labelled_key, Action::NextTab, "Next tab"),
+        (rebound_key, Action::Copy, "Copy"),
+    ] {
+        let slot = ButtonId::grid(key);
+        config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+            device.bindings.insert(slot, Binding::Single(action));
+            device.set_key_face_in_profile(slot, None, labelled(label));
+        });
+    }
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        for (key, action) in [(labelled_key, Action::Undo), (rebound_key, Action::Paste)] {
+            device.set_per_app_binding(&editor.into(), ButtonId::grid(key), Some(action));
+        }
+        device.set_key_face_in_profile(
+            ButtonId::grid(labelled_key),
+            Some(&editor.into()),
+            labelled("Best\nPractices"),
+        );
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+    let face = |orch: &Orchestrator, key| {
+        let specs = orch.key_display_specs_for();
+        let [spec] = specs.as_slice() else {
+            panic!("one keypad publishes one spec: {specs:?}");
+        };
+        match &spec.faces[&key] {
+            KeyFace::Styled(face) => face.label.clone().unwrap_or_default(),
+            KeyFace::Icon(icon) => format!("icon {icon:?}"),
+            KeyFace::Blank => "blank".into(),
+        }
+    };
+
+    assert_eq!(face(&orch, labelled_key), "Next tab");
+    assert_eq!(face(&orch, rebound_key), "Copy");
+
+    orch.set_current_app(Some(ForegroundApp::unnamed(editor.into())));
+    assert_eq!(face(&orch, labelled_key), "Best\nPractices");
+    assert_eq!(
+        face(&orch, rebound_key),
+        format!("icon {:?}", ActionRingIcon::for_action(&Action::Paste)),
+        "a rebound key without a face of its own shows its new action, not the old label"
+    );
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("com.example.other".into())));
+    assert_eq!(face(&orch, labelled_key), "Next tab");
+}
+
 #[test]
 fn key_display_specs_need_a_present_enabled_display_keypad() {
     let mut config = Config::default();
@@ -2064,7 +2245,7 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     use crate::watchers::key_display::KeyFace;
     use openlogi_core::binding::ActionRingIcon;
     let mut orch = paged_keypad();
-    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key];
+    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key].clone();
     let icon = |action: Action| KeyFace::Icon(ActionRingIcon::for_action(&action));
 
     assert_eq!(face(&orch, GridKey::Middle), icon(Action::Copy));
@@ -2112,6 +2293,222 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
         orch.keypad_page(&ConfigKey::legacy_model("keypad")),
         page(1)
     );
+}
+
+/// A live key's press activates it and runs its press action; the page keys
+/// then adjust it instead of turning the page, and a second press ends it.
+#[test]
+fn a_live_key_takes_over_the_page_keys_while_active() {
+    use crate::live_keys::LiveAction;
+    use crate::runtime::PageTurn;
+    use openlogi_core::binding::{GridSlot, KeypadPage};
+    use openlogi_core::config::{LiveKey, LiveSource};
+    let slot = ButtonId::Grid(GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::Middle,
+    });
+    let mut volume = LiveKey::new(LiveSource::Volume);
+    volume.on_press = Some(Action::MuteVolume);
+    let mut config = Config::default();
+    let pad = &ConfigKey::legacy_model("pad");
+    config.edit_device(pad, |device| device.live_keys.insert(slot, volume));
+    let mut orch = orchestrator(config);
+    let now = std::time::Instant::now();
+    let runs = |action| {
+        Some(LiveAction {
+            key: (pad.clone(), slot),
+            action,
+        })
+    };
+
+    assert_eq!(orch.turn_keypad_page(Some(pad), PageTurn::Next), None);
+    assert_eq!(
+        orch.press_live_key(Some(pad), slot, now),
+        runs(Action::MuteVolume)
+    );
+    assert_eq!(
+        orch.turn_keypad_page(Some(pad), PageTurn::Next),
+        runs(Action::VolumeUp)
+    );
+    assert_eq!(
+        orch.turn_keypad_page(Some(pad), PageTurn::Previous),
+        runs(Action::VolumeDown)
+    );
+    assert_eq!(orch.press_live_key(Some(pad), slot, now), None);
+    assert_eq!(orch.turn_keypad_page(Some(pad), PageTurn::Next), None);
+    assert_eq!(
+        orch.press_live_key(Some(pad), ButtonId::Back, now),
+        None,
+        "no live key there"
+    );
+}
+/// A single-page keypad whose only configuration is a live key still gets a
+/// capture session: the key must reach the agent to activate, and the paging
+/// buttons to adjust it. Its face is the live value, not the binding's icon.
+#[test]
+fn a_keypad_with_only_a_live_key_is_captured() {
+    use openlogi_core::binding::{Cid, GridSlot, KeypadPage};
+    use openlogi_core::config::{LiveKey, LiveSource};
+    let slot = ButtonId::Grid(GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::Middle,
+    });
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device
+            .live_keys
+            .insert(slot, LiveKey::new(LiveSource::Volume))
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+
+    let spec = sole_keyboard_spec(&orch).expect("a live key alone publishes a spec");
+    assert!(spec.grid.contains(&GridKey::Middle));
+    for paging in Cid::PAGING {
+        assert!(
+            spec.wanted.contains(&ControlId(paging.raw())),
+            "{paging:?} not captured"
+        );
+    }
+    assert_eq!(
+        spec.bindings.get(&ButtonId::grid(GridKey::Middle)),
+        Some(&Binding::Single(Action::ActivateLiveKey(slot)))
+    );
+}
+
+/// A live battery key says whose battery it shows: the device's name, as the
+/// user renamed it, stands under the value. The key's own label and symbol
+/// win, and a hidden icon leaves the bar.
+#[test]
+fn a_live_battery_key_names_its_device() {
+    use crate::live_keys::{LiveReadDone, LiveSources};
+    use crate::watchers::key_display::{KeyFace, StyledFace};
+    use openlogi_core::config::{KeyFaceStyle, KeySymbol, LiveKey, LiveSource};
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+
+    let (keypad, mouse) = (
+        ConfigKey::legacy_model("keypad"),
+        ConfigKey::legacy_model("mouse"),
+    );
+    let slot = ButtonId::grid(GridKey::Middle);
+    let mut config = Config::default();
+    config.edit_device(&keypad, |device| {
+        device
+            .live_keys
+            .insert(slot, LiveKey::new(LiveSource::Battery(mouse.clone())))
+    });
+    let mut orch = orchestrator(config);
+    let mut shown = dev("mouse", 2, true);
+    shown.codename = Some("MX MASTER 4".into());
+    shown.battery = Some(BatteryInfo {
+        percentage: Some(80),
+        level: BatteryLevel::Good,
+        status: BatteryStatus::Discharging,
+    });
+    orch.devices = vec![wired_keypad("keypad", true), shown];
+    let now = std::time::Instant::now();
+    for read in orch.live_key_reads(now) {
+        let value = Some(LiveSources::default().read(&read));
+        let done = LiveReadDone {
+            id: read.id,
+            ticket: read.ticket,
+            value,
+        };
+        orch.set_live_value(done, now);
+    }
+    let face = |orch: &Orchestrator| -> StyledFace {
+        let specs = orch.key_display_specs_for();
+        match &specs[0].faces[&GridKey::Middle] {
+            KeyFace::Styled(face) => StyledFace::clone(face),
+            other => panic!("a live key is styled, got {other:?}"),
+        }
+    };
+
+    let plain = face(&orch);
+    assert_eq!(plain.label.as_deref(), Some("80%"));
+    assert_eq!(plain.caption.as_deref(), Some("MX Master 4"));
+    assert_eq!(plain.battery.map(|battery| battery.charge), Some(80));
+    assert_eq!(plain.progress, None, "the battery already shows the charge");
+
+    orch.config
+        .edit_device(&mouse, |device| device.custom_name = Some("Desk".into()));
+    assert_eq!(face(&orch).caption.as_deref(), Some("Desk"));
+
+    let symbol = KeySymbol::Lucide("mouse".into());
+    let mut style = KeyFaceStyle {
+        label: Some("My\nmouse".into()),
+        symbol: Some(symbol.clone()),
+        ..KeyFaceStyle::default()
+    };
+    orch.config.edit_device(&keypad, |device| {
+        device.key_faces.insert(slot, style.clone());
+    });
+    let named = face(&orch);
+    assert_eq!(named.caption.as_deref(), Some("My mouse"));
+    assert_eq!((named.battery, named.symbol), (None, Some(symbol)));
+    assert_eq!(named.progress, Some(80));
+
+    style.symbol = None;
+    style.icon = false;
+    orch.config.edit_device(&keypad, |device| {
+        device.key_faces.insert(slot, style);
+    });
+    let bare = face(&orch);
+    assert_eq!((bare.battery, bare.symbol), (None, None));
+    assert_eq!(bare.progress, Some(80));
+}
+
+/// A keypad without live keys keeps exactly the capture it had: on one page
+/// its paging buttons stay native and nothing unbound is captured.
+#[test]
+fn a_single_page_keypad_without_live_keys_leaves_its_paging_keys_native() {
+    use openlogi_core::binding::Cid;
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device.bindings.insert(
+            ButtonId::grid(GridKey::Middle),
+            Binding::Single(Action::Copy),
+        );
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+
+    let spec = sole_keyboard_spec(&orch).expect("a bound key publishes a spec");
+    for paging in Cid::PAGING {
+        assert!(!spec.wanted.contains(&ControlId(paging.raw())));
+    }
+    assert_eq!(spec.grid.len(), 1);
+}
+
+/// A dialpad diverts exactly the rotary controls with a stored direction,
+/// at the device's thumb-wheel speed.
+#[test]
+fn a_dialpad_diverts_only_the_rotary_controls_it_binds() {
+    use openlogi_core::binding::Rotary;
+    let dialpad = &openlogi_device_registry::dialpad::DIALPADS[0];
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("dialpad"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::DialRight, Binding::Single(Action::VolumeUp));
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![AgentDevice {
+        route: Some(DeviceRoute::Direct {
+            vendor_id: dialpad.usb.vendor,
+            product_id: dialpad.usb.product,
+        }),
+        slot: DIRECT_DEVICE_INDEX,
+        kind: DeviceKind::Dialpad,
+        ..dev("dialpad", DIRECT_DEVICE_INDEX, true)
+    }];
+
+    let spec = sole_keyboard_spec(&orch).expect("a bound direction publishes a spec");
+    assert_eq!(
+        spec.rotary,
+        std::collections::BTreeSet::from([Rotary::Dial])
+    );
+    assert!(spec.wanted.is_empty());
 }
 
 /// A Bolt receiver inventory with an online mouse per `(slot, unit id)`,

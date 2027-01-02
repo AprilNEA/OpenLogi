@@ -114,6 +114,13 @@ pub enum ActionRequest {
         /// Which way.
         turn: PageTurn,
     },
+    /// Activate or end a live keypad key.
+    ActivateLiveKey {
+        /// The pressing device.
+        device_key: Option<ConfigKey>,
+        /// The key.
+        slot: ButtonId,
+    },
     /// Move the pressing device to Easy-Switch `slot`
     /// ([`Action::easy_switch_host`]).
     SwitchHost {
@@ -254,6 +261,10 @@ fn agent_request(action: &Action, device_key: Option<&ConfigKey>) -> Option<Acti
     let device_key = device_key.cloned();
     match action {
         Action::ShowActionsRing => Some(ActionRequest::ShowActionsRing { device_key }),
+        Action::ActivateLiveKey(slot) => Some(ActionRequest::ActivateLiveKey {
+            device_key,
+            slot: *slot,
+        }),
         Action::PreviousKeypadPage => Some(ActionRequest::TurnKeypadPage {
             device_key,
             turn: PageTurn::Previous,
@@ -775,6 +786,36 @@ impl ButtonEventHandler {
     }
 }
 
+/// How long the desktop gets to act on posted input. Nothing reports when it
+/// has, for example when a volume key has changed the volume.
+const POSTED_INPUT_SETTLE: Duration = Duration::from_millis(300);
+
+/// When what a dispatched action did can be seen
+/// ([`ActionDispatcher::dispatch_watched`]).
+#[derive(Debug)]
+pub enum ActionEnd {
+    /// A script: once it has ended, which closes the channel.
+    Script(tokio::sync::oneshot::Receiver<()>),
+    /// Input posted to the desktop or a write queued for a device: after a
+    /// moment to take effect, as neither reports when it has.
+    Posted,
+}
+
+impl ActionEnd {
+    /// Wait until what the action did can be seen. A script has no time limit
+    /// of its own, so this waits for as long as it runs.
+    pub async fn seen(self) {
+        match self {
+            Self::Script(ended) => {
+                // Nothing is ever sent: the script's thread closes the channel
+                // when the script ends, and also when it panics.
+                let (Ok(()) | Err(_)) = ended.await;
+            }
+            Self::Posted => tokio::time::sleep(POSTED_INPUT_SETTLE).await,
+        }
+    }
+}
+
 /// Runtime dependencies shared by every action source: the OS hook, HID++
 /// controls, keyboard capture, and Actions Ring slot activation.
 #[derive(Clone)]
@@ -847,6 +888,18 @@ impl ActionDispatcher {
     /// Does not block the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&ConfigKey>) {
         self.executor.dispatch(action, device_key);
+    }
+
+    /// [`Self::dispatch`], answering when what `action` did can be seen.
+    #[must_use]
+    pub fn dispatch_watched(&self, action: &Action, device_key: Option<&ConfigKey>) -> ActionEnd {
+        if let Effect::Script(script) = action.effect() {
+            let (ended, end) = tokio::sync::oneshot::channel::<()>();
+            openlogi_inject::execute_script(script, move || drop(ended));
+            return ActionEnd::Script(end);
+        }
+        self.dispatch(action, device_key);
+        ActionEnd::Posted
     }
 
     pub(crate) fn dispatch_pointer_action(
@@ -1324,6 +1377,45 @@ mod tests {
             received.try_recv().is_err(),
             "a canceled trigger must not report a release"
         );
+    }
+
+    /// A caller that shows what an action did waits for a script to end, so it
+    /// does not read the state from before. Other actions report no end and
+    /// get a moment to take effect.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_script_is_seen_once_it_has_ended() {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+        let mut runtime = ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            crate::test_support::device_access(),
+            requests,
+        )
+        .expect("the button worker starts");
+        let dispatcher = runtime.dispatcher();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = dir.path().join("state");
+        let toggle = Action::RunShellCommand(format!("sleep 0.3; echo on > '{}'", state.display()));
+
+        let end = dispatcher.dispatch_watched(&toggle, None);
+        assert!(!state.exists(), "the dispatch itself does not wait");
+        tokio::time::timeout(LIMIT, end.seen())
+            .await
+            .expect("the script's end was never reported");
+        assert_eq!(
+            std::fs::read_to_string(&state).expect("the script has run"),
+            "on\n"
+        );
+
+        let begun = Instant::now();
+        let end = dispatcher.dispatch_watched(&Action::None, None);
+        tokio::time::timeout(LIMIT, end.seen())
+            .await
+            .expect("posted input is given no end to its time");
+        assert!(begun.elapsed() >= POSTED_INPUT_SETTLE);
+        runtime.shutdown();
     }
 
     #[test]

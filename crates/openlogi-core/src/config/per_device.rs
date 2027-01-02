@@ -1,10 +1,11 @@
 //! Device-local edits and derived settings. Resolution against app-wide defaults
 //! stays on [`Config`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use super::{
-    Config, ConfigKey, DeviceConfig, DeviceIdentity, MomentumScrolling, OnboardMemory,
+    Config, ConfigKey, DeviceConfig, DeviceIdentity, LiveKey, MomentumScrolling, OnboardMemory,
     ThumbwheelSensitivity,
 };
 use crate::binding::{
@@ -22,6 +23,23 @@ impl Config {
         self.devices
             .iter()
             .filter_map(|(key, device)| device.identity.as_ref().map(|identity| (key, identity)))
+    }
+
+    /// Every picture file a key face of any device shows: the files whose
+    /// versions ([`PictureRevisions`](super::PictureRevisions)) are watched,
+    /// so a picture replaced on disk is drawn again.
+    #[must_use]
+    pub fn key_picture_paths(&self) -> BTreeSet<PathBuf> {
+        self.devices
+            .values()
+            .flat_map(|device| {
+                device
+                    .key_faces
+                    .values()
+                    .chain(device.per_app_key_faces.values().flat_map(BTreeMap::values))
+            })
+            .filter_map(|style| style.image.clone())
+            .collect()
     }
 
     /// The device's override when set, else the app-wide default.
@@ -177,21 +195,29 @@ impl DeviceConfig {
         needs_host.then_some(OnboardMemory::Off)
     }
 
-    /// Shrinking drops every grid binding on a removed page, so a page re-added
+    /// Shrinking drops every grid binding, key face and live key on a removed page, so a page re-added
     /// later starts empty instead of resurrecting old keys.
     pub fn set_keypad_pages(&mut self, last: KeypadPage) {
         self.keypad_pages = last;
         let kept = |button: &ButtonId| button.grid_slot().is_none_or(|slot| slot.page <= last);
         self.bindings.retain(|button, _| kept(button));
         self.disabled_gestures.retain(|button, _| kept(button));
+        self.key_faces.retain(|button, _| kept(button));
+        self.live_keys.retain(|button, _| kept(button));
         for overlay in self.per_app_bindings.values_mut() {
             overlay.retain(|button, _| kept(button));
         }
+        for faces in self.per_app_key_faces.values_mut() {
+            faces.retain(|button, _| kept(button));
+        }
+        self.per_app_key_faces.retain(|_, faces| !faces.is_empty());
     }
 
-    /// Whether shrinking past `page` would drop a binding.
+    /// Whether shrinking past `page` would drop anything the user set there: a
+    /// grid key bound device-wide or for an application, a styled face, or a
+    /// live key.
     #[must_use]
-    pub fn keypad_page_binds(&self, page: KeypadPage) -> bool {
+    pub fn keypad_page_has_settings(&self, page: KeypadPage) -> bool {
         let on_page = |button: &ButtonId| button.grid_slot().is_some_and(|slot| slot.page == page);
         self.bindings
             .iter()
@@ -201,6 +227,23 @@ impl DeviceConfig {
                 .values()
                 .flatten()
                 .any(|(button, action)| on_page(button) && *action != Action::None)
+            || self.key_faces.keys().any(on_page)
+            || self
+                .per_app_key_faces
+                .values()
+                .flat_map(BTreeMap::keys)
+                .any(on_page)
+            || self.live_keys.keys().any(on_page)
+    }
+
+    /// The keypad grid slots that show a live value, each with its live key. A
+    /// `live_keys` entry under any other button is ignored: only an LCD key
+    /// can show one.
+    pub fn live_grid_keys(&self) -> impl Iterator<Item = (ButtonId, &LiveKey)> {
+        self.live_keys
+            .iter()
+            .map(|(button, key)| (*button, key))
+            .filter(|(button, _)| button.grid_slot().is_some())
     }
 }
 

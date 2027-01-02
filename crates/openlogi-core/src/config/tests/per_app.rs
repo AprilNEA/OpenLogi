@@ -1,7 +1,7 @@
 //! Per-app overlays and the application selectors that pick them.
 
 use super::*;
-use crate::app::{AppContext, AppId};
+use crate::app::{AppContext, AppId, AppProfileKey};
 
 #[test]
 fn per_app_overlay_takes_precedence() {
@@ -358,6 +358,7 @@ fn a_profile_for_an_undefined_alias_fails_to_load() {
     for profile in [
         "[devices.mouse.per_app_bindings.\"app:editr\"]\nBack = \"Undo\"\n",
         "[devices.mouse.action_ring.per_app.\"app:editr\".slots]\nTop = { action = \"Copy\" }\n",
+        "[devices.mouse.per_app_key_faces.\"app:editr\".gridTopLeft]\nlabel = \"Undo\"\n",
     ] {
         let source = format!("schema_version = 9\n{profile}[apps.editor]\nlinux = \"editor\"\n");
         assert_matches!(
@@ -438,4 +439,237 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     }
     let reloaded = Config::load_from_path(&path).expect("saved config loads");
     assert_eq!(reloaded.apps, config.apps);
+}
+
+/// The face a key shows follows the application in front, matched as its
+/// bindings are: a profile's own face wins; a key the profile rebinds without
+/// a face of its own shows its new action's icon, not the device-wide label
+/// that names the old action; every other key, and a live key in every
+/// profile, keeps the device-wide face.
+#[test]
+fn key_faces_follow_the_app_in_front() {
+    let pad = &ConfigKey::legacy_model("pad");
+    let config = load(&on_this_platform(
+        r#"schema_version = 11
+[devices.pad.bindings]
+gridBottomRight = "NextTab"
+gridMiddle = "Copy"
+[devices.pad.key_faces.gridBottomRight]
+label = "Next tab"
+[devices.pad.key_faces.gridMiddle]
+label = "Copy"
+[devices.pad.key_faces.gridTopLeft]
+label = "Build"
+[devices.pad.key_faces.gridTopRight]
+label = "Clock"
+[devices.pad.live_keys.gridTopRight]
+source = "Clock"
+[devices.pad.per_app_bindings."app:editor"]
+gridBottomRight = "Undo"
+gridMiddle = "Paste"
+[devices.pad.per_app_key_faces."app:editor".gridBottomRight]
+label = "Best\nPractices"
+symbol = { lucide = "star" }
+[devices.pad.per_app_key_faces."app:editor".gridTopRight]
+label = "not drawn: a live key"
+[apps.editor]
+PLATFORM = ["com.example.editor", "com.example.editorbeta"]
+"#,
+    ))
+    .expect("per-app key faces must load");
+    let grid = |name: &str| name.parse::<ButtonId>().expect("grid slot");
+    let label =
+        |face: Option<&crate::config::KeyFaceStyle>| face.and_then(|face| face.label.clone());
+    let editors: [AppId; 2] = ["com.example.editor".into(), "com.example.editorbeta".into()];
+    let other: AppId = "com.example.other".into();
+    let in_front = |slot, app| label(config.key_face_in_front(pad, grid(slot), app));
+    for app in &editors {
+        assert_eq!(
+            in_front("gridBottomRight", Some(app)).as_deref(),
+            Some("Best\nPractices")
+        );
+        assert_eq!(in_front("gridMiddle", Some(app)), None, "{app}");
+        assert_eq!(in_front("gridTopLeft", Some(app)).as_deref(), Some("Build"));
+        assert_eq!(
+            in_front("gridTopRight", Some(app)).as_deref(),
+            Some("Clock")
+        );
+    }
+    for app in [Some(&other), None] {
+        assert_eq!(
+            in_front("gridBottomRight", app).as_deref(),
+            Some("Next tab")
+        );
+        assert_eq!(in_front("gridMiddle", app).as_deref(), Some("Copy"));
+    }
+
+    // The editor reads the profile it has open by its exact key, and decides
+    // the same way.
+    let editor: AppProfileKey = "app:editor".into();
+    let in_profile =
+        |slot, profile| label(config.device(pad).key_face_in_profile(grid(slot), profile));
+    assert_eq!(
+        in_profile("gridBottomRight", Some(&editor)).as_deref(),
+        Some("Best\nPractices")
+    );
+    assert_eq!(in_profile("gridMiddle", Some(&editor)), None);
+    assert_eq!(
+        in_profile("gridTopRight", Some(&editor)).as_deref(),
+        Some("Clock")
+    );
+    assert_eq!(in_profile("gridMiddle", None).as_deref(), Some("Copy"));
+    assert_eq!(
+        config.device(pad).app_profiles().collect::<Vec<_>>(),
+        [&editor]
+    );
+}
+
+/// A profile that only styles keys is a profile like any other: listed,
+/// saved, and removed with its button overrides. A live key's face is stored
+/// device-wide whichever profile is open, and a face set back to the default
+/// leaves the profile, which goes once it holds nothing.
+#[test]
+fn a_profile_may_hold_only_key_faces() {
+    use crate::config::KeyFaceStyle;
+    let app: &AppId = &"com.example.App".into();
+    let profile = &AppProfileKey::from(app);
+    let slot = "gridTopLeft".parse::<ButtonId>().expect("grid slot");
+    let live = "gridTopRight".parse::<ButtonId>().expect("grid slot");
+    let labelled = |label: &str| KeyFaceStyle {
+        label: Some(label.into()),
+        ..KeyFaceStyle::default()
+    };
+    let pad = &ConfigKey::legacy_model("pad");
+    let mut config = Config::default();
+    config.edit_device(pad, |device| {
+        device.live_keys.insert(
+            live,
+            crate::config::LiveKey::new(crate::config::LiveSource::Clock),
+        )
+    });
+
+    config.edit_device(pad, |device| {
+        device.set_key_face_in_profile(slot, Some(profile), Some(labelled("Build")));
+    });
+    config.edit_device(pad, |device| {
+        device.set_key_face_in_profile(live, Some(profile), Some(labelled("Clock")));
+    });
+    assert_eq!(
+        config.device(pad).app_profiles().collect::<Vec<_>>(),
+        [profile]
+    );
+    assert_eq!(config.device(pad).key_face_in_profile(slot, None), None);
+    assert_eq!(
+        config.device(pad).key_face_in_profile(live, None),
+        Some(&labelled("Clock"))
+    );
+    assert_eq!(
+        config.key_face_in_front(pad, slot, Some(app)),
+        Some(&labelled("Build"))
+    );
+
+    let saved = toml::to_string(&config).expect("serialize");
+    assert!(
+        saved.contains("[devices.pad.per_app_key_faces.\"com.example.App\".gridTopLeft]"),
+        "{saved}"
+    );
+    let reloaded: Config = toml::from_str(&saved).expect("a saved face profile reloads");
+    assert_eq!(
+        reloaded
+            .device(pad)
+            .key_face_in_profile(slot, Some(profile)),
+        Some(&labelled("Build"))
+    );
+
+    let mut removed = reloaded.clone();
+    removed.edit_device(pad, |device| device.remove_app_profile(profile));
+    assert_eq!(removed.device(pad).app_profiles().count(), 0);
+    assert_eq!(removed.key_face_in_front(pad, slot, Some(app)), None);
+
+    let mut reset = reloaded;
+    reset.edit_device(pad, |device| {
+        device.set_key_face_in_profile(slot, Some(profile), Some(KeyFaceStyle::default()));
+    });
+    assert_eq!(reset.device(pad).app_profiles().count(), 0);
+    assert!(reset.devices["pad"].per_app_key_faces.is_empty());
+}
+
+/// One profile runs an application: the most specific key that holds button
+/// overrides or key faces. An exact profile that rebinds a key without a face
+/// therefore shows the new action's icon, not a face an alias profile gave the
+/// key for an action that no longer runs, and the editor's preview of the
+/// exact profile agrees.
+#[test]
+fn exact_binding_profile_does_not_inherit_an_alias_face() {
+    let pad = &ConfigKey::legacy_model("pad");
+    let config = load(&on_this_platform(
+        r#"schema_version = 11
+[devices.pad.bindings]
+gridMiddle = "Cut"
+[devices.pad.per_app_bindings."app:editor"]
+gridMiddle = "Copy"
+[devices.pad.per_app_key_faces."app:editor".gridMiddle]
+label = "Copy"
+[devices.pad.per_app_bindings."com.example.editor"]
+gridMiddle = "Paste"
+[apps.editor]
+PLATFORM = "com.example.editor"
+"#,
+    ))
+    .expect("both profiles must load");
+    let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
+    let app: &AppId = &"com.example.editor".into();
+    let profile = &AppProfileKey::from(app);
+    assert_eq!(
+        config
+            .effective_bindings(pad, Some(AppContext::Foreground(app)))
+            .get(&middle),
+        Some(&Binding::Single(Action::Paste))
+    );
+    assert_eq!(config.key_face_in_front(pad, middle, Some(app)), None);
+    assert_eq!(
+        config
+            .device(pad)
+            .key_face_in_profile(middle, Some(profile)),
+        None
+    );
+}
+
+/// The other half of one running profile: an exact profile that only styles
+/// keys is the one the application runs under, so it runs the device-wide
+/// bindings the editor shows for that profile — not an alias profile's
+/// overrides its faces were never made for.
+#[test]
+fn an_exact_face_profile_runs_the_app_under_it() {
+    let pad = &ConfigKey::legacy_model("pad");
+    let config = load(&on_this_platform(
+        r#"schema_version = 11
+[devices.pad.bindings]
+gridMiddle = "Cut"
+[devices.pad.per_app_bindings."app:editor"]
+gridMiddle = "Copy"
+[devices.pad.per_app_key_faces."com.example.editor".gridMiddle]
+label = "Cut"
+[apps.editor]
+PLATFORM = "com.example.editor"
+"#,
+    ))
+    .expect("both profiles must load");
+    let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
+    let app: &AppId = &"com.example.editor".into();
+    let profile = &AppProfileKey::from(app);
+    assert_eq!(config.app_profile_for(pad, app), Some(profile));
+    assert!(!config.has_app_override(pad, app));
+    assert_eq!(
+        config
+            .effective_bindings(pad, Some(AppContext::Foreground(app)))
+            .get(&middle),
+        Some(&Binding::Single(Action::Cut))
+    );
+    assert_eq!(
+        config
+            .key_face_in_front(pad, middle, Some(app))
+            .and_then(|face| face.label.as_deref()),
+        Some("Cut")
+    );
 }

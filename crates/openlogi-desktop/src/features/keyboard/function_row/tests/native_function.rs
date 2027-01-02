@@ -10,7 +10,7 @@ use openlogi_core::config::{Config, ConfigFile};
 const KEY: &str = "unit:4f4c4402";
 const CALCULATOR: ButtonId = ButtonId::control(0x000a);
 
-mod selection;
+pub(super) mod selection;
 
 /// Without image/depot downloads.
 struct CalculatorInspector {
@@ -32,6 +32,7 @@ impl Render for CalculatorInspector {
                     binding_icon: action_icon_path(&Action::Copy),
                     bound: true,
                     lcd_icon: None,
+                    face: None,
                 }],
                 &self.view,
                 cx,

@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
-use openlogi_core::config::{Config, ConfigKey, MouseProfileTarget, canonical_device_key};
+use openlogi_core::config::{
+    Config, ConfigKey, MouseProfileTarget, PictureRevisions, canonical_device_key,
+};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
 use openlogi_core::hid::HostSlot;
@@ -26,6 +28,7 @@ use tracing::{debug, info};
 
 use crate::action_ring::ActionRingSessionSpec;
 use crate::hardware::{HardwareContext, KeptOsLayouts};
+use crate::live_keys::LiveKeys;
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
 
@@ -33,6 +36,7 @@ mod devices;
 mod inventory;
 mod keyboard;
 mod lights;
+mod live_keys;
 mod publish;
 mod reapply;
 mod reload;
@@ -134,6 +138,12 @@ pub struct Orchestrator {
     /// cell cannot go stale behind a new code path.
     observable: Arc<ObservableState>,
     low_battery: LowBatteryWatch,
+    live: LiveKeys,
+    /// See [`Self::live_keys_changed`].
+    live_changed: Arc<tokio::sync::Notify>,
+    /// Read by the live-key watcher off this lock
+    /// ([`Self::set_picture_revisions`]).
+    picture_revisions: PictureRevisions,
 }
 
 impl Orchestrator {
@@ -179,6 +189,9 @@ impl Orchestrator {
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            live: LiveKeys::default(),
+            live_changed: Arc::default(),
+            picture_revisions: PictureRevisions::default(),
         };
         orch.rebuild();
         orch.observable

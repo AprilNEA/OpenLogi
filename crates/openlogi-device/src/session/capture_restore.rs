@@ -14,6 +14,7 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
+use hidpp::feature::multi_roller::{MultiRollerFeature, RollerId, RollerReportingMode};
 use hidpp::feature::root::RootFeature;
 use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
 use hidpp::protocol::{
@@ -389,6 +390,25 @@ impl GKeysRestore {
     }
 }
 
+/// The `0x4610` rollers a capture session diverted. Teardown selects native
+/// reporting for each, like a `0x1b04` control: a roller found diverted
+/// before arming is left over from a session that never tore down (or
+/// another host app), and handing it back keeps it working natively.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RollerRestore {
+    feature_index: FeatureIndex,
+    rollers: Vec<RollerId>,
+}
+
+impl RollerRestore {
+    pub(crate) fn new(feature_index: FeatureIndex, rollers: Vec<RollerId>) -> Option<Self> {
+        (!rollers.is_empty()).then_some(Self {
+            feature_index,
+            rollers,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CaptureStop {
     Shutdown,
@@ -408,6 +428,7 @@ pub struct CaptureRestorePlan {
     pub(crate) main_wheel: Option<HiResWheelRestore>,
     pub(crate) host: Option<HostRestore>,
     pub(crate) g_keys: Option<GKeysRestore>,
+    pub(crate) rollers: Option<RollerRestore>,
 }
 
 impl fmt::Debug for CaptureRestorePlan {
@@ -424,6 +445,10 @@ impl fmt::Debug for CaptureRestorePlan {
             .field("has_main_wheel", &self.main_wheel.is_some())
             .field("host_mode", &self.host.is_some())
             .field("g_key_row", &self.g_keys.is_some())
+            .field(
+                "roller_count",
+                &self.rollers.as_ref().map_or(0, |r| r.rollers.len()),
+            )
             .finish()
     }
 }
@@ -491,6 +516,19 @@ impl RestorePlan for CaptureRestorePlan {
         if let Some(host) = &self.host {
             restored &= host.restore_on(&channel, device_index).await;
         }
+        if let Some(rollers) = &self.rollers {
+            let feature =
+                MultiRollerFeature::new(channel.clone(), device_index, rollers.feature_index);
+            for &roller in &rollers.rollers {
+                if !registry.is_current(current) {
+                    return false;
+                }
+                restored &= restore_result(
+                    feature.set_mode(roller, RollerReportingMode::Native).await,
+                    "dialpad roller",
+                );
+            }
+        }
         if !registry.is_current(current) {
             return false;
         }
@@ -523,6 +561,7 @@ impl PendingCaptureRestore {
                 main_wheel: None,
                 host: None,
                 g_keys: None,
+                rollers: None,
             },
         )
     }
@@ -533,6 +572,7 @@ impl PendingCaptureRestore {
             && plan.main_wheel.is_none()
             && plan.host.is_none()
             && plan.g_keys.is_none()
+            && plan.rollers.is_none()
         {
             return None;
         }

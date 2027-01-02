@@ -57,6 +57,9 @@ pub enum DeviceKind {
     /// An identity hint only. UI controls are gated by the dedicated light
     /// capability descriptor, never by this variant alone.
     Light,
+    /// Dialpads: a rotary dial and roller plus a few keys (the MX Creative
+    /// Dialpad). Appended last — the wire encodes this enum by index.
+    Dialpad,
 }
 
 impl DeviceKind {
@@ -65,7 +68,7 @@ impl DeviceKind {
     /// and the agent captures it on the keyboard input plane.
     #[must_use]
     pub const fn is_keyboard_family(self) -> bool {
-        matches!(self, Self::Keyboard | Self::Numpad)
+        matches!(self, Self::Keyboard | Self::Numpad | Self::Dialpad)
     }
 
     /// Whether the kind identifies a pointer, independently of measured features.
@@ -123,6 +126,7 @@ impl DeviceKind {
             Self::Camera => "camera.camera",
             Self::Unknown => "device.device",
             Self::Light => "device.lighting",
+            Self::Dialpad => "device.dialpad",
         }
     }
 }
@@ -232,6 +236,11 @@ pub struct Capabilities {
     /// crosses the IPC and the persisted identity.
     #[serde(default)]
     pub drag_hold: bool,
+    /// The brightness of the device's display keys can be set — HID++
+    /// `0x8040 BrightnessControl`, as on the MX Creative Keypad. Appended:
+    /// crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub key_brightness: bool,
 }
 
 impl Capabilities {
@@ -291,6 +300,7 @@ impl Capabilities {
             change_host: ids.contains(&0x1814),
             // Measured from the control table, not a feature ID.
             drag_hold: false,
+            key_brightness: ids.contains(&0x8040),
         }
     }
 
@@ -311,7 +321,9 @@ impl Capabilities {
             },
             // A numpad's controls are HID++ buttons (page buttons / grid keys)
             // — keep its Keys panel configurable before the first probe.
-            DeviceKind::Numpad => Self {
+            // A dialpad's keys, dial and roller are bindable controls too, so
+            // a dialpad never seen online keeps its Keys panel the same way.
+            DeviceKind::Numpad | DeviceKind::Dialpad => Self {
                 buttons: true,
                 ..Self::default()
             },
@@ -448,6 +460,19 @@ impl BatteryInfo {
             (None, BatteryLevel::Low) => Some(BatteryAttention::Low),
             _ => None,
         }
+    }
+
+    /// How full to draw the battery, in percent: the reported percentage, else
+    /// a value standing for the firmware's coarse level. `None` without either.
+    #[must_use]
+    pub fn drawn_charge(&self) -> Option<u8> {
+        self.percentage.or(match self.level {
+            BatteryLevel::Critical => Some(CRITICAL_BATTERY_PERCENT),
+            BatteryLevel::Low => Some(LOW_BATTERY_PERCENT),
+            BatteryLevel::Good => Some(60),
+            BatteryLevel::Full => Some(100),
+            BatteryLevel::Unknown => None,
+        })
     }
 
     /// Whether this reading should draw the user's attention at all.

@@ -5,10 +5,10 @@
 
 use super::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement, Interactivity,
     IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce, Role, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, linear_color_stop,
-    linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb,
+    linear_gradient, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -44,6 +44,11 @@ pub(crate) fn list_fade(pal: theme::Palette) -> Div {
         ))
 }
 
+/// The color of a callout that is not highlighted.
+pub(crate) fn leader_rest_color() -> Hsla {
+    hsla(0., 0., 0.55, 0.35)
+}
+
 /// Paint a routed callout in canvas-local coordinates without changing its route.
 pub(crate) fn paint_leader(
     origin: Point<Pixels>,
@@ -51,7 +56,23 @@ pub(crate) fn paint_leader(
     highlighted: bool,
     window: &mut Window,
 ) {
-    let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
+    let (width, color) = if highlighted {
+        (px(2.), theme::accent())
+    } else {
+        (px(1.), leader_rest_color())
+    };
+    paint_leader_line(origin, corners, width, color, window);
+}
+
+/// [`paint_leader`] for a view whose callouts have more states than two.
+pub(crate) fn paint_leader_line(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    width: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(width);
     for (i, &(x, y)) in corners.iter().enumerate() {
         let corner = origin + point(px(x), px(y));
         if i == 0 {
@@ -61,11 +82,7 @@ pub(crate) fn paint_leader(
         }
     }
     if let Ok(path) = path.build() {
-        if highlighted {
-            window.paint_path(path, rgb(theme::ACCENT_BLUE));
-        } else {
-            window.paint_path(path, hsla(0., 0., 0.55, 0.35));
-        }
+        window.paint_path(path, color);
     }
 }
 

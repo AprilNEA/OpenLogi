@@ -15,7 +15,8 @@ use std::time::Duration;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
 use openlogi_core::config::{
-    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, KeyDisplayBrightness, Lighting,
+    MicrophoneIndicatorAppearance,
 };
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -38,10 +39,15 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
-///      swipe while held and dragged.
-///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v50: `DeviceKind::Dialpad` appended, and `ButtonId` gains the
+///      `DialLeft`/`DialRight`/`RollerUp`/`RollerDown` names — the MX
+///      Creative Dialpad's dial and roller. `HidppOperation::WriteKeyBrightness`
+///      appended — the MX Creative Keypad's LCD brightness.
+///      `Action::ActivateLiveKey` appended — a keypad key that shows a live
+///      value. `Capabilities::key_brightness` appended — measured `0x8040`
+///      display-key brightness — with `HidppOperation::ReadKeyBrightness`
+///      and the `read_key_brightness`/`set_key_brightness` calls.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -1047,11 +1053,22 @@ pub trait Agent {
     async fn action_ring_unhover(
         session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError>;
-
     /// Wait for the microphone state or presentation to differ from `previous`.
     /// Returns the current observation after a bounded reconciliation interval.
     /// `Unavailable` means disabled or unreadable and must hide the badge.
     async fn microphone_indicator(
         previous: MicrophoneIndicatorObservation,
     ) -> MicrophoneIndicatorObservation;
+    /// Read the brightness of the display keys on `route` (HID++ `0x8040`),
+    /// as a percentage of the range the device reports.
+    async fn read_key_brightness(route: DeviceRoute) -> Result<KeyDisplayBrightness, WriteError>;
+    /// Write the brightness of the display keys on `route` now and answer
+    /// with what the device reads back. A newer write requested before this
+    /// one's turn — the agent's own reconnect or config-reload write
+    /// included — makes it write nothing and answer
+    /// [`WriteError::WriteSuperseded`].
+    async fn set_key_brightness(
+        route: DeviceRoute,
+        brightness: KeyDisplayBrightness,
+    ) -> Result<KeyDisplayBrightness, WriteError>;
 }

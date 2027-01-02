@@ -34,18 +34,24 @@
 //! The plain F1–F12 codes of an Fn-locked row travel the ordinary HID keyboard
 //! interface and never reach `0x1b04`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
+use hidpp::feature::multi_roller::{
+    MultiRollerFeature, RollerId, RollerReportingMode, RollerRotation,
+};
 use hidpp::protocol::{
     DeviceIndex,
     v20::{self, FeatureIndex},
 };
-use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey};
+use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey, Rotary};
+use openlogi_core::hid::{DialpadDescriptor, HidppOperation, paired_dialpad};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
@@ -54,19 +60,19 @@ use crate::keypad_vendor::{VendorFunction, input_payload};
 use hidpp::feature::root::RootFeature;
 
 use super::capture::{
-    ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, read_until_stopped,
-    run_capture,
+    ArmedCapture, CaptureHost, CaptureListeners, Liveness, ReportingChangeStream, arm_listening,
+    open_device, read_until_stopped, run_listening,
 };
 use super::capture_restore::{
     ArmedReporting, CaptureRestorePlan, CaptureSessionStop, DivertedControls, GKeysRestore,
-    divert_keyboard_key,
+    RollerRestore, divert_keyboard_key,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
     PendingCaptureRestore, enumerate_controls,
 };
-use super::restore::rollback_start;
 use crate::channel::route::DeviceRoute;
+use crate::inventory::went_unanswered;
 use crate::{ChannelRegistry, SharedChannel};
 
 use crate::reprog_controls::{self, CidInfo, ControlId, RawControlEvent, ReprogControlsV4};
@@ -109,6 +115,14 @@ pub struct KeyboardWanted {
     pub grid: BTreeSet<GridKey>,
     /// What to do with the G-series gaming cluster.
     pub gaming: GamingWanted,
+    /// Dialpad rotary controls to divert over `0x4610` MultiRoller. Only a
+    /// known dialpad ([`DeviceRoute::dialpad`], or [`paired_dialpad`] for
+    /// the model IDs a device behind a receiver reports) says which roller is
+    /// which control; on any other device they are skipped with a debug log.
+    ///
+    /// [`DeviceRoute::dialpad`]: openlogi_core::hid::DeviceRoute::dialpad
+    /// [`paired_dialpad`]: openlogi_core::hid::paired_dialpad
+    pub rotary: BTreeSet<Rotary>,
 }
 
 /// What a session does with a G-series keyboard's gaming cluster.
@@ -147,32 +161,41 @@ pub async fn run_keyboard_capture_session(
     })
     .await?;
     let shared = host.channel_for(&route)?;
-    let armed = arm_keyboard(&shared, wanted, host.registry, &mut host.shutdown).await?;
-    Ok(run_capture(shared, armed, host).await)
+    let (armed, listeners) = arm_keyboard(
+        &shared,
+        wanted,
+        &host.sink,
+        host.registry,
+        &mut host.shutdown,
+    )
+    .await?;
+    Ok(run_listening(shared, armed, listeners, host).await)
 }
 
+/// The session listens before its first diversion write: a dialpad roller
+/// reports a turn as soon as the firmware has diverted it, which can be
+/// before that write's reply arrives — or while the next roller is being
+/// diverted. Those reports reach `sink` like any later one.
+///
 /// A stop on `shutdown` ends arming before the first divert. After that, the
 /// caller hears it once the keys are armed.
 async fn arm_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
+    sink: &mpsc::UnboundedSender<CapturedInput>,
     registry: &ChannelRegistry,
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
-) -> Result<ArmedKeys, CaptureSessionFailure> {
-    let mut armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
-    // Arming is the first change, from no key captured to the wanted set.
-    if let Err(error) = armed.retarget().await {
-        let pending = armed.into_pending(shared);
-        return Err(rollback_start(error, pending, registry).await);
-    }
-    Ok(armed)
+) -> Result<(ArmedKeys, CaptureListeners), CaptureSessionFailure> {
+    let armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
+    arm_listening(armed, shared, sink, registry).await
 }
 
+/// Diverts no key and no roller yet.
 async fn read_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
 ) -> Result<ArmedKeys, CaptureError> {
-    let device = open_device(shared).await?;
+    let mut device = open_device(shared).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
@@ -190,6 +213,7 @@ async fn read_keyboard(
         Some(rc) => enumerate_controls(rc).await?,
         None => Vec::new(),
     };
+    let rollers = arm_rollers(shared, &mut device).await?;
     Ok(ArmedKeys {
         controls: controls.map(DivertedControls::new),
         table,
@@ -198,8 +222,161 @@ async fn read_keyboard(
         root,
         shared: shared.clone(),
         gaming: Arc::default(),
+        rollers,
         wanted,
     })
+}
+
+/// Resolve a dialpad's `0x4610` rollers to its rotary controls. Writes
+/// nothing: a roller is diverted only once a binding wants it. `None` when
+/// the device is no known dialpad or lacks the feature. A roller the device
+/// gives no resolution for is left out, so it stays native: its increments
+/// cannot be told from whole steps.
+async fn arm_rollers(
+    shared: &SharedChannel,
+    device: &mut hidpp::device::Device,
+) -> Result<Option<ArmedRollers>, CaptureError> {
+    let routed = shared.route().dialpad();
+    if routed.is_none() && shared.device_index() == DeviceIndex::DIRECT {
+        return Ok(None);
+    }
+    let Some(info) = device
+        .root()
+        .get_feature(MultiRollerFeature::ID)
+        .await
+        .map_err(CaptureError::from)?
+    else {
+        if routed.is_some() {
+            warn!("dialpad exposes no 0x4610 MultiRoller — dial and roller stay native");
+        }
+        return Ok(None);
+    };
+    // A receiver slot names no product, so a device with rollers is asked.
+    let dialpad = match routed {
+        Some(dialpad) => dialpad,
+        None => match reported_dialpad(device).await? {
+            Some(dialpad) => dialpad,
+            None => return Ok(None),
+        },
+    };
+    let feature = MultiRollerFeature::new(
+        Arc::clone(shared.channel()),
+        shared.device_index(),
+        info.index,
+    );
+    let mut rollers = BTreeMap::new();
+    for (rotary, id) in [
+        (Rotary::Dial, dialpad.dial_roller),
+        (Rotary::Roller, dialpad.roller_roller),
+    ] {
+        let id = RollerId(id);
+        let reported = match feature.get_roller_capabilities(id).await {
+            Ok(caps) => NonZeroU8::new(caps.increments_per_revolution),
+            // Nothing is known of the roller yet: arming again asks again.
+            Err(error) if went_unanswered(&error) => return Err(error.into()),
+            Err(error) => {
+                debug!(?rotary, ?error, "roller refused its capabilities");
+                None
+            }
+        };
+        if let Some(per_revolution) = reported {
+            rollers.insert(rotary, (id, per_revolution));
+        } else {
+            warn!(
+                ?rotary,
+                "dialpad gives no resolution for it — it stays native"
+            );
+        }
+    }
+    Ok(Some(ArmedRollers {
+        feature,
+        feature_index: info.index,
+        rollers,
+        dispatch: Arc::default(),
+    }))
+}
+
+/// The known dialpad the device says it is through `0x0003`. A session has
+/// no wireless PID to offer: it asks the device itself.
+async fn reported_dialpad(
+    device: &mut hidpp::device::Device,
+) -> Result<Option<&'static DialpadDescriptor>, CaptureError> {
+    let reported = crate::write::device_information(device, HidppOperation::ResolveFeature)
+        .await
+        .map_err(|error| CaptureError::Hidpp(error.to_string()))?;
+    Ok(reported.and_then(|reported| paired_dialpad(None, &reported.model_id)))
+}
+
+/// A dialpad's `0x4610` rollers, and which of its rotary controls the session
+/// diverted.
+struct ArmedRollers {
+    feature: MultiRollerFeature,
+    feature_index: FeatureIndex,
+    /// Each rotary control's roller and its increments per revolution.
+    rollers: BTreeMap<Rotary, (RollerId, NonZeroU8)>,
+    /// Every roller whose diversion may have been written, and what the report
+    /// handler dispatches its turns as.
+    dispatch: Arc<Mutex<BTreeMap<RollerId, (Rotary, NonZeroU8)>>>,
+}
+
+impl ArmedRollers {
+    fn dispatch(&self) -> MutexGuard<'_, BTreeMap<RollerId, (Rotary, NonZeroU8)>> {
+        self.dispatch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hand back the rotary controls `wanted` drops, then divert the ones it
+    /// adds. A control in both is not written.
+    async fn follow(&mut self, wanted: &BTreeSet<Rotary>) -> Result<(), CaptureError> {
+        let hand_back: Vec<RollerId> = self
+            .dispatch()
+            .iter()
+            .filter(|(_, (rotary, _))| !wanted.contains(rotary))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in hand_back {
+            self.feature
+                .set_mode(id, RollerReportingMode::Native)
+                .await
+                .map_err(CaptureError::from)?;
+            // Forgotten only once the firmware has it back.
+            self.dispatch().remove(&id);
+        }
+        for (&rotary, &(id, per_revolution)) in &self.rollers {
+            if !wanted.contains(&rotary) || self.dispatch().contains_key(&id) {
+                continue;
+            }
+            // Recorded before the write, so a transport failure still hands
+            // it back, and a turn reported before the reply reaches the
+            // session's listener, which is already installed (see
+            // `arm_keyboard`).
+            self.dispatch().insert(id, (rotary, per_revolution));
+            self.feature
+                .set_mode(id, RollerReportingMode::Diverted)
+                .await
+                .map_err(CaptureError::from)?;
+        }
+        Ok(())
+    }
+
+    fn diverted_ids(&self) -> Vec<RollerId> {
+        self.dispatch().keys().copied().collect()
+    }
+}
+
+/// Decode a channel message into a [`RollerRotation`] when it is the
+/// unsolicited `0x4610` rotation event (function `0`, software id `0`) for
+/// `(device_index, feature_index)`.
+fn decode_rotation(
+    msg: &v20::Message,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
+) -> Option<RollerRotation> {
+    let header = msg.header();
+    (header.device_index == device_index
+        && header.feature_index == feature_index
+        && header.software_id.to_lo() == 0
+        && header.function_id.to_lo() == 0)
+        .then(|| RollerRotation::from_payload(&msg.extend_payload()))
 }
 
 /// The report handler reads it on the channel's read thread while a divert-set
@@ -610,6 +787,8 @@ struct ArmedKeys {
     root: Arc<RootFeature>,
     shared: SharedChannel,
     gaming: Arc<Mutex<GamingKeys>>,
+    /// A dialpad's rollers, when the device is one.
+    rollers: Option<ArmedRollers>,
     /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
 }
@@ -733,6 +912,7 @@ impl ArmedCapture for ArmedKeys {
             keys = self.keys().controls.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
+            rotary = self.rollers.as_ref().map_or(0, |r| r.dispatch().len()),
             wake_rearm,
             "keyboard key capture active"
         );
@@ -750,7 +930,31 @@ impl ArmedCapture for ArmedKeys {
         let keys = Arc::clone(&self.keys);
         let gaming = Arc::clone(&self.gaming);
         self.gaming().sink = Some(sink.clone());
+        let rollers = self
+            .rollers
+            .as_ref()
+            .map(|r| (r.feature_index, Arc::clone(&r.dispatch)));
         move |msg| {
+            if let Some((roller_index, dispatch)) = &rollers
+                && let Some(rotation) = decode_rotation(msg, device_index, *roller_index)
+            {
+                let target = dispatch
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&rotation.roller)
+                    .copied();
+                if let Some((rotary, per_revolution)) = target
+                    && rotation.delta != 0
+                {
+                    let _ = sink.send(CapturedInput::Rotation {
+                        rotary,
+                        increments: i16::from(rotation.delta),
+                        per_revolution,
+                        at: Instant::now(),
+                    });
+                }
+                return;
+            }
             gaming
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -790,6 +994,17 @@ impl ArmedCapture for ArmedKeys {
         if let Some(controls) = &self.controls {
             controls.rearm(withdrawn.as_mut()).await?;
         }
+        if let Some(rollers) = &self.rollers {
+            for id in rollers.diverted_ids() {
+                tokio::select! {
+                    biased;
+                    () = withdrawn.as_mut() => return Err(CaptureError::DeviceNotFound),
+                    diverted = rollers
+                        .feature
+                        .set_mode(id, RollerReportingMode::Diverted) => diverted?,
+                };
+            }
+        }
         // The keyboard forgets a taken row when it power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
         // a failed retake ends the session and capture arms again.
@@ -827,7 +1042,14 @@ impl ArmedCapture for ArmedKeys {
                 "keyboard divert set changed"
             );
         }
-        self.apply(change).await
+        self.apply(change).await?;
+        if let Some(rollers) = self.rollers.as_mut() {
+            return rollers.follow(&wanted.rotary).await;
+        }
+        if !wanted.rotary.is_empty() {
+            debug!("rotary controls requested on a device without dialpad rollers — skipped");
+        }
+        Ok(())
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
@@ -842,11 +1064,15 @@ impl ArmedCapture for ArmedKeys {
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
+        let rollers = self
+            .rollers
+            .and_then(|r| RollerRestore::new(r.feature_index, r.diverted_ids()));
         PendingCaptureRestore::new(
             retired,
             CaptureRestorePlan {
                 reprog: self.controls.and_then(DivertedControls::into_restore),
                 g_keys,
+                rollers,
                 ..Default::default()
             },
         )
@@ -856,7 +1082,143 @@ impl ArmedCapture for ArmedKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel::scripted::{
+        ScriptedRawHidChannel, feature_error, ping_reply, scripted_channel,
+    };
+    use hidpp::feature::device_information::DeviceInformationFeature;
     use openlogi_core::binding::{GridKey, KNOWN_CONTROLS};
+
+    /// The `0x4610` rollers a session resolves for a device in pairing slot 3
+    /// of a Bolt receiver that reports `model_id` through `0x0003`, with or
+    /// without `MultiRoller`, and how many `0x0003` lookups and reads the
+    /// session sent.
+    async fn rollers_behind_a_receiver(
+        model_id: u16,
+        has_rollers: bool,
+    ) -> (Option<BTreeMap<Rotary, (RollerId, NonZeroU8)>>, usize) {
+        let (resolved, info_requests) =
+            rollers_answering(model_id, has_rollers, |request, mut reply| {
+                reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 };
+                reply
+            })
+            .await;
+        let resolved = resolved.expect("every lookup is answered");
+        (resolved, info_requests)
+    }
+
+    /// [`rollers_behind_a_receiver`] on a device that answers a roller's
+    /// capability read with what `capabilities` makes of the request and an
+    /// empty reply to it.
+    async fn rollers_answering(
+        model_id: u16,
+        has_rollers: bool,
+        capabilities: impl Fn(&[u8], Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (
+        Result<Option<BTreeMap<Rotary, (RollerId, NonZeroU8)>>, CaptureError>,
+        usize,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const INFO_INDEX: u8 = 0x02;
+        const ROLLER_INDEX: u8 = 0x0d;
+        let info_requests = Arc::new(AtomicUsize::new(0));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let info_requests = Arc::clone(&info_requests);
+            move |request| {
+                if let Some(reply) = ping_reply(request) {
+                    return Some(reply);
+                }
+                let mut reply = vec![0; 20];
+                reply[0] = 0x11;
+                reply[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0) => {
+                        reply[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                            DeviceInformationFeature::ID => {
+                                info_requests.fetch_add(1, Ordering::Relaxed);
+                                INFO_INDEX
+                            }
+                            MultiRollerFeature::ID if has_rollers => ROLLER_INDEX,
+                            _ => 0,
+                        };
+                    }
+                    (INFO_INDEX, 0) => {
+                        info_requests.fetch_add(1, Ordering::Relaxed);
+                        reply[11..13].copy_from_slice(&model_id.to_be_bytes());
+                    }
+                    (ROLLER_INDEX, 1) => return Some(capabilities(request, reply)),
+                    _ => return None,
+                }
+                Some(reply)
+            }
+        });
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let shared = SharedChannel::new(
+                scripted_channel(raw).await,
+                DeviceRoute::Bolt {
+                    receiver_uid: "AABBCC".into(),
+                    slot: 3,
+                },
+            );
+            let mut device = open_device(&shared).await.expect("the device answers");
+            arm_rollers(&shared, &mut device)
+                .await
+                .map(|armed| armed.map(|armed| armed.rollers))
+        })
+        .await
+        .expect("the rollers resolve before the test deadline");
+        (resolved, info_requests.load(Ordering::Relaxed))
+    }
+
+    /// A Bolt route names no product, so the dialpad's own model ID says
+    /// which roller is the dial.
+    #[tokio::test]
+    async fn a_dialpad_behind_a_receiver_resolves_its_dial_and_roller() {
+        assert_eq!(
+            rollers_behind_a_receiver(0xbc00, true).await.0,
+            Some(BTreeMap::from([
+                (Rotary::Dial, (RollerId(1), NonZeroU8::new(180).unwrap())),
+                (Rotary::Roller, (RollerId(0), NonZeroU8::new(40).unwrap())),
+            ]))
+        );
+    }
+
+    /// The device's answer that it does not describe a roller, or describes it
+    /// as having no increments, leaves that roller out; a busy device has not
+    /// answered, so arming fails and asks again.
+    #[tokio::test]
+    async fn a_roller_without_a_resolution_is_left_out_unless_the_device_was_busy() {
+        let dial_gets = |answer: fn(&[u8], Vec<u8>) -> Vec<u8>| {
+            rollers_answering(0xbc00, true, move |request, mut reply| {
+                if request[4] == 1 {
+                    return answer(request, reply);
+                }
+                reply[4] = 0x28;
+                reply
+            })
+        };
+        let roller_only =
+            BTreeMap::from([(Rotary::Roller, (RollerId(0), NonZeroU8::new(40).unwrap()))]);
+
+        let (refused, _) = dial_gets(|request, _| feature_error(request, 0x02)).await;
+        assert_eq!(refused.unwrap().as_ref(), Some(&roller_only));
+        let (zero, _) = dial_gets(|_, reply| reply).await;
+        assert_eq!(zero.unwrap().as_ref(), Some(&roller_only));
+        let (busy, _) = dial_gets(|request, _| feature_error(request, 0x08)).await;
+        assert!(busy.is_err(), "a busy device was taken for a refusal");
+    }
+
+    /// Rollers alone don't make a dialpad: an unknown product's stay native.
+    #[tokio::test]
+    async fn an_unknown_device_with_rollers_behind_a_receiver_stays_native() {
+        assert_eq!(rollers_behind_a_receiver(0xb034, true).await.0, None);
+    }
+
+    /// A receiver keyboard without `0x4610` costs its session one feature
+    /// lookup: it is never asked which product it is.
+    #[tokio::test]
+    async fn a_keyboard_without_rollers_behind_a_receiver_is_not_asked_its_model() {
+        assert_eq!(rollers_behind_a_receiver(0xbc00, false).await, (None, 0));
+    }
 
     /// The keyboard catalog names keys; the mouse capture path owns the
     /// standard-button, gesture-source and DPI-shift control families. One
@@ -1344,6 +1706,7 @@ mod tests {
                 },
             ),
             gaming: Arc::default(),
+            rollers: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
 
@@ -1357,6 +1720,78 @@ mod tests {
             Err(_),
             "a native key must restart capture"
         );
+    }
+
+    #[tokio::test]
+    async fn a_roller_that_cannot_be_rediverted_after_wake_ends_the_session() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let divert_fails = Arc::new(AtomicBool::new(false));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let divert_fails = Arc::clone(&divert_fails);
+            move |request| {
+                if request[2] == G.get() && divert_fails.load(Ordering::Relaxed) {
+                    return Some(feature_error(request, 2));
+                }
+                let mut response = vec![0; 20];
+                response[..7].copy_from_slice(&request[..7]);
+                response[0] = 0x11;
+                if request[2] == 0 {
+                    response[4] = 4;
+                }
+                Some(response)
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let channel = scripted_channel(raw).await;
+            let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
+                .await
+                .expect("the scripted dialpad answers");
+            let dial = (RollerId(1), NonZeroU8::new(180).unwrap());
+            let armed = ArmedKeys {
+                controls: None,
+                table: Vec::new(),
+                keys: Arc::default(),
+                grid: Arc::default(),
+                root: device.root(),
+                shared: SharedChannel::new(
+                    Arc::clone(&channel),
+                    DeviceRoute::Direct {
+                        vendor_id: 0x046d,
+                        product_id: 0xbc00,
+                    },
+                ),
+                gaming: Arc::default(),
+                rollers: Some(ArmedRollers {
+                    feature: MultiRollerFeature::new(channel, DeviceIndex::DIRECT, G),
+                    feature_index: G,
+                    rollers: BTreeMap::from([(Rotary::Dial, dial)]),
+                    dispatch: Arc::new(Mutex::new(BTreeMap::from([(
+                        dial.0,
+                        (Rotary::Dial, dial.1),
+                    )]))),
+                }),
+                wanted: watch::channel(KeyboardWanted::default()).1,
+            };
+
+            armed
+                .rearm(std::future::pending())
+                .await
+                .expect("a diverted dial keeps the session");
+            std::assert_matches!(
+                armed.rearm(std::future::ready(())).await,
+                Err(CaptureError::DeviceNotFound),
+                "a withdrawn channel stops the dial's rearm"
+            );
+            divert_fails.store(true, Ordering::Relaxed);
+            std::assert_matches!(
+                armed.rearm(std::future::pending()).await,
+                Err(_),
+                "a native dial must restart capture"
+            );
+        })
+        .await
+        .expect("every rearm after the wake ends before the test deadline");
     }
 
     #[tokio::test]
@@ -1403,6 +1838,7 @@ mod tests {
                 },
             ),
             gaming: Arc::default(),
+            rollers: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
         armed.gaming().set_row(GRow::Taken { index: G });
