@@ -1568,8 +1568,8 @@ mod tests {
     /// backlight. The ring outlives the press that opened it, so the keyboard's
     /// capture session must travel from the press through the activation; a
     /// cycle without it is dropped as origin-less and the ring does nothing.
-    #[test]
-    fn keyboard_ring_activation_preserves_cycle_origin() {
+    #[tokio::test]
+    async fn keyboard_ring_activation_preserves_cycle_origin() {
         use openlogi_core::binding::{ActionRingConfig, ActionRingSlot, RingAction};
 
         use crate::action_ring::{ActionRingManager, ActionRingSessionSpec};
@@ -1610,8 +1610,9 @@ mod tests {
             Some(&trigger),
             ActionDispatchTarget::capture(),
         );
-        let opened = received
-            .blocking_recv()
+        let opened = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("the keyboard press must open the ring in time")
             .expect("the keyboard press must open the ring");
         let ActionRequest::ShowActionsRing {
             device_key,
@@ -1628,7 +1629,9 @@ mod tests {
         );
         assert!(dispatcher.buttons.try_hidpp_up(&session, ButtonId::Back));
         assert_eq!(
-            received.blocking_recv(),
+            tokio::time::timeout(Duration::from_secs(5), received.recv())
+                .await
+                .expect("the ring trigger release must arrive in time"),
             Some(ActionRequest::ActionsRingTriggerReleased)
         );
 
