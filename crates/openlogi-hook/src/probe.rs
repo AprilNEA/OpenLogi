@@ -93,8 +93,9 @@ pub trait PointerProbe {
     /// when the window system does not answer or the screen is locked.
     fn displays(&mut self) -> Vec<DisplayBounds>;
 
-    /// The edges to watch from now on, instead of the ones given before. They
-    /// come from the displays last read, and are given again when those change.
+    /// The edges to watch from now on, instead of the ones given before, without
+    /// their corners. They come from the displays last read, and are given again
+    /// when those change.
     /// A session that sees the cursor everywhere has no use for them.
     fn arm(&mut self, _edges: &[EdgeSegment]) {}
 

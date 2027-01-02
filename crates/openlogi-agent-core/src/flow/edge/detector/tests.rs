@@ -86,7 +86,7 @@ fn unarmed_side_never_starts_a_crossing() {
 
 #[test]
 fn fast_arrival_reports_side_position_and_velocity() {
-    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
+    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 1_000.0, 1_000.0)]);
     let mut detector = EdgeDetector::new(
         edges,
         ArmedSides::from_sides([FlowEdge::Left]),
@@ -96,9 +96,13 @@ fn fast_arrival_reports_side_position_and_velocity() {
         },
     );
 
-    assert!(detector.update(point(10.0, 25.0), Duration::ZERO).is_none());
+    assert!(
+        detector
+            .update(point(10.0, 475.0), Duration::ZERO)
+            .is_none()
+    );
     let crossing = detector
-        .update(point(0.0, 50.0), Duration::from_millis(10))
+        .update(point(0.0, 500.0), Duration::from_millis(10))
         .expect("1,000 px/s outward arrival should cross");
 
     assert_eq!(crossing.side, FlowEdge::Left);
@@ -218,46 +222,88 @@ fn leaving_hysteresis_band_rearms_fast_arrival() {
     );
 }
 
-#[test]
-fn corner_prefers_greater_outward_velocity() {
-    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
-    let mut detector = EdgeDetector::new(
-        edges,
-        ArmedSides::ALL,
-        EdgeDetectorParams {
-            arrival_velocity_threshold: 500.0,
-            ..EdgeDetectorParams::default()
-        },
-    );
-
-    assert!(detector.update(point(10.0, 20.0), Duration::ZERO).is_none());
-    let crossing = detector
-        .update(point(0.0, 0.0), Duration::from_millis(10))
-        .expect("corner arrival should cross");
-
-    assert_eq!(crossing.side, FlowEdge::Top);
-    assert_near(crossing.t, 0.0);
+/// A 1080p display whose right edge leads to a peer.
+fn right_of_a_desktop() -> EdgeDetector {
+    EdgeDetector::new(
+        ExposedEdges::from_displays(&[rect(0.0, 0.0, 1920.0, 1080.0)]),
+        ArmedSides::from_sides([FlowEdge::Right]),
+        EdgeDetectorParams::default(),
+    )
 }
 
+/// Feeds one sample every 10 ms.
+fn crosses(detector: &mut EdgeDetector, path: &[(f64, f64)]) -> bool {
+    path.iter().zip(0..).any(|(&(x, y), step)| {
+        detector
+            .update(point(x, y), Duration::from_millis(10 * step))
+            .is_some()
+    })
+}
+
+/// The close button of a maximized window is in the corner. Neither the throw at
+/// it nor the rest before the click may hand the devices off.
 #[test]
-fn corner_exact_velocity_tie_uses_left_first_priority() {
-    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
-    let mut detector = EdgeDetector::new(
-        edges,
-        ArmedSides::ALL,
-        EdgeDetectorParams {
-            arrival_velocity_threshold: 500.0,
-            ..EdgeDetectorParams::default()
-        },
+fn a_cursor_in_a_corner_never_crosses() {
+    let mut throw = vec![(1_800.0, 30.0)];
+    throw.extend([(1_919.0, 10.0); 60]);
+    assert!(!crosses(&mut right_of_a_desktop(), &throw));
+
+    assert!(crosses(
+        &mut right_of_a_desktop(),
+        &[(1_800.0, 560.0), (1_919.0, 540.0)]
+    ));
+    let detector = right_of_a_desktop();
+    let left_at = |y| detector.crossing_at(FlowEdge::Right, point(1_919.0, y));
+    assert!(left_at(10.0).is_none(), "the window system saw it there");
+    assert!(left_at(540.0).is_some());
+}
+
+/// The lower of two stacked displays has its close button beside the upper one, in
+/// the middle of the edge that they share.
+#[test]
+fn a_cursor_in_a_corner_between_two_displays_never_crosses() {
+    let detector = || {
+        EdgeDetector::new(
+            ExposedEdges::from_displays(&[
+                rect(0.0, 0.0, 1920.0, 1080.0),
+                rect(0.0, 1080.0, 1920.0, 1080.0),
+            ]),
+            ArmedSides::from_sides([FlowEdge::Right]),
+            EdgeDetectorParams::default(),
+        )
+    };
+    let mut throw = vec![(1_800.0, 1_110.0)];
+    throw.extend([(1_919.0, 1_090.0); 60]);
+    assert!(!crosses(&mut detector(), &throw));
+    let left_at = |y| detector().crossing_at(FlowEdge::Right, point(1_919.0, y));
+    assert!(left_at(1_090.0).is_none());
+
+    // From the upper display, and fast enough to overshoot the corner.
+    assert!(!crosses(
+        &mut detector(),
+        &[(1_800.0, 960.0), (1_919.0, 990.0), (1_919.0, 1_050.0)]
+    ));
+    assert!(crosses(
+        &mut detector(),
+        &[(1_800.0, 1_620.0), (1_919.0, 1_600.0)]
+    ));
+}
+
+/// Such a throw is stopped by the edge first and goes on along it.
+#[test]
+fn a_throw_that_slides_into_a_corner_does_not_cross() {
+    let diagonal = [(1_800.0, 180.0), (1_919.0, 120.0), (1_919.0, 60.0)];
+    assert!(!crosses(&mut right_of_a_desktop(), &diagonal));
+
+    let straight = [(1_800.0, 122.0), (1_919.0, 120.0)];
+    assert!(crosses(&mut right_of_a_desktop(), &straight));
+
+    let mut stops_short = diagonal[..2].to_vec();
+    stops_short.extend([(1_919.0, 120.0); 30]);
+    assert!(
+        crosses(&mut right_of_a_desktop(), &stops_short),
+        "it dwells"
     );
-
-    assert!(detector.update(point(10.0, 10.0), Duration::ZERO).is_none());
-    let crossing = detector
-        .update(point(0.0, 0.0), Duration::from_millis(10))
-        .expect("corner arrival should cross");
-
-    assert_eq!(crossing.side, FlowEdge::Left);
-    assert_near(crossing.t, 0.0);
 }
 
 #[test]
@@ -397,9 +443,8 @@ fn a_clock_step_back_neither_counts_as_dwell_nor_panics() {
     );
 }
 
-/// A right edge exposed only above a second display that starts at its
-/// bottom end: the row where they meet leads into that display, so a fast
-/// approach there stays on this computer, while one a row higher crosses.
+/// A right edge exposed only above a second display: a fast approach where they
+/// meet leads into that display, while one at the middle of the edge crosses.
 #[test]
 fn the_point_where_an_exposed_edge_meets_a_display_does_not_cross() {
     let edges = ExposedEdges::from_displays(&[
@@ -427,14 +472,10 @@ fn the_point_where_an_exposed_edge_meets_a_display_does_not_cross() {
         "y = 50 belongs to the second display"
     );
 
-    let mut row_above = detector();
-    assert!(
-        row_above
-            .update(point(89.0, 49.0), Duration::ZERO)
-            .is_none()
-    );
-    let crossing = row_above
-        .update(point(99.0, 49.0), Duration::from_millis(10))
+    let mut middle = detector();
+    assert!(middle.update(point(89.0, 25.0), Duration::ZERO).is_none());
+    let crossing = middle
+        .update(point(99.0, 25.0), Duration::from_millis(10))
         .expect("the exposed part of the edge crosses");
     assert_eq!(crossing.side, FlowEdge::Right);
 }

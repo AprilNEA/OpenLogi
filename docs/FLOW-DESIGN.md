@@ -446,6 +446,13 @@ the keyboard reports no modifiers, and then `require_modifier` stops every edge.
   another local display are not handoff edges. The thread reads the display
   bounds again every 2 s and replaces the edges only when they changed.
 - Only the edges whose peer is connected are armed.
+- A **corner never crosses**. Start buttons, hot corners, and the close button of
+  a maximized window are there. Each end of a display's exposed edge gives up 5 %
+  of its length, at least 48 units and at most a quarter. Two displays that share
+  an edge have corners where they meet too. `arm` gets the edges without their
+  corners (`ExposedEdges::open`). A fast approach that would slide into a corner
+  within 100 ms has to dwell instead: a diagonal throw at a corner hits the edge
+  beside it first.
 - macOS: the HID system state gives the location and modifier flags; Core
   Graphics gives the display bounds.
 - Windows: `GetCursorPos` and `GetAsyncKeyState`; per-monitor rectangles from

@@ -447,8 +447,12 @@ fn the_session_is_told_which_edges_to_watch() {
     assert!(armed().is_empty(), "no peer is connected yet");
 
     state.configure(right_edge(false));
-    assert_eq!(armed(), segments(&state, FlowEdge::Right));
-    assert_eq!(armed().len(), 1);
+    let exposed = segments(&state, FlowEdge::Right)[0];
+    let [watched] = armed()[..] else {
+        panic!("one edge leads to the peer");
+    };
+    assert_eq!(watched.side(), FlowEdge::Right);
+    assert!(exposed.start() < watched.start() && watched.end() < exposed.end());
 
     fake.set_displays(&[(0.0, 0.0, 200.0, 50.0)]);
     state.refresh(GEOMETRY_REFRESH);

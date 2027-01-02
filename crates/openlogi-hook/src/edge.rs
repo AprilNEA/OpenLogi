@@ -13,6 +13,13 @@ const SIDES: [FlowEdge; 4] = [
     FlowEdge::Bottom,
 ];
 
+/// How much of an edge belongs to the corner at each end. People throw the cursor
+/// there to reach a Start button, a hot corner, or the close button of a maximized
+/// window. The share follows the display's scale, which this space does not tell.
+const CORNER_SHARE: f64 = 0.05;
+/// The height of the Windows taskbar at 100 %, in the desktop space.
+const MIN_CORNER: f64 = 48.0;
+
 /// Construction guarantees finite bounds and a positive size, including the
 /// computed far edges, so every edge derived from it is finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +117,18 @@ impl EdgeSegment {
         self.end - self.start
     }
 
+    /// Without the corner at each end. At least half of it is left.
+    const fn between_corners(self) -> Self {
+        let corner = (self.length() * CORNER_SHARE)
+            .max(MIN_CORNER)
+            .min(self.length() / 4.0);
+        Self {
+            start: self.start + corner,
+            end: self.end - corner,
+            ..self
+        }
+    }
+
     /// The coordinate of `point` that [`Self::start`] and [`Self::end`] measure.
     #[must_use]
     pub const fn along(self, point: DesktopPoint) -> f64 {
@@ -134,6 +153,7 @@ impl EdgeSegment {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExposedEdges {
     segments: Vec<EdgeSegment>,
+    open: Vec<EdgeSegment>,
 }
 
 impl ExposedEdges {
@@ -170,6 +190,12 @@ impl ExposedEdges {
                 ));
             }
         }
+        // Before the merge: each display of a stack has corners of its own.
+        let open = segments
+            .iter()
+            .copied()
+            .map(EdgeSegment::between_corners)
+            .collect();
         let mut segments = merge_collinear(segments);
         segments.sort_by(|left, right| {
             left.side
@@ -178,13 +204,23 @@ impl ExposedEdges {
                 .then_with(|| left.coordinate.total_cmp(&right.coordinate))
                 .then_with(|| left.end.total_cmp(&right.end))
         });
-        Self { segments }
+        Self {
+            segments,
+            open: merge_collinear(open),
+        }
     }
 
     /// Every exposed segment in deterministic side order.
     #[must_use]
     pub fn segments(&self) -> &[EdgeSegment] {
         &self.segments
+    }
+
+    /// The parts of [`Self::segments`] where the cursor can leave: all but the
+    /// corners of each display.
+    #[must_use]
+    pub fn open(&self) -> &[EdgeSegment] {
+        &self.open
     }
 
     /// Exposed segments for one side, in normalization order.

@@ -609,6 +609,10 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+The cursor does not cross in the corners of a screen, so the Start button and the
+close button of a maximized window stay easy to reach. A corner takes up about 5 %
+of the edge.
+
 The Flow window shows "Can't switch yet" when moving the pointer off an edge
 cannot switch from this computer. Other computers can still switch to it. The
 window names the reason:

@@ -1,8 +1,11 @@
-use std::cmp::Ordering;
 use std::time::Duration;
 
 use openlogi_core::config::FlowEdge;
 use openlogi_hook::{DesktopPoint, EdgeSegment, ExposedEdges};
+
+/// A diagonal throw at a corner hits the edge beside it first and slides in within
+/// about this time.
+const CORNER_LOOKAHEAD: Duration = Duration::from_millis(100);
 
 /// Set of display sides enabled for Flow handoff.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +49,17 @@ impl Velocity {
             FlowEdge::Top => -self.y,
             FlowEdge::Bottom => self.y,
         }
+    }
+
+    /// Whether the cursor, stopped by `open`, is about to slide into a corner. Past
+    /// one there can be another display: a throw at that corner overshoots it here.
+    fn slides_into_corner(self, open: EdgeSegment, position: DesktopPoint) -> bool {
+        let along = match open.side() {
+            FlowEdge::Left | FlowEdge::Right => self.y,
+            FlowEdge::Top | FlowEdge::Bottom => self.x,
+        };
+        let ahead = open.along(position) + along * CORNER_LOOKAHEAD.as_secs_f64();
+        !spans(open, ahead)
     }
 }
 
@@ -155,10 +169,10 @@ impl EdgeDetector {
 
     /// The crossing of a cursor that the window system itself saw leave through
     /// `side`. It has no velocity, because nothing here watched the approach.
-    /// `None` when the layout exposes no such side.
+    /// `None` when the layout exposes no such side, or when it left through a corner.
     #[must_use]
     pub fn crossing_at(&self, side: FlowEdge, position: DesktopPoint) -> Option<EdgeCrossing> {
-        let (segment_index, _) = self
+        let (segment_index, segment) = self
             .edges
             .segments()
             .iter()
@@ -167,6 +181,7 @@ impl EdgeDetector {
             .min_by(|(_, left), (_, right)| {
                 distance_to(**left, position).total_cmp(&distance_to(**right, position))
             })?;
+        open_part(&self.edges, *segment, position)?;
         Some(EdgeCrossing {
             side,
             t: normalized_position(&self.edges, segment_index, position),
@@ -187,11 +202,8 @@ impl EdgeDetector {
         }))
     }
 
-    /// Consume one cursor sample and return at most one crossing.
-    ///
-    /// At a corner, an existing contact remains selected. A new contact chooses
-    /// the side with the greater outward velocity; an exact tie uses the stable
-    /// priority Left, Right, Top, Bottom.
+    /// Consume one cursor sample and return at most one crossing. A cursor in a
+    /// corner never crosses.
     pub fn update(&mut self, position: DesktopPoint, timestamp: Duration) -> Option<EdgeCrossing> {
         let sample = TimedPosition {
             position,
@@ -218,23 +230,16 @@ impl EdgeDetector {
             .and_then(|previous| velocity_between(previous, position, timestamp))
             .unwrap_or_default();
 
-        let candidates = candidates(
-            &self.edges,
-            position,
-            self.params.edge_tolerance,
-            self.armed_sides,
-        );
-        let preferred_segment = held.map(|contact| contact.segment_index);
-        let Some(candidate) = select_candidate(&candidates, preferred_segment, velocity) else {
+        let Some((segment_index, open)) = self.touched(position) else {
             self.phase = Phase::Away {
                 previous: Some(sample),
             };
             return None;
         };
 
-        let held = held.filter(|contact| contact.segment_index == candidate.segment_index);
+        let held = held.filter(|contact| contact.segment_index == segment_index);
         let contact = held.unwrap_or(Contact {
-            segment_index: candidate.segment_index,
+            segment_index,
             started_at: timestamp,
             approach_velocity: velocity,
         });
@@ -242,8 +247,8 @@ impl EdgeDetector {
             .checked_sub(contact.started_at)
             .is_some_and(|elapsed| elapsed >= self.params.dwell_time);
         let fast_arrival = held.is_none()
-            && contact.approach_velocity.toward(candidate.side)
-                >= self.params.arrival_velocity_threshold;
+            && velocity.toward(open.side()) >= self.params.arrival_velocity_threshold
+            && !velocity.slides_into_corner(open, position);
         let cooldown_finished = self.last_crossing.is_none_or(|last_crossing| {
             timestamp
                 .checked_sub(last_crossing)
@@ -258,13 +263,33 @@ impl EdgeDetector {
         }
 
         let crossing = EdgeCrossing {
-            side: candidate.side,
-            t: normalized_position(&self.edges, candidate.segment_index, position),
+            side: open.side(),
+            t: normalized_position(&self.edges, segment_index, position),
             velocity: contact.approach_velocity,
         };
         self.phase = Phase::Latched;
         self.last_crossing = Some(timestamp);
         Some(crossing)
+    }
+
+    /// The armed edge that the cursor touches outside every corner, and the open
+    /// part of it there. Only edges that lie within the tolerance of each other can
+    /// both be touched.
+    fn touched(&self, position: DesktopPoint) -> Option<(usize, EdgeSegment)> {
+        let away = |segment: EdgeSegment| (segment.across(position) - segment.coordinate()).abs();
+        self.edges
+            .segments()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, segment)| {
+                self.armed_sides.contains(segment.side())
+                    && away(*segment) <= self.params.edge_tolerance
+            })
+            .filter_map(|(index, segment)| {
+                Some((index, open_part(&self.edges, segment, position)?))
+            })
+            .min_by(|(_, left), (_, right)| away(*left).total_cmp(&away(*right)))
     }
 }
 
@@ -291,63 +316,6 @@ struct Contact {
     segment_index: usize,
     started_at: Duration,
     approach_velocity: Velocity,
-}
-
-#[derive(Clone, Copy)]
-struct Candidate {
-    segment_index: usize,
-    side: FlowEdge,
-    normal_distance: f64,
-}
-
-fn candidates(
-    edges: &ExposedEdges,
-    position: DesktopPoint,
-    tolerance: f64,
-    armed_sides: ArmedSides,
-) -> Vec<Candidate> {
-    edges
-        .segments()
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, segment)| {
-            armed_sides.contains(segment.side())
-                && contains_with_tolerance(*segment, position, tolerance)
-        })
-        .map(|(segment_index, segment)| Candidate {
-            segment_index,
-            side: segment.side(),
-            normal_distance: (segment.across(position) - segment.coordinate()).abs(),
-        })
-        .collect()
-}
-
-fn select_candidate(
-    candidates: &[Candidate],
-    preferred_segment: Option<usize>,
-    velocity: Velocity,
-) -> Option<Candidate> {
-    if let Some(preferred) = preferred_segment
-        && let Some(candidate) = candidates
-            .iter()
-            .find(|candidate| candidate.segment_index == preferred)
-    {
-        return Some(*candidate);
-    }
-
-    candidates.iter().copied().min_by(|left, right| {
-        let left_outward = velocity.toward(left.side).max(0.0);
-        let right_outward = velocity.toward(right.side).max(0.0);
-        match right_outward.total_cmp(&left_outward) {
-            Ordering::Equal => left
-                .side
-                .cmp(&right.side)
-                .then_with(|| left.normal_distance.total_cmp(&right.normal_distance))
-                .then_with(|| left.segment_index.cmp(&right.segment_index)),
-            ordering => ordering,
-        }
-    })
 }
 
 fn normalized_position(edges: &ExposedEdges, segment_index: usize, position: DesktopPoint) -> f64 {
@@ -379,13 +347,26 @@ fn is_near_armed_edge(
     })
 }
 
+/// The part of `segment` beside `position` where the cursor can leave. `None` in a
+/// corner.
+fn open_part(
+    edges: &ExposedEdges,
+    segment: EdgeSegment,
+    position: DesktopPoint,
+) -> Option<EdgeSegment> {
+    let along = segment.along(position);
+    edges.open().iter().copied().find(|open| {
+        open.side() == segment.side()
+            && open.coordinate().total_cmp(&segment.coordinate()).is_eq()
+            && spans(segment, along)
+            && spans(*open, along)
+    })
+}
+
 /// The end is excluded because the point there leads into the display that ends
 /// the exposed stretch, or lies off this one.
-fn contains_with_tolerance(segment: EdgeSegment, position: DesktopPoint, tolerance: f64) -> bool {
-    let along = segment.along(position);
-    (segment.across(position) - segment.coordinate()).abs() <= tolerance
-        && along >= segment.start()
-        && along < segment.end()
+fn spans(segment: EdgeSegment, along: f64) -> bool {
+    along >= segment.start() && along < segment.end()
 }
 
 fn distance_to(segment: EdgeSegment, position: DesktopPoint) -> f64 {
