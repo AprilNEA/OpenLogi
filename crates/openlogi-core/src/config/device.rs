@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
+use super::key_color::KeyColor;
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
@@ -343,6 +344,16 @@ pub struct DeviceConfig {
     /// The last of a keypad's binding pages — its page count.
     #[serde(skip_serializing_if = "is_first_page")]
     pub keypad_pages: KeypadPage,
+    /// Each LCD key's face colours, keyed by the same grid-slot names as
+    /// [`Self::bindings`] (`gridTopLeft`, `"page2:gridTopLeft"`). A key absent
+    /// here keeps the default face: a white glyph on a black tile.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_colors: BTreeMap<ButtonId, KeyColor>,
+    /// Sparse per-application colour overlays, keyed like
+    /// [`Self::per_app_bindings`]. An application absent here inherits
+    /// [`Self::key_colors`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_key_colors: BTreeMap<AppProfileKey, BTreeMap<ButtonId, KeyColor>>,
     /// Who runs a G-series keyboard's G1–G5.
     #[serde(skip_serializing_if = "is_default_g_key_owner")]
     pub g_key_owner: GKeyOwner,
@@ -478,6 +489,8 @@ impl Default for DeviceConfig {
             onboard_memory: None,
             gshift_bindings: BTreeMap::new(),
             keypad_pages: KeypadPage::FIRST,
+            key_colors: BTreeMap::new(),
+            per_app_key_colors: BTreeMap::new(),
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
@@ -624,6 +637,10 @@ struct RawDeviceConfig {
     gshift_bindings: BTreeMap<ButtonId, Action>,
     #[serde(default)]
     keypad_pages: KeypadPage,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    key_colors: BTreeMap<ButtonId, KeyColor>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
+    per_app_key_colors: BTreeMap<AppProfileKey, BTreeMap<ButtonId, KeyColor>>,
     #[serde(default)]
     g_key_owner: GKeyOwner,
     #[serde(default)]
@@ -701,6 +718,8 @@ impl From<RawDeviceConfig> for DeviceConfig {
             onboard_memory: raw.onboard_memory,
             gshift_bindings: raw.gshift_bindings,
             keypad_pages: raw.keypad_pages,
+            key_colors: raw.key_colors,
+            per_app_key_colors: raw.per_app_key_colors,
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
@@ -768,6 +787,46 @@ mod tests {
         let device: DeviceConfig = toml::from_str("dpi = 1200")?;
         assert_eq!(device.keypad_pages, KeypadPage::FIRST);
         assert!(!toml::to_string(&device)?.contains("keypad_pages"));
+        Ok(())
+    }
+
+    #[test]
+    fn key_colours_load_per_key_page_and_application() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::binding::ButtonId;
+        use crate::config::{KeyColor, Rgb};
+
+        let device: DeviceConfig = toml::from_str(
+            r##"
+[key_colors]
+gridTopLeft = { background = "#1f6feb", foreground = "#ffffff" }
+"page2:gridBottomRight" = { background = "#2da44e" }
+
+[per_app_key_colors."com.example.editor"]
+gridTopLeft = { background = "#000000" }
+"##,
+        )?;
+        let top_left = ButtonId::grid(crate::binding::GridKey::TopLeft);
+        assert_eq!(
+            device.key_colors.get(&top_left),
+            Some(&KeyColor {
+                background: Rgb::new([0x1f, 0x6f, 0xeb]),
+                foreground: Some(Rgb::new([0xff, 0xff, 0xff])),
+            })
+        );
+        let page_two: ButtonId = "page2:gridBottomRight".parse()?;
+        assert_eq!(
+            device.key_colors.get(&page_two),
+            Some(&KeyColor {
+                background: Rgb::new([0x2d, 0xa4, 0x4e]),
+                foreground: None,
+            })
+        );
+        let app = crate::app::AppProfileKey::from("com.example.editor");
+        assert!(device.per_app_key_colors[&app].contains_key(&top_left));
+
+        let round_trip: DeviceConfig = toml::from_str(&toml::to_string(&device)?)?;
+        assert_eq!(round_trip.key_colors, device.key_colors);
+        assert_eq!(round_trip.per_app_key_colors, device.per_app_key_colors);
         Ok(())
     }
 }

@@ -6,17 +6,38 @@ use image::ExtendedColorType;
 use image::ImageEncoder as _;
 use image::codecs::jpeg::JpegEncoder;
 use openlogi_core::binding::ActionRingIcon;
+use openlogi_core::config::KeyColor;
 use openlogi_hid::KeyImageJpeg;
 use resvg::{tiny_skia, usvg};
 use thiserror::Error;
 
-/// What one LCD key shows.
+/// What one LCD key shows: the glyph of the action it is bound to, if any, and
+/// its colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyFace {
-    /// Nothing — the key is unbound, so it does nothing and shows nothing.
-    Blank,
-    /// The glyph of the action the key is bound to.
-    Icon(ActionRingIcon),
+pub struct KeyFace {
+    /// The glyph of the action the key is bound to; `None` when the key is
+    /// unbound, so it does nothing and shows nothing.
+    pub icon: Option<ActionRingIcon>,
+    /// The key's colours; `None` keeps the default: a white glyph on a black
+    /// tile.
+    pub colors: Option<KeyColor>,
+}
+
+impl KeyFace {
+    /// An unbound key in the default colours: a blank black tile.
+    pub const BLANK: Self = Self {
+        icon: None,
+        colors: None,
+    };
+
+    /// The glyph of a bound action in the default colours.
+    #[must_use]
+    pub const fn icon(icon: ActionRingIcon) -> Self {
+        Self {
+            icon: Some(icon),
+            colors: None,
+        }
+    }
 }
 
 /// Every arm is a defect in the embedded artwork or the encoder, not a device
@@ -53,20 +74,34 @@ const JPEG_QUALITY: u8 = 90;
 pub fn render_tile(face: KeyFace, size: u16) -> Result<KeyImageJpeg, RenderError> {
     let mut pixmap = tiny_skia::Pixmap::new(u32::from(size), u32::from(size))
         .ok_or(RenderError::TileSize(size))?;
-    pixmap.fill(tiny_skia::Color::BLACK);
-    if let KeyFace::Icon(icon) = face {
-        draw_icon(&mut pixmap, icon)?;
+    let (background, foreground) = match face.colors {
+        Some(colors) => (colors.background.channels(), colors.glyph().to_string()),
+        None => ([0, 0, 0], String::from("#ffffff")),
+    };
+    pixmap.fill(tiny_skia::Color::from_rgba8(
+        background[0],
+        background[1],
+        background[2],
+        255,
+    ));
+    if let Some(icon) = face.icon {
+        draw_icon(&mut pixmap, icon, &foreground)?;
     }
     encode(&pixmap, size)
 }
 
-fn draw_icon(pixmap: &mut tiny_skia::Pixmap, icon: ActionRingIcon) -> Result<(), RenderError> {
+fn draw_icon(
+    pixmap: &mut tiny_skia::Pixmap,
+    icon: ActionRingIcon,
+    foreground: &str,
+) -> Result<(), RenderError> {
     let path = icon.asset_path();
     let svg =
         openlogi_ui::action_icons::embedded_icon(path).ok_or(RenderError::MissingIcon(path))?;
     // The glyphs stroke with `currentColor`, which a renderer outside a
-    // styled document resolves to black — invisible on the panel.
-    let svg = String::from_utf8_lossy(svg).replace("currentColor", "#ffffff");
+    // styled document resolves to black — invisible on the panel — so the
+    // face's foreground replaces it.
+    let svg = String::from_utf8_lossy(svg).replace("currentColor", foreground);
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|error| {
         RenderError::Svg {
             path,

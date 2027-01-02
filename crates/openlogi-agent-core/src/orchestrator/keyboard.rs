@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::app::AppContext;
-use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
+use openlogi_core::binding::{
+    ActionRingIcon, Binding, ButtonId, GridKey, GridSlot, KeypadPage, ModeKey,
+};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
-use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
+use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode, KeyColor};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
@@ -163,19 +165,28 @@ impl Orchestrator {
     /// Only a device whose panel the registry describes qualifies; no kind
     /// gate stands in for that identity fact.
     pub(super) fn key_display_specs_for(&self) -> Vec<KeyDisplaySpec> {
+        let app = self.current_app.as_ref().map(AppContext::Foreground);
         self.devices
             .iter()
             .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter_map(|dev| {
                 let route = dev.route.clone()?;
                 let display = key_display_for(&route)?;
+                let page = self.keypad_page(&dev.config_key);
                 let bindings = self.current_page_of(
                     &dev.config_key,
                     &self.foreground_key_bindings(&dev.config_key),
                 );
                 let faces = GridKey::ALL
                     .into_iter()
-                    .map(|key| (key, key_face(bindings.get(&ButtonId::grid(key)))))
+                    .map(|key| {
+                        let colors = self.config.key_color(
+                            &dev.config_key,
+                            ButtonId::Grid(GridSlot { page, key }),
+                            app,
+                        );
+                        (key, key_face(bindings.get(&ButtonId::grid(key)), colors))
+                    })
                     .collect();
                 let generation = self.reapply.panel_generation(&route);
                 Some(KeyDisplaySpec {
@@ -218,12 +229,13 @@ fn is_bound_key(binding: &Binding) -> bool {
     binding.key_action().is_some()
 }
 
-fn key_face(binding: Option<&Binding>) -> KeyFace {
-    binding
-        .and_then(Binding::key_action)
-        .map_or(KeyFace::Blank, |action| {
-            KeyFace::Icon(ActionRingIcon::for_action(&action))
-        })
+fn key_face(binding: Option<&Binding>, colors: Option<KeyColor>) -> KeyFace {
+    KeyFace {
+        icon: binding
+            .and_then(Binding::key_action)
+            .map(|action| ActionRingIcon::for_action(&action)),
+        colors,
+    }
 }
 
 /// A control is diverted whenever it is stored at all, even as

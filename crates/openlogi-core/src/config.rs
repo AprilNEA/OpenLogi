@@ -23,6 +23,7 @@ mod flow;
 mod function_key;
 mod gestures;
 mod identity;
+mod key_color;
 mod key_trigger;
 mod migrate;
 mod per_app;
@@ -54,6 +55,7 @@ pub use flow::{
 };
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
+pub use key_color::{KeyColor, ParseRgbError, Rgb};
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
@@ -93,9 +95,9 @@ const fn is_false(value: &bool) -> bool {
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
-pub const SCHEMA_VERSION: u32 = 13;
+/// v14 adds the keypad's `key_colors` and per-application
+/// `per_app_key_colors` face colour tables.
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// An exact configuration entry key, distinct from a model or live inventory identifier.
 /// Deserialization preserves every released spelling, including legacy keys.
