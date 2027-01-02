@@ -16,6 +16,7 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
 use openlogi_core::config::{ConfigKey, FunctionKey, KeyTrigger};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -46,6 +47,9 @@ pub struct HookMaps {
     pub(crate) selected_device: Option<ConfigKey>,
     /// Names that device's capture sessions in `diverted_buttons`.
     pub(crate) selected_route: Option<DeviceRoute>,
+    /// The only event source whose button 6 is the selected device's G6.
+    /// `None` while that button does not gesture through the hook.
+    pub(crate) g6_source: Option<UsbId>,
     /// Reported by the HID++ capture sessions themselves. These are hardware
     /// observations, not configuration, so they survive map rebuilds.
     pub(crate) diverted_buttons: DivertedButtons,
@@ -55,6 +59,16 @@ pub struct HookMaps {
 }
 
 impl HookMaps {
+    /// Whether these maps speak for a press of `id` from `source`. Only the
+    /// mouse that was told to send its G6 as button 6 owns that one; on any
+    /// other mouse it is a button of its own.
+    fn covers(&self, id: ButtonId, source: Option<&EventDevice>) -> bool {
+        id != ButtonId::G6
+            || self
+                .g6_source
+                .is_some_and(|g6| source.and_then(EventDevice::usb_id) == Some(g6))
+    }
+
     fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
         self.selected_device
             .as_ref()
@@ -478,6 +492,9 @@ fn handle_button(
     // event while a config rebuild holds the write lock. Fail open if unavailable.
     let (binding, is_gesture, pointer, diverted) =
         hooks.try_read().map_or((None, false, None, None), |maps| {
+            if !maps.covers(id, device) {
+                return (None, false, None, None);
+            }
             let (binding, is_gesture) = maps.press_binding(id);
             (
                 binding,

@@ -9,6 +9,7 @@ use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
 use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{ConfigKey, MouseProfileTarget};
 use openlogi_core::device_order::PhysicalDeviceKey;
+use openlogi_device_registry::UsbId;
 use openlogi_hid::{DeviceRoute, Dpi};
 use openlogi_hook::ScrollInversion;
 use tokio::sync::watch;
@@ -16,8 +17,8 @@ use tracing::warn;
 
 use crate::DpiCycleState;
 use crate::capture_plan::{
-    CapturePublication, PlanDevice, buttons_unlike_focus, hidpp_side_gesture_maps_for,
-    plan_for_device, shift_bindings_for,
+    CapturePublication, PlanDevice, buttons_unlike_focus, g_button_gestures_on_hook,
+    hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
 use crate::flow::InventoryDevice;
 use crate::pointer_speed::SpeedMouse;
@@ -105,11 +106,15 @@ impl Orchestrator {
         }
         let (app, pointer_target) = self.mouse_context();
         let pointer = self.pointer_selection(key, app, pointer_target);
-        // The OS hook only sees standard HID buttons, whose defaults no
-        // G-series layout changes, so this map needs no layout.
-        let mut bindings =
-            button_bindings_for(&self.config, key, app.map(AppContext::Foreground), None);
-        let mut gestures = oshook_gestures_for(&self.config, key, app.map(AppContext::Foreground));
+        let layout = selected.and_then(|device| GamingLayout::for_model_key(&device.model_key));
+        let context = app.map(AppContext::Foreground);
+        let mut bindings = button_bindings_for(&self.config, key, context, layout);
+        let mut gestures = oshook_gestures_for(&self.config, key, context, layout);
+        let g6_source = selected.and_then(|device| self.hook_g6_source(device));
+        if g6_source.is_none() {
+            bindings.remove(&ButtonId::G6);
+            gestures.remove(&ButtonId::G6);
+        }
         if cfg!(target_os = "macos")
             && let Some(key) = key
             && !self.is_spy_only(key)
@@ -138,9 +143,28 @@ impl Orchestrator {
             // The selected entry's own link: another entry under the same key
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
+            g6_source,
             shift_bindings,
             ..HookMaps::default()
         }
+    }
+
+    /// The event source whose button 6 the hook takes as `dev`'s G6, while that
+    /// button gestures there. Any mouse may have a button 6, so there is none
+    /// where the OS reports another mouse through the same source: the spy then
+    /// keeps the G6, and its click still runs.
+    fn hook_g6_source(&self, dev: &AgentDevice) -> Option<UsbId> {
+        let layout = GamingLayout::for_model_key(&dev.model_key);
+        if !g_button_gestures_on_hook(&self.config, &dev.config_key, layout, ButtonId::G6) {
+            return None;
+        }
+        dev.transport.filter(|source| {
+            !self.devices.iter().any(|other| {
+                other.config_key != dev.config_key
+                    && other.transport == Some(*source)
+                    && !other.kind.is_keyboard_family()
+            })
+        })
     }
 
     /// A G-series mouse has no `0x1b04` raw XY, so its gesture buttons stay with
@@ -381,7 +405,16 @@ impl Orchestrator {
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
-            let mut plan = plan.with_onboard(&self.config, layout);
+            // The hook holds the selected device's bindings only, so any other
+            // mouse keeps its G buttons with the spy.
+            let hook_serves_device = self.os_mouse_hook_available
+                && dev.transport.is_some()
+                && self
+                    .current_device()
+                    .filter(|selected| selected.config_key == dev.config_key)
+                    .and_then(|selected| self.hook_g6_source(selected))
+                    == dev.transport;
+            let mut plan = plan.with_onboard(&self.config, layout, hook_serves_device);
             let keyboard = keyboards
                 .iter()
                 .find(|keyboard| keyboard.route == plan.target.route);

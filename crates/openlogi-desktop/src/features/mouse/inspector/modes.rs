@@ -102,7 +102,7 @@ impl ButtonMode {
         match self {
             Self::Single => true,
             Self::Gestures => {
-                can_enable_gestures(button, None)
+                can_enable_gestures(button, data.layout, None)
                     && (button != ButtonId::DpiToggle || data.dpi_gestures)
             }
             Self::ScrollSideways => button.supports_wheel_hold() && data.virtual_thumbwheel,

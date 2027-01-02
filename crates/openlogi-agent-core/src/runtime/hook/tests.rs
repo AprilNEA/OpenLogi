@@ -1391,6 +1391,106 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     assert!(owner.shutdown());
 }
 
+/// The G309 whose G6 the hook takes, over Bluetooth.
+#[cfg(target_os = "macos")]
+const G309: UsbId = UsbId::logitech(0xb03c);
+
+/// Press and release button 6 on the Logitech mouse at `source` against
+/// `maps`, returning both dispositions and the action the press triggered
+/// while held.
+#[cfg(target_os = "macos")]
+fn g6_press(source: UsbId, maps: HookMaps) -> ([EventDisposition; 2], Option<Action>) {
+    use super::super::button::ButtonRuntimeEvent;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(maps));
+    let mouse = EventDevice {
+        vendor_id: Some(source.vendor.into()),
+        product_id: Some(source.product.into()),
+        product_name: None,
+    };
+    let edges = [true, false].map(|pressed| {
+        handle_button(
+            ButtonId::G6,
+            pressed,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        )
+    });
+    let mut triggered = None;
+    if edges[0] == EventDisposition::Suppress {
+        // Shutdown drops queued input, so see the press out first.
+        loop {
+            match events
+                .recv_timeout(Duration::from_secs(1))
+                .expect("a press ends")
+            {
+                ButtonRuntimeEvent::Started(_) => {}
+                ButtonRuntimeEvent::Triggered { action, .. } => triggered = Some(action),
+                ButtonRuntimeEvent::Ended { .. } => break,
+            }
+        }
+    }
+    assert!(owner.shutdown());
+    (edges, triggered)
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn g6_per_app_none_suppresses_native_edges() {
+    let (edges, _) = g6_press(
+        G309,
+        HookMaps {
+            bindings: BTreeMap::from([(ButtonId::G6, Action::None.into())]),
+            g6_source: Some(G309),
+            ..HookMaps::default()
+        },
+    );
+    assert_eq!(edges, [EventDisposition::Suppress; 2]);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_unclaimed_button_six_passes_through() {
+    let (edges, triggered) = g6_press(G309, HookMaps::default());
+    assert_eq!(edges, [EventDisposition::PassThrough; 2]);
+    assert_eq!(triggered, None);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_gesturing_g6_released_without_a_swipe_runs_its_click() {
+    let (edges, triggered) = g6_press(G309, gesturing_g309());
+    assert_eq!(edges, [EventDisposition::Suppress; 2]);
+    assert_eq!(triggered, Some(Action::CycleDpiPresets));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn another_mouse_button_six_stays_native_while_g309_gestures() {
+    let (edges, triggered) = g6_press(UsbId::logitech(0xb034), gesturing_g309());
+    assert_eq!(edges, [EventDisposition::PassThrough; 2]);
+    assert_eq!(triggered, None);
+}
+
+#[cfg(target_os = "macos")]
+fn gesturing_g309() -> HookMaps {
+    HookMaps {
+        gestures: BTreeMap::from([(
+            ButtonId::G6,
+            BTreeMap::from([
+                (GestureDirection::Click, Action::CycleDpiPresets),
+                (GestureDirection::Left, Action::NextDesktop),
+            ]),
+        )]),
+        g6_source: Some(G309),
+        ..HookMaps::default()
+    }
+}
+
 #[test]
 fn a_non_runtime_press_ends_a_displaced_suppressed_press() {
     use super::super::button::ButtonRuntimeEvent;
