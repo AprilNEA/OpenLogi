@@ -107,6 +107,17 @@ as `read-back` and only then reports success. `status` lists which additional
 controls the firmware offers. The agent rejects unsupported modes or levels.
 This command does not add timer or effect settings.
 
+On a keyboard whose firmware ships no effect cycle of its own — the Signature
+Mechanical K868 — the agent binds the keyboard's F6 key to
+`CycleBacklightEffect` by default: pressing it walks static → breathing →
+contrast → reaction → random → waves, and the on-screen indicator names each
+effect. That applied effect is volatile — it lives in RAM, a power cycle
+returns the stored effect, and cycling never rewrites the settings this
+command saves — and it takes the device's own write queue, like every other
+backlight write. Bind F6 to another action, or the cycle to another key, in
+the desktop app's keyboard panel; the default fills only keys the config does
+not already bind.
+
 With the matching agent and GUI build, an already-open Backlight panel refreshes
 after a CLI write; reopening the device or restarting the app is unnecessary.
 The agent announces a device-settings revision and the GUI reads the keyboard

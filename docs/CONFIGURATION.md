@@ -702,6 +702,18 @@ that mouse has no adjustable DPI; DPI presets saved for it are ignored. This
 makes the MX Ergo's precision button work with its default binding. On a mouse
 with adjustable DPI, `CycleDpiPresets` keeps cycling the DPI presets.
 
+`CycleBacklightEffect` cycles the predefined backlight effects — static,
+breathing, contrast, reaction, random, waves — as the Signature Mechanical
+K868's F6 does under Logi Options+. OpenLogi binds that keyboard's F6 key
+(HID++ `0x01b1`) to it by default, so the key diverts and works even with an
+otherwise empty config; a keyboard whose firmware reports no backlight support
+keeps its F6 native. Bind another key to the action, or rebind F6, like any
+action: the default fills only keys the config does not already bind, and a
+long press on the same key runs its long-press action as usual. The applied
+effect is written to RAM only: it does not survive a power cycle, and it never
+changes the backlight settings stored in the keyboard. The on-screen indicator
+names each effect as it changes.
+
 A mouse with a DPI LED (HID++ `0x1300`), such as the MX Ergo, shows the mode
 on that LED, as in Logi Options+. The LED lights when precision mode starts
 and goes dark when it ends. OpenLogi takes control of the LED from the

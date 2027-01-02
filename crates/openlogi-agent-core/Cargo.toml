@@ -47,6 +47,7 @@ openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-media-io = { workspace = true, features = [
