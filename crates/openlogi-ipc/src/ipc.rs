@@ -38,10 +38,9 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
-///      swipe while held and dragged.
-///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v50: `LockKey::GameMode` appended — a gaming keyboard's Game Mode turning
+///      on or off, for the lock-key indicator.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent

@@ -90,7 +90,7 @@ Was OpenLogi kann und Options+ nicht:
 
 - Logi-Bolt- und Unifying-Empfänger, Bluetooth und Kabelverbindungen, mit Akkustand und Ladezustand
 - Hinweise bei niedrigem Akkustand am unteren Bildschirmrand, einmal pro Entladung, ohne Berechtigung für Systembenachrichtigungen
-- Eine Bildschirmanzeige, wenn eine Tastatur Caps Lock ein- oder ausschaltet, unter Windows und Linux auch für Num Lock und Scroll Lock
+- Eine Bildschirmanzeige, wenn eine Tastatur Caps Lock oder den Spielmodus einer Gaming-Tastatur ein- oder ausschaltet, unter Windows und Linux auch für Num Lock und Scroll Lock
 
 <table>
     <tr>

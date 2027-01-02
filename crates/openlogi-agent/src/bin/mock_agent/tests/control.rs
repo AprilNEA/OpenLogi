@@ -147,6 +147,13 @@ fn indicator_and_session_commands_parse() {
             })),
         ),
         (
+            "lock game off",
+            Some(Command::LockKey(LockKeyChange {
+                key: LockKey::GameMode,
+                engaged: false,
+            })),
+        ),
+        (
             "backlight 3 4",
             Some(Command::Backlight {
                 level: 3.into(),
@@ -214,6 +221,27 @@ fn malformed_commands_are_refused() {
         "disconnect all",
     ] {
         parse(line).expect_err(line);
+    }
+}
+
+#[tokio::test]
+async fn help_names_every_lock_key_the_console_takes() {
+    let agent = MockAgent::new(test_state());
+    let help = agent
+        .apply(Command::Help, &AppSettings::default())
+        .await
+        .expect("help prints");
+    let lock = help
+        .lines()
+        .find(|line| line.starts_with("lock "))
+        .expect("help has a lock line");
+    for word in ["caps", "num", "scroll", "game"] {
+        let typed = format!("lock {word} on");
+        assert!(lock.contains(word), "{lock}");
+        assert!(
+            matches!(parse(&typed), Ok(Some(Command::LockKey(_)))),
+            "{typed}"
+        );
     }
 }
 

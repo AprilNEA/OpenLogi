@@ -24,6 +24,8 @@ pub(crate) const fn title_key(change: LockKeyChange) -> &'static str {
         (LockKey::NumLock, false) => "keyboard.num_lock_off",
         (LockKey::ScrollLock, true) => "keyboard.scroll_lock_on",
         (LockKey::ScrollLock, false) => "keyboard.scroll_lock_off",
+        (LockKey::GameMode, true) => "keyboard.game_mode_on",
+        (LockKey::GameMode, false) => "keyboard.game_mode_off",
     }
 }
 
@@ -117,11 +119,13 @@ mod tests {
                 change(LockKey::ScrollLock, false),
                 "keyboard.scroll_lock_off",
             ),
+            (change(LockKey::GameMode, true), "keyboard.game_mode_on"),
+            (change(LockKey::GameMode, false), "keyboard.game_mode_off"),
         ];
         // Exhaustive on purpose: a new lock key stops this compiling until it
         // is listed above.
         let _: fn(LockKey) = |key| match key {
-            LockKey::CapsLock | LockKey::NumLock | LockKey::ScrollLock => {}
+            LockKey::CapsLock | LockKey::NumLock | LockKey::ScrollLock | LockKey::GameMode => {}
         };
         for (change, key) in expected {
             assert_eq!(title_key(change), key, "{change:?}");
@@ -132,7 +136,12 @@ mod tests {
     /// other locales are held to the same keys by `catalog_parity`.
     #[test]
     fn every_announcement_is_in_the_catalog() {
-        for key in [LockKey::CapsLock, LockKey::NumLock, LockKey::ScrollLock] {
+        for key in [
+            LockKey::CapsLock,
+            LockKey::NumLock,
+            LockKey::ScrollLock,
+            LockKey::GameMode,
+        ] {
             for engaged in [true, false] {
                 let title = title_key(change(key, engaged));
                 assert_ne!(rust_i18n::t!(title, locale = "en"), title);

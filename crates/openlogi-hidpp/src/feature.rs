@@ -29,6 +29,7 @@ pub mod crown;
 pub mod device_friendly_name;
 pub mod device_information;
 pub mod device_type_and_name;
+pub mod disable_controls;
 pub mod disable_keys;
 pub mod disable_keys_by_usage;
 pub mod dual_platform;

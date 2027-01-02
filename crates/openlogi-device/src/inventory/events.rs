@@ -35,6 +35,7 @@ use hidpp::feature::backlight::{
 };
 use hidpp::feature::battery_status::BatteryStatusFeature;
 use hidpp::feature::battery_voltage::BatteryVoltageFeature;
+use hidpp::feature::disable_controls::DisableControlsFeature;
 use hidpp::feature::disable_keys::DisableKeysFeature;
 use hidpp::feature::extended_dpi::ExtendedDpiFeature;
 use hidpp::feature::extended_report_rate::ExtendedReportRateFeature;
@@ -339,8 +340,8 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
 /// Stored with the immutable feature-table cache because these indexes are
 /// discovered by the same walk. Every battery source the probe reads broadcasts
 /// its changes, so each has an index here. So do the settings a user can change
-/// on the device itself, and the keyboard's lock keys (`0x4220`), for the
-/// on-screen indicator only.
+/// on the device itself, and the keyboard's lock keys (`0x4220`) and Game Mode
+/// (`0x4523`), for the on-screen indicator only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct EventFeatureIndices {
     pub(super) wireless_status: Option<FeatureIndex>,
@@ -356,6 +357,7 @@ pub(super) struct EventFeatureIndices {
     pub(super) extended_report_rate: Option<FeatureIndex>,
     pub(super) backlight: Option<FeatureIndex>,
     pub(super) lock_key_state: Option<FeatureIndex>,
+    pub(super) disable_controls: Option<FeatureIndex>,
     pub(super) hires_wheel: Option<FeatureIndex>,
 }
 
@@ -381,6 +383,7 @@ impl EventFeatureIndices {
                 0x8061 => indices.extended_report_rate = Some(index),
                 0x1982 => indices.backlight = Some(index),
                 0x4220 => indices.lock_key_state = Some(index),
+                0x4523 => indices.disable_controls = Some(index),
                 0x2121 => indices.hires_wheel = Some(index),
                 _ => {}
             }
@@ -534,7 +537,7 @@ impl SubscriptionState {
 
         let message = v20::Message::from(raw);
         let device_index = message.header().device_index;
-        if self.track_lock_keys(&message) {
+        if self.track_lock_keys(&message) || self.track_game_mode(&message) {
             return None;
         }
         let source = self
@@ -607,6 +610,40 @@ impl SubscriptionState {
             for update in LockKeyUpdate::changes(header.device_index, old, new) {
                 self.notifier.notify_lock_key(update);
             }
+        }
+        true
+    }
+
+    /// The broadcast carries the new state itself, so no earlier state is needed
+    /// to name the change. Like lock keys, Game Mode is not inventory and never
+    /// asks for a reconciliation. Returns whether `message` was such a broadcast,
+    /// including one whose value announces nothing.
+    fn track_game_mode(&self, message: &v20::Message) -> bool {
+        let header = message.header();
+        if header.software_id.to_lo() != 0 {
+            return false;
+        }
+        if !self
+            .devices
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|device| {
+                device.device_index == header.device_index
+                    && device.features.disable_controls == Some(header.feature_index)
+            })
+        {
+            return false;
+        }
+        if let Some(engaged) = DisableControlsFeature::decode_game_mode_broadcast(
+            header.function_id.to_lo(),
+            &message.extend_payload(),
+        ) {
+            self.notifier.notify_lock_key(LockKeyUpdate {
+                device_index: header.device_index,
+                key: LockKey::GameMode,
+                engaged,
+            });
         }
         true
     }
@@ -1430,6 +1467,75 @@ mod tests {
 
         assert_eq!(state.decode(lock_report(0, 0x02), false), None);
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, true)]);
+    }
+
+    /// A keyboard on Bolt device index 1 with `0x4523` at index 3 and no
+    /// `0x4220`, as a PRO X TKL LIGHTSPEED reports them.
+    fn game_mode_keyboard() -> (
+        Arc<SubscriptionState>,
+        EventSubscriptionHandle,
+        mpsc::Receiver<LockKeyUpdate>,
+    ) {
+        let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4523]);
+        assert_eq!(keyboard.disable_controls, Some(FeatureIndex::new(3)));
+        assert_eq!(keyboard.lock_key_state, None);
+        let (notifier, mut receiver) = event_channel();
+        let state = Arc::new(SubscriptionState {
+            protocol: Some(ReceiverProtocol::Bolt),
+            devices: RwLock::new(Vec::new()),
+            receiver_snapshot_depth: AtomicUsize::new(0),
+            notifier,
+        });
+        let handle = EventSubscriptionHandle {
+            state: Arc::clone(&state),
+        };
+        handle.register_device(DeviceIndex::new(1), keyboard);
+        let updates = receiver.take_lock_keys().unwrap();
+        (state, handle, updates)
+    }
+
+    fn game_mode_report(
+        device_index: u8,
+        function_id: u8,
+        software_id: u8,
+        value: u8,
+    ) -> HidppMessage {
+        let mut payload = [0; 16];
+        payload[0] = value;
+        v20::Message::Long(
+            event_header(device_index, 3, function_id, software_id),
+            payload,
+        )
+        .into()
+    }
+
+    #[test]
+    fn a_game_mode_broadcast_announces_its_own_state() {
+        let (state, handle, mut updates) = game_mode_keyboard();
+
+        // No earlier state is needed: the broadcast carries the new one.
+        assert_eq!(state.decode(game_mode_report(1, 0, 0, 1), false), None);
+        assert_eq!(drain(&mut updates), [(LockKey::GameMode, true)]);
+        assert_eq!(state.decode(game_mode_report(1, 0, 0, 0), false), None);
+        assert_eq!(drain(&mut updates), [(LockKey::GameMode, false)]);
+
+        // Game Mode is not a setting of the device.
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 0);
+    }
+
+    #[test]
+    fn only_the_registered_game_mode_event_is_announced() {
+        let (state, _handle, mut updates) = game_mode_keyboard();
+
+        // A reply to our own request, a report with a software id, another
+        // function, a value the event was never seen to carry, and the same
+        // index on another device.
+        let _ = state.decode(game_mode_report(1, 0, 0, 1), true);
+        let _ = state.decode(game_mode_report(1, 0, 0xd, 1), false);
+        let _ = state.decode(game_mode_report(1, 1, 0, 1), false);
+        let _ = state.decode(game_mode_report(1, 0, 0, 2), false);
+        let _ = state.decode(game_mode_report(2, 0, 0, 1), false);
+        assert_eq!(drain(&mut updates), []);
     }
 
     #[test]

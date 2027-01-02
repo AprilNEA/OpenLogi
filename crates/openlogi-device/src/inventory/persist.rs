@@ -38,9 +38,9 @@ use super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v21 adds the `Capabilities::drag_hold` flag (Back/Forward raw-XY
-/// reporting).
-const SCHEMA_VERSION: u32 = 21;
+/// v22 adds the `0x4523` index to `EventFeatureIndices`, for the Game Mode
+/// indicator.
+const SCHEMA_VERSION: u32 = 22;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -230,6 +230,7 @@ mod tests {
             extended_report_rate: Some(FeatureIndex::new(15)),
             backlight: Some(FeatureIndex::new(16)),
             lock_key_state: Some(FeatureIndex::new(17)),
+            disable_controls: Some(FeatureIndex::new(20)),
             hires_wheel: Some(FeatureIndex::new(19)),
         };
         let mut cache = HashMap::new();
@@ -322,7 +323,7 @@ mod tests {
             }),
         ] {
             let legacy = serde_json::json!({
-                "version": 21,
+                "version": SCHEMA_VERSION,
                 "entries": [{
                     "key": {"Bolt": {"unit_id": [17, 34, 51, 68]}},
                     "probe": {
@@ -348,13 +349,14 @@ mod tests {
                         "extended_report_rate": 15,
                         "backlight": 16,
                         "lock_key_state": 17,
+                        "disable_controls": 20,
                         "hires_wheel": 19
                     },
                 }],
             });
             let snapshot: ProbeCacheSnapshot = serde_json::from_value(legacy.clone()).unwrap();
             let encoded = serde_json::to_value(&snapshot).unwrap();
-            assert_eq!(encoded["version"], 21);
+            assert_eq!(encoded["version"], SCHEMA_VERSION);
             assert_eq!(
                 encoded["entries"][0]["probe"],
                 legacy["entries"][0]["probe"]
