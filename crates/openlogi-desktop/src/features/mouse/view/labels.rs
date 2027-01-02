@@ -168,6 +168,15 @@ pub(super) struct BindingLabel {
 }
 
 impl BindingLabel {
+    /// A label for what a mouse holds in its own flash that no action names:
+    /// a macro or a function OpenLogi does not know.
+    pub(super) fn held_on_mouse(text: SharedString) -> Self {
+        Self {
+            text,
+            icon: "action-icons/list-checks.svg",
+        }
+    }
+
     fn row(
         self,
         control: MouseControlId,

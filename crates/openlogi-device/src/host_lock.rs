@@ -13,6 +13,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -98,10 +99,11 @@ pub async fn lock_within(name: &str, budget: Duration) -> io::Result<Option<Host
 /// unlocked either way.
 pub const RECEIVER_REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Holds no lock when the host cannot arbitrate the phase at all.
-#[derive(Debug)]
+/// Holds no lock when the host cannot arbitrate the phase at all. A clone
+/// holds the same phase; dropping the last releases it.
+#[derive(Clone, Debug)]
 pub struct ReceiverRegisterPhase {
-    lock: Option<HostLock>,
+    lock: Option<Arc<HostLock>>,
 }
 
 impl ReceiverRegisterPhase {
@@ -142,7 +144,9 @@ pub async fn lock_receiver_registers(
     timeout: Duration,
 ) -> Option<ReceiverRegisterPhase> {
     match lock_within(&node_lock_name(node), timeout).await {
-        Ok(Some(lock)) => Some(ReceiverRegisterPhase { lock: Some(lock) }),
+        Ok(Some(lock)) => Some(ReceiverRegisterPhase {
+            lock: Some(Arc::new(lock)),
+        }),
         Ok(None) => {
             debug!(
                 node = %node,

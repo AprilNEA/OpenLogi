@@ -2,7 +2,7 @@
 //! lighting, backlight, and diagnostics.
 //!
 //! Each entry point takes a [`DeviceRoute`] and resolves it to an open channel
-//! through `open_route_channel`, so the same call works whether the device is
+//! through `open_route_shared`, so the same call works whether the device is
 //! behind a Bolt receiver or attached directly (USB cable / Bluetooth). Each
 //! route-addressed call re-enumerates and re-opens, while the corresponding
 //! `_on` entry points reuse a [`crate::SharedChannel`] already owned by
@@ -18,7 +18,7 @@ use hidpp::{
 
 use crate::SharedChannel;
 use crate::backend::HidBackend;
-use crate::channel::route::{DeviceRoute, open_route_channel};
+use crate::channel::route::{DeviceRoute, open_route_shared};
 
 impl SharedChannel {
     /// Ping the device addressed by this connection and route.
@@ -45,6 +45,7 @@ mod easy_switch;
 mod error;
 mod fn_lock;
 mod force_sensing;
+mod g700;
 mod haptic;
 mod hires_wheel;
 mod key_display;
@@ -79,6 +80,17 @@ pub use easy_switch::{get_easy_switch_hosts_on, rename_easy_switch_host_on};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::{get_fn_lock_on, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
+pub(crate) use g700::wired_device_index as g700_wired_device_index;
+pub use g700::{
+    BackupOrigin, DpiSave as G700DpiSave, G700Edit, G700Error, G700Identity, G700Job,
+    G700MemoryDump, G700Register, G700Sync, PROFILE_PAGES as G700_PROFILE_PAGES, PageRead,
+    ProfileDpiChange, ProfileDpiWrite, ProfileRateChange, ProfileRateWrite, RestoreOutcome,
+    RestoredPage, activate_g700_profile_on, check_g700_edit, find_g700_route, read_g700_memory,
+    read_g700_played_page_on, read_g700_played_profile_on, read_g700_profiles_on,
+    resolve_g700_edit_on, restore_g700_pages, set_g700_current_profile, set_g700_profile_dpi,
+    set_g700_profile_report_interval, set_g700_report_interval, set_g700_resolution, sync_g700_on,
+    with_g700_registers,
+};
 pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic_on,
     restore_haptics_on,
@@ -204,8 +216,8 @@ where
     F: FnOnce(SharedChannel) -> Fut,
     Fut: std::future::Future<Output = Result<T, WriteError>>,
 {
-    match open_route_channel(backend, route).await? {
-        Some(channel) => f(SharedChannel::new(channel, route.clone())).await,
+    match open_route_shared(backend, route).await? {
+        Some(shared) => f(shared).await,
         None => Err(WriteError::DeviceNotFound),
     }
 }

@@ -156,7 +156,11 @@ where
     let turn = op.access.transport_turns.turn_for(&op.route);
     after_transport_turn(&turn, async move {
         match op.resolve() {
-            Ok(shared) => tokio::time::timeout(WRITE_TIMEOUT, write(shared)).await,
+            Ok(shared) => openlogi_hid::with_g700_registers(&shared.clone(), async {
+                tokio::time::timeout(WRITE_TIMEOUT, write(shared)).await
+            })
+            .await
+            .unwrap_or_else(|error| Ok(Err(error))),
             Err(_) => Ok(Err(WriteError::DeviceNotFound)),
         }
     })
@@ -178,6 +182,7 @@ where
 {
     let turn = op.access.transport_turns.turn_for(&op.route);
     within_turn(
+        op,
         ticket,
         &turn,
         || async { write(op.resolve()?).await },
@@ -390,6 +395,20 @@ impl DeviceOp {
         Ok(shared)
     }
 
+    /// Run `work`, I/O on this op's route bounded by a deadline it starts
+    /// itself when first polled, holding the register phase every request
+    /// to the device takes (a G700's), taken first: the wait for that phase,
+    /// longer than a write's deadline, is not part of it. When no channel
+    /// resolves here, `work` runs as it is and finds that out itself.
+    async fn holding_registers<T>(&self, work: impl Future<Output = T>) -> Result<T, WriteError> {
+        // Boxed: `work` is a whole device operation, kept across the wait.
+        let work = Box::pin(work);
+        match self.route_channel() {
+            Ok(shared) => openlogi_hid::with_g700_registers(&shared, work).await,
+            Err(_) => Ok(work.await),
+        }
+    }
+
     /// Lease-then-turn-then-resolve, not the other way around: both waits are
     /// unbounded, and a channel resolved before them could be retired by the
     /// inventory enumerator while still queued, leaving the write on a stale
@@ -413,9 +432,57 @@ impl DeviceOp {
             .acquire_for_io(&self.route)
             .await;
         after_transport_turn(&turn, async {
-            timed(op, async { f(self.reach(op).await?).await }).await
+            self.holding_registers(timed(op, async { f(self.reach(op).await?).await }))
+                .await?
         })
         .await
+    }
+
+    /// [`Self::run`] with no response deadline, for an operation that must
+    /// not be abandoned once it starts: a flash page rewrite, which leaves the
+    /// mouse on its factory profile or a half-written page if dropped midway.
+    /// Its only caller is [`crate::flash_writes`]'s task, which never cancels
+    /// it; anything a requester awaits uses [`Self::run`] instead.
+    ///
+    /// Like [`Self::run_in_order`], it waits for the writes `ticket` was
+    /// numbered after before it leases the receiver. The operation starts
+    /// only once the receiver lease and the
+    /// transport's turn are held and `admit` agrees: waiting for them may be
+    /// called off, writing may not. `Ok(None)` when `admit` refused.
+    ///
+    /// [`WriteError::DeviceNotFound`] when device I/O is suspended or no
+    /// channel serves `route`.
+    pub(crate) async fn run_to_completion<F, Fut, T>(
+        self,
+        ticket: WriteTicket,
+        admit: impl FnOnce() -> bool,
+        f: F,
+    ) -> Result<Option<T>, WriteError>
+    where
+        F: FnOnce(SharedChannel) -> Fut,
+        Fut: Future<Output = T>,
+    {
+        if !self.access.device_io.allows_io() {
+            return Err(WriteError::DeviceNotFound);
+        }
+        let turn = self.access.transport_turns.turn_for(&self.route);
+        ticket
+            .in_order(|| async {
+                let _lease = self
+                    .access
+                    .receiver_access
+                    .acquire_for_io(&self.route)
+                    .await;
+                after_transport_turn(&turn, async {
+                    let shared = self.resolve()?;
+                    if !admit() {
+                        return Ok(None);
+                    }
+                    Ok(Some(f(shared).await))
+                })
+                .await
+            })
+            .await
     }
 
     /// For a write ordered by `ticket`, which a newer one supersedes (see
@@ -448,6 +515,7 @@ impl DeviceOp {
             .acquire_for_io(&self.route)
             .await;
         within_turn(
+            &self,
             ticket,
             &turn,
             || async { write(self.reach(op).await?).await },
@@ -697,25 +765,44 @@ fn write_failed<T>(result: &Result<Result<T, WriteError>, Elapsed>) -> bool {
     matches!(result, Ok(Err(_)) | Err(_))
 }
 
-/// Every ordered write goes through here: neither wait is part of the deadline,
+/// Every ordered write goes through here. Neither wait, nor the one for `op`'s
+/// register phase ([`DeviceOp::holding_registers`]), is part of the deadline,
 /// and the transport turn is held only while that bounded I/O runs.
 async fn within_turn<V, T, W, WriteFut, S, SupersededFut>(
+    op: &DeviceOp,
     ticket: &WriteTicket<V>,
     transport: &TransportTurn,
     write: W,
     superseded: S,
-) -> Result<T, Elapsed>
+) -> Result<Result<T, WriteError>, Elapsed>
 where
     W: FnOnce() -> WriteFut,
-    WriteFut: Future<Output = T>,
+    WriteFut: Future<Output = Result<T, WriteError>>,
     S: FnOnce() -> SupersededFut,
-    SupersededFut: Future<Output = T>,
+    SupersededFut: Future<Output = Result<T, WriteError>>,
 {
+    let held = |result: Result<Result<Result<T, WriteError>, Elapsed>, WriteError>| {
+        result.unwrap_or_else(|error| Ok(Err(error)))
+    };
     ticket
         .write_or(
             transport.lock(),
-            || async { tokio::time::timeout(WRITE_TIMEOUT, write()).await },
-            || async { tokio::time::timeout(WRITE_TIMEOUT, superseded()).await },
+            || async {
+                held(
+                    op.holding_registers(async {
+                        tokio::time::timeout(WRITE_TIMEOUT, write()).await
+                    })
+                    .await,
+                )
+            },
+            || async {
+                held(
+                    op.holding_registers(async {
+                        tokio::time::timeout(WRITE_TIMEOUT, superseded()).await
+                    })
+                    .await,
+                )
+            },
         )
         .await
 }
@@ -1400,7 +1487,9 @@ pub(crate) fn restore_dpi_in_background(
     op.spawn_timed_write(
         "DPI restore",
         move |op| async move {
+            let op = &op;
             within_turn(
+                op,
                 &ticket,
                 &turn,
                 || async move {
@@ -1740,6 +1829,20 @@ mod tests {
         assert_eq!(selected, None);
     }
 
+    /// An op on [`unresolvable_route`]: it holds no register phase, and
+    /// resolves no channel.
+    fn unresolvable_op() -> DeviceOp {
+        let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
+        let (_signal, device_io) = device_io_channel();
+        device_op(
+            &capture,
+            &ChannelRegistry::default(),
+            &ReceiverAccess::default(),
+            &device_io,
+            &unresolvable_route(),
+        )
+    }
+
     fn unresolvable_route() -> DeviceRoute {
         // A route no capture/registry in this test ever publishes — every
         // resolve attempt against it takes the registry-miss path.
@@ -1950,17 +2053,22 @@ mod tests {
         let (_, ticket) = policies.policy(&route).expect("configured intent");
         let transport = TransportTurns::default().turn_for(&route);
         let held = transport.lock().await;
+        let op = unresolvable_op();
         let mut queued = std::pin::pin!(within_turn(
+            &op,
             &ticket,
             &transport,
             || async { panic!("a retired intent must not resolve a channel or write") },
-            || async { "superseded" },
+            || async { Ok("superseded") },
         ));
         assert!(futures_lite::future::poll_once(&mut queued).await.is_none());
         // Opt-out and physical route replacement both retire the old intent.
         policies.retire(&route);
         drop(held);
-        assert_eq!(queued.await.expect("no I/O timeout"), "superseded");
+        assert_eq!(
+            queued.await.expect("no I/O timeout").expect("no failure"),
+            "superseded"
+        );
     }
 
     /// A reconnect write to a mouse that stopped answering holds the turn until its
@@ -1975,13 +2083,14 @@ mod tests {
         let stalled_transport = Arc::clone(&transport);
         let reapply = tokio::spawn(async move {
             within_turn(
+                &unresolvable_op(),
                 &stalled,
                 &stalled_transport,
                 || async move {
                     let _ = started.send(());
-                    std::future::pending::<()>().await;
+                    std::future::pending::<Result<(), WriteError>>().await
                 },
-                || async {},
+                || async { Ok(()) },
             )
             .await
         });
@@ -1989,17 +2098,18 @@ mod tests {
 
         let pick = rates.request(&route);
         let picked = within_turn(
+            &unresolvable_op(),
             &pick,
             &transport,
             || async {
                 tokio::time::sleep(WRITE_TIMEOUT / 2).await;
-                2000
+                Ok(2000)
             },
-            || async { 0 },
+            || async { Ok(0) },
         )
         .await;
 
-        assert_eq!(picked.ok(), Some(2000));
+        assert_eq!(picked.ok().and_then(Result::ok), Some(2000));
         assert!(
             reapply.await.expect("reapply joins").is_err(),
             "the stalled write gave up at its own deadline"

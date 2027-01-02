@@ -100,10 +100,21 @@ impl Orchestrator {
         // A disabled selected device gets empty maps: the OS hook then passes
         // its events through untouched instead of applying remaps to a device
         // the user asked OpenLogi to leave alone.
-        if key.is_some_and(|k| !self.config.device(k).enabled) {
-            return HookMaps::default();
-        }
+        let flash_slot_bindings = self.flash_hook_bindings();
+        let flash_unlike_focus = self.flash_unlike_focus();
+        let flash_owner = self.flash_route_owner();
         let (app, pointer_target) = self.mouse_context();
+        if key.is_some_and(|k| !self.config.device(k).enabled) {
+            return HookMaps {
+                flash_slot_bindings,
+                flash_unlike_focus,
+                flash_owner,
+                // A flash press still carries the pointer context its
+                // bindings were chosen for.
+                pointer: self.pointer_selection(None, app, pointer_target),
+                ..HookMaps::default()
+            };
+        }
         let pointer = self.pointer_selection(key, app, pointer_target);
         // The OS hook only sees standard HID buttons, whose defaults no
         // G-series layout changes, so this map needs no layout.
@@ -139,6 +150,9 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            flash_slot_bindings,
+            flash_unlike_focus,
+            flash_owner,
             ..HookMaps::default()
         }
     }
@@ -161,6 +175,10 @@ impl Orchestrator {
             Ok(mut current) => {
                 maps.shift_held = std::mem::take(&mut current.shift_held);
                 maps.diverted_buttons = std::mem::take(&mut current.diverted_buttons);
+                // Another mouse's agent buttons would run this one's slots.
+                if maps.flash_owner == current.flash_owner {
+                    maps.flash_routes = std::mem::take(&mut current.flash_routes);
+                }
                 *current = maps;
             }
             Err(error) => {

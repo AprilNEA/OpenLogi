@@ -30,6 +30,8 @@ openlogi diag controls --reset # land every control back on native reporting (qu
 openlogi diag hidpp --feature 0x1b05 --call 0   # call one HID++ 2.0 feature function with raw parameters
 openlogi diag mouse-buttons   # print the 0x8110 slot each G-series mouse button sends
 openlogi diag zones --device G515   # light each 0x8081 keyboard zone alone and record its key
+openlogi diag g700 dump --out g700.json   # read a G700's onboard profiles and back up its memory
+openlogi diag g700 restore g700.json      # put a G700's onboard memory back from that backup
 openlogi diag dpi             # read → write → read-back → restore DPI (smoke test)
 openlogi diag pointer-speed             # test 0x2205 pointer scaling and attempt to restore it
 openlogi diag smartshift                # toggle SmartShift and restore (smoke test)
@@ -66,6 +68,10 @@ running agent heals the same state itself when it next arms a mouse, or a
 keyboard on which OpenLogi binds no key; on a keyboard with bound keys, only the
 reset does. On Linux the reset leaves the diversion that the kernel itself puts
 on the Bluetooth Signature M650's Back and Forward.
+
+`openlogi diag g700 dump` finds a Logitech G700 behind its own Nano receiver (`c531`) or on its cable the way `openlogi list` finds devices, prints its active settings and onboard profiles, and with `--out FILE` saves every onboard memory page to a JSON backup that also records which mouse it came from (route, device index, readable pages, profile directory). Finding the mouse asks its receiver to announce the paired devices, as every probe does; the dump itself sends only register reads and never changes the mouse. It takes ten to twenty seconds, during which other OpenLogi processes defer their register reads on that receiver. It refuses to overwrite an existing `--out` file unless `--force` is given.
+
+`openlogi diag g700 restore BACKUP [--page N]... [--force]` puts onboard memory pages back from a `dump --out` backup of the same mouse. It refuses, before writing anything, a backup whose recorded mouse differs from the connected one in route, device index, readable memory or profile directory, unless `--force` is given. It checks the backup against itself and every selected page against the mouse first, skips pages that already match, and refuses to start when a page that differs has neither erased flash nor a valid CRC in the backup. Each page write switches the mouse to its factory profile, writes, reads the page back, and selects the previous profile again; a write that fails before the page is erased selects the previous profile again too, and one that fails later leaves the mouse on its factory profile and says what the page holds; running the same restore again skips the pages already back, and `openlogi diag g700 set-profile --index N` selects a profile again. Pages that get content go first, then the directory, then pages that are only erased, so the directory never lists a page that is not back or already erased. Without `--page` it restores every page except the RAM page 0. `set-dpi --profile P --mode M (--dpi D | --raw STEP)` changes one DPI mode of one onboard profile, and `set-rate --interval-ms MS --profile P` the report interval one profile plays at (1, 2, 4 or 8 ms), through the same guarded write. Without `--profile`, `set-rate --interval-ms MS`, `set-resolution --raw STEP [--raw-y STEP]` and `set-profile (--index N | --factory)` set the live registers, which last until the mouse switches profile (or, for the resolution, DPI mode), and read each value back. Every `diag g700` subcommand but `dump` writes the mouse, so it refuses to run while the OpenLogi agent runs and keeps the agent from starting until it exits; the agent writes the same profiles. Day to day, the profiles card on the Pointer tab does the same edits through the agent.
 
 ## Keyboard backlight
 

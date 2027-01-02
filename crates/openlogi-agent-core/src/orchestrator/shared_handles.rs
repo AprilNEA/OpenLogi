@@ -90,6 +90,9 @@ pub struct SharedHandles {
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
     /// agent's own handles, which reach whichever device is on a route.
     reaching: Option<UnitId>,
+    /// The onboard-flash writes, run to their end one at a time. The agent
+    /// starts its task once the runtime runs and waits for it on leaving.
+    pub flash_writes: crate::flash_writes::FlashWrites,
 }
 
 /// Each order numbers the writes of one setting per device, so a later request
@@ -107,6 +110,8 @@ pub(super) struct WriteOrders {
     host_name: WriteOrder,
     pub(super) host_switch: WriteOrder,
     pub(super) follower_cookies: WriteOrder,
+    /// The flash-write task's jobs and profile selections of a flash mouse.
+    pub(super) flash: WriteOrder,
     /// Saved policy and manual writes share intent identity, not retry order.
     pub(super) disabled_keys: WriteOrder<Option<DisableKeysMask>>,
 }
@@ -159,6 +164,7 @@ impl SharedHandles {
             write_orders: WriteOrders::default(),
             inventory_refresh: Arc::default(),
             reaching: None,
+            flash_writes: crate::flash_writes::FlashWrites::default(),
         }
     }
 

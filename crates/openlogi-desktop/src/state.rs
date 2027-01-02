@@ -35,6 +35,7 @@ pub(crate) use devices::{Link, Presence};
 pub(crate) use devices::{RecordKey, SettingsKey};
 pub(crate) use easy_switch::HostRenameRefusal;
 pub(crate) use events::{RemovalOrigin, StateEvent, StateEvents};
+pub(crate) use flash_view::{FlashStatus, FlashView, SlotNote, picker_extras};
 pub(crate) use flow::{
     FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowPairingRefusal, FlowReadiness,
 };
@@ -42,8 +43,8 @@ pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
-    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FlashProfilesLoad, FnLockLoad,
+    ForceSensingLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -87,6 +88,8 @@ mod disable_keys;
 mod dpi;
 mod easy_switch;
 mod events;
+mod flash_edit;
+mod flash_view;
 mod flow;
 mod fn_lock;
 mod force_sensing;
@@ -242,6 +245,8 @@ impl AppState {
             state.load_current::<openlogi_core::hid::EasySwitchHosts>(cx);
             state.load_current_disable_keys(cx);
             state.load_current::<openlogi_core::hid::OnboardState>(cx);
+            state.load_current::<openlogi_core::binding::FlashBindingsState>(cx);
+            state.load_current::<openlogi_core::hid::FlashProfiles>(cx);
         });
     }
 

@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use core_graphics::event::{CGEvent, CGEventField, CGEventFlags, CGEventType, EventField};
+use openlogi_core::binding::AgentButton;
 use openlogi_core::config::FunctionKey;
 use tracing::debug;
 
@@ -17,7 +18,9 @@ use super::sender::{SenderDeviceInfo, event_sender_id, sender_device_info};
 use super::senderless_button::{ButtonSender, SenderlessButtonResolver};
 use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 
-/// The numbering is Logi's convention.
+/// The numbering is Logi's convention. Numbers 8 to 15 are HID buttons 9 to
+/// 16, reported as [`ButtonId::Numbered`] for the agent buttons of a
+/// flash-bindings mouse.
 fn button_number_to_id(n: i64) -> Option<ButtonId> {
     match n {
         0 => Some(ButtonId::LeftClick),
@@ -25,6 +28,10 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
         2 => Some(ButtonId::MiddleClick),
         3 => Some(ButtonId::Back),
         4 => Some(ButtonId::Forward),
+        8..=15 => u8::try_from(n + 1)
+            .ok()
+            .and_then(AgentButton::from_number)
+            .map(ButtonId::Numbered),
         _ => None,
     }
 }
@@ -483,11 +490,23 @@ mod tests {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use openlogi_core::config::FunctionKey;
 
+    use openlogi_core::binding::AgentButton;
+
     use super::{
-        LAST_ATTRIBUTION, LAST_WHEEL, SenderDeviceInfo, WheelEvidence, last_attribution,
-        remember_attribution, resolve_button_source, translate_key, wheel_source,
+        LAST_ATTRIBUTION, LAST_WHEEL, SenderDeviceInfo, WheelEvidence, button_number_to_id,
+        last_attribution, remember_attribution, resolve_button_source, translate_key, wheel_source,
     };
     use crate::{ButtonId, EventDevice};
+
+    #[test]
+    fn buttons_nine_to_sixteen_are_numbered() {
+        let numbered = |n| ButtonId::Numbered(AgentButton::from_number(n).unwrap());
+        assert_eq!(button_number_to_id(3), Some(ButtonId::Back));
+        assert_eq!(button_number_to_id(5), None);
+        assert_eq!(button_number_to_id(8), Some(numbered(9)));
+        assert_eq!(button_number_to_id(15), Some(numbered(16)));
+        assert_eq!(button_number_to_id(16), None);
+    }
 
     fn key_down(vk: u16) -> CGEvent {
         let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");

@@ -350,13 +350,11 @@ fn paired_record(
         } else {
             // HID++ 1.0 device, or the feature walk timed out. Surface the device anyway so
             // it appears in the gallery with a stable display fallback.
-            let key = paired.wpid.map_or_else(
-                || format!("slot{}", paired.slot),
-                |w| format!("wpid{w:04x}"),
-            );
+            let key = unmodelled_model_key(paired);
+            let asset = resolver.resolve_local_model(&key);
             (
                 key,
-                None,
+                asset,
                 None,
                 paired.codename.clone(),
                 None,
@@ -794,6 +792,15 @@ pub(super) fn record_wire_pid(record: &DeviceRecord) -> Option<String> {
             .strip_prefix("wpid")
             .map(str::to_ascii_lowercase),
     }
+}
+
+/// The model key of a paired device without HID++ 2.0 model info: its
+/// wpid, or its slot when the receiver reports none.
+fn unmodelled_model_key(paired: &openlogi_core::device::PairedDevice) -> String {
+    paired.wpid.map_or_else(
+        || format!("slot{}", paired.slot),
+        |w| format!("wpid{w:04x}"),
+    )
 }
 
 /// `route: None` keeps every hardware write a no-op until the live inventory

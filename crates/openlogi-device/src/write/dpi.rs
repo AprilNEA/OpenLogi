@@ -27,6 +27,7 @@ use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use crate::{SharedChannel, WeakSharedChannel};
 
+use super::g700::{G700Link, g700_dpi_info, set_g700_dpi_target};
 use super::{HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, with_route};
 
 // DpiCapabilities and DpiInfo are pure IPC wire data with no HID++ I/O, so
@@ -369,6 +370,9 @@ pub async fn get_dpi(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<Dp
 }
 
 async fn get_dpi_on(shared: &SharedChannel) -> Result<Dpi, WriteError> {
+    if let Some(link) = G700Link::on_shared(shared).await? {
+        return g700_dpi_info(&link).await.map(|info| info.current);
+    }
     let mut device = shared.open().await?;
     let feature = DpiFeature::open(&mut device).await?;
     feature
@@ -535,7 +539,11 @@ async fn probe_cache_identity(
 }
 
 /// Read current DPI and supported values on an already-open [`SharedChannel`].
+/// A G700 answers from its live resolution register and its sensor table.
 pub async fn get_dpi_info_on(shared: &SharedChannel) -> Result<DpiInfo, WriteError> {
+    if let Some(link) = G700Link::on_shared(shared).await? {
+        return g700_dpi_info(&link).await;
+    }
     let channel = shared.channel();
     let index = shared.device_index();
     if let Some((kind, capabilities)) =
@@ -633,10 +641,17 @@ pub async fn set_dpi_on(shared: &SharedChannel, dpi: Dpi) -> Result<(), WriteErr
 
 /// Returns the DPI written, or `None` when [`DpiTarget::Default`] finds no
 /// default. Resolving and writing in one call keeps both on one transport turn.
+///
+/// A G700, which has no DPI feature, takes the value in its live resolution
+/// register instead; see `g700::live` for why its onboard profile is left
+/// alone.
 pub async fn set_dpi_target_on(
     shared: &SharedChannel,
     target: DpiTarget,
 ) -> Result<Option<Dpi>, WriteError> {
+    if let Some(link) = G700Link::on_shared(shared).await? {
+        return set_g700_dpi_target(&link, target).await;
+    }
     let channel = shared.channel();
     let index = shared.device_index();
     if let Some((kind, supported)) = verify_cached_dpi(shared, HidppOperation::WriteDpi).await? {

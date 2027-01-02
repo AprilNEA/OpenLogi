@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::config::{Config, ConfigKey, DeviceConfig, ScrollResolution};
-use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
-use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, PairedDevice, StandaloneDevice, UnitId,
+};
+use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_device_registry::UsbId;
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
@@ -359,6 +361,30 @@ pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &Conf
         || before.action_ring != after.action_ring
 }
 
+/// The configuration key of `paired`, reached by `route`, as the GUI keys
+/// it; `None` when nothing could be stored for it.
+///
+/// A device with no model info (a HID++ 1.0 mouse) has no identity beyond
+/// its route. An offline probe reports an all-zero unit id, which is not a
+/// physical identity — it is offered only while the device is online,
+/// exactly as the GUI does, or every sleeping device would resolve to the
+/// same non-key.
+pub(super) fn paired_config_key(
+    config: &Config,
+    route: Option<&DeviceRoute>,
+    paired: &PairedDevice,
+) -> Option<PhysicalDeviceKey> {
+    let (serial, unit_id) = paired
+        .model_info
+        .as_ref()
+        .map_or((None, UnitId::UNKNOWN), |model| {
+            (model.serial_number.as_deref(), model.unit_id)
+        });
+    let stable_id = DeviceStableId::from_parts(route, paired.slot, serial, unit_id);
+    let identity = DeviceIdentity::from_parts(serial, unit_id);
+    config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
+}
+
 /// A device is included only once its HID++ DeviceInformation (`model_info`)
 /// has resolved, since the model key is derived from it.
 ///
@@ -377,21 +403,7 @@ pub(super) fn build_devices(
             };
             let route = DeviceRoute::for_slot(inv, paired.slot);
             let transport = PairedInput::HOST.source(inv, route.as_ref(), paired.wpid);
-            let stable_id = DeviceStableId::from_parts(
-                route.as_ref(),
-                paired.slot,
-                model.serial_number.as_deref(),
-                model.unit_id,
-            );
-            // An offline probe reports an all-zero unit id, which is not a
-            // physical identity — offer it only while the device is online,
-            // exactly as the GUI does, or every sleeping device would resolve
-            // to the same non-key.
-            let identity =
-                DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-            let Some(config_key) =
-                config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
-            else {
+            let Some(config_key) = paired_config_key(config, route.as_ref(), paired) else {
                 continue;
             };
             devices.push(AgentDevice {

@@ -75,6 +75,7 @@ impl Orchestrator {
             .set_launch_at_login(self.config.app_settings.launch_at_login);
         self.forget_unlinked_manual_power();
         self.current = pick_current(&self.devices, self.config.selected_device());
+        self.refresh_flash_devices();
         self.rebuild();
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);

@@ -236,6 +236,17 @@ impl<Node: Eq, Channel: Clone> Registry<Node, Channel> {
     }
 }
 
+impl<Node: Eq + Clone, Channel: Clone> Registry<Node, Channel> {
+    /// [`Self::lookup`], with the node that publishes the winner.
+    fn lookup_with_node(&self, route: &DeviceRoute) -> Option<(Node, Channel)> {
+        self.state
+            .read()
+            .ok()?
+            .lookup_matching(|p| p.routes.contains(route))
+            .map(|publication| (publication.node.clone(), publication.channel.clone()))
+    }
+}
+
 impl<Node: Eq, Channel> Registry<Node, Channel> {
     fn any_current(&self, predicate: impl FnMut(&DeviceRoute, &Channel) -> bool) -> bool {
         self.state
@@ -412,7 +423,7 @@ impl ChannelRegistry {
         let receiver = Receiver::new(Arc::clone(&channel)).ok()?;
         let events = receiver.listen();
         let registry = self.clone();
-        let shared = SharedChannel::new(channel, route.clone());
+        let shared = SharedChannel::on_node(channel, route.clone(), node.clone());
         Some(async move {
             let announced = Notify::new();
             let event_proof = async {
@@ -569,8 +580,8 @@ impl ChannelRegistry {
     #[must_use]
     pub fn lookup(&self, route: &DeviceRoute) -> Option<SharedChannel> {
         self.inner
-            .lookup(route)
-            .map(|channel| SharedChannel::new(channel, route.clone()))
+            .lookup_with_node(route)
+            .map(|(node, channel)| SharedChannel::on_node(channel, route.clone(), node))
     }
 
     /// Whether `shared` is still the winning publication for its exact route.

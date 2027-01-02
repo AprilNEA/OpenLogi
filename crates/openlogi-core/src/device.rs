@@ -232,6 +232,15 @@ pub struct Capabilities {
     /// crosses the IPC and the persisted identity.
     #[serde(default)]
     pub drag_hold: bool,
+    /// Settings held in HID++ 1.0 onboard-profile flash, which the agent
+    /// rewrites (the G700): the button bindings, the profiles themselves,
+    /// and each profile's DPI modes and report rate. The mouse is their
+    /// source of truth. Measured by the device layer from the mouse's
+    /// registers, never from a feature table. Layout consumers ask
+    /// [`GamingButtons::for_device`](crate::binding::GamingButtons::for_device).
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub flash_bindings: bool,
 }
 
 impl Capabilities {
@@ -291,6 +300,7 @@ impl Capabilities {
             change_host: ids.contains(&0x1814),
             // Measured from the control table, not a feature ID.
             drag_hold: false,
+            flash_bindings: false,
         }
     }
 

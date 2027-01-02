@@ -21,6 +21,7 @@
 
 mod glow;
 mod images;
+mod local;
 mod paths;
 pub(crate) mod queries;
 pub mod sync;
@@ -195,6 +196,8 @@ enum AssetKey {
         depot: String,
         registry_model_id: String,
     },
+    /// A depot OpenLogi ships for a model the index lacks.
+    Local { depot: &'static str },
 }
 
 pub struct AssetResolver {
@@ -202,6 +205,9 @@ pub struct AssetResolver {
     /// cache; the user cache comes second so what [`sync`] writes is visible to the
     /// next resolver.
     read_roots: Vec<PathBuf>,
+    /// Where the depots OpenLogi ships itself are written out and read from
+    /// (see [`local`]); `None` serves none.
+    local_root: Option<PathBuf>,
     /// Always the per-user dir — the bundle is read-only inside the signed `.app`.
     write_root: PathBuf,
     has_bundle: bool,
@@ -216,6 +222,7 @@ impl AssetResolver {
     pub(crate) fn isolated(root: &Path) -> Self {
         Self {
             read_roots: vec![root.to_path_buf()],
+            local_root: None,
             write_root: root.to_path_buf(),
             has_bundle: false,
             index: None,
@@ -236,6 +243,7 @@ impl AssetResolver {
         let index = load_index(&read_roots);
         Self {
             read_roots,
+            local_root: Some(local::local_root(&write_root)),
             write_root,
             has_bundle,
             index,
@@ -249,6 +257,7 @@ impl AssetResolver {
     pub(crate) fn empty() -> Self {
         Self {
             read_roots: Vec::new(),
+            local_root: None,
             write_root: PathBuf::new(),
             has_bundle: false,
             index: None,
@@ -316,6 +325,22 @@ impl AssetResolver {
         )
     }
 
+    /// Resolve a device the asset index cannot match — a HID++ 1.0 mouse,
+    /// which reports no model info — from the depots OpenLogi ships, by its
+    /// device-list model key. `None` when no local depot serves the key or
+    /// its files cannot be written out.
+    pub fn resolve_local_model(&self, model_key: &str) -> Option<ResolvedAsset> {
+        let (local, entry) = local::local_entry(model_key)?;
+        let root = self.local_root.as_ref()?;
+        self.remembered(AssetKey::Local { depot: local.depot }, || {
+            if let Err(error) = local::materialize(root, local) {
+                warn!(%error, depot = local.depot, root = %root.display(), "a shipped depot was not written out");
+                return None;
+            }
+            Self::load_files_in(std::slice::from_ref(root), local.depot, &entry, 0)
+        })
+    }
+
     /// Only finds are remembered. A miss costs a few `stat` calls, and asking again
     /// is what lets a depot that lands on disk later show up without anyone having
     /// to say so.
@@ -340,7 +365,17 @@ impl AssetResolver {
         entry: &DeviceEntry,
         extended_model_id: u8,
     ) -> Option<ResolvedAsset> {
-        for root in &self.read_roots {
+        Self::load_files_in(&self.read_roots, depot, entry, extended_model_id)
+    }
+
+    /// [`Self::load_files`] over `roots`.
+    fn load_files_in(
+        roots: &[PathBuf],
+        depot: &str,
+        entry: &DeviceEntry,
+        extended_model_id: u8,
+    ) -> Option<ResolvedAsset> {
+        for root in roots {
             let Ok(dir) = safe_component_path(root, depot, "asset depot") else {
                 warn!(
                     depot,

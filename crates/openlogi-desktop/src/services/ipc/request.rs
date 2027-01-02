@@ -15,12 +15,13 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use openlogi_core::binding::FlashBindingsState;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, OnboardState,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    EasySwitchHosts, FlashProfileEdit, FlashProfiles, FnLockState, ForceSensingInfo, HostSlot,
+    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -579,6 +580,28 @@ impl Request for SetDisableKeys {
     }
 }
 
+/// Change a flash mouse's onboard profiles; the reply is the agent's
+/// verdict on the edit, which for a flash write means it was queued.
+pub struct EditFlashProfiles {
+    pub route: DeviceRoute,
+    pub edit: FlashProfileEdit,
+    pub reply: oneshot::Sender<Result<(), WriteError>>,
+}
+
+impl Request for EditFlashProfiles {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .edit_flash_profiles(context::current(), self.route.clone(), self.edit.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
 /// The loop holds this one until a connection exists and never answers it
 /// locally (module doc), so `deliver` only ever reports the agent's own
 /// verdict: a reload that did not happen is not one the agent refused.
@@ -1012,6 +1035,8 @@ read_requests! {
     ReadEasySwitchHosts: EasySwitchHosts => read_easy_switch_hosts,
     ReadFnLock: FnLockState => read_fn_lock,
     ReadOnboard: OnboardState => read_onboard,
+    ReadFlashBindings: FlashBindingsState => read_flash_bindings,
+    ReadFlashProfiles: FlashProfiles => read_flash_profiles,
 }
 
 /// One variant per request type, so the state tests can see exactly what was
@@ -1080,6 +1105,9 @@ commands! {
     ReadDisableKeys,
     SetDisableKeys,
     ReadOnboard,
+    ReadFlashBindings,
+    ReadFlashProfiles,
+    EditFlashProfiles,
     ReloadConfig,
     RequestAccessibilityPrompt,
     RetryConnection,

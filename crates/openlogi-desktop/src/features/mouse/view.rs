@@ -1,4 +1,5 @@
 use crate::ui::theme::FocusRingStyle as _;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
@@ -34,7 +35,9 @@ use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecord
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, BindingLayer, ConfigKey, DeviceRecord, StateEvent};
+use crate::state::{
+    AppState, BindingLayer, ConfigKey, DeviceRecord, FlashView, SlotNote, StateEvent, picker_extras,
+};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
@@ -73,8 +76,8 @@ const MODEL_VERTICAL_RESERVE: f32 = 154.;
 
 mod labels;
 use labels::{
-    CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control, callout_held_modes,
-    label_control,
+    BindingLabel, CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control,
+    callout_held_modes, label_control,
 };
 pub(super) use labels::{drag_hold_fingers, drag_hold_icon, drag_hold_text};
 /// Below this the evenly-slotted side labels
@@ -111,6 +114,8 @@ struct MouseWorkspaceData<'a> {
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     extra_actions: &'static [Action],
     hidden_actions: &'static [Action],
+    /// What a mouse whose flash holds its bindings holds and who runs what.
+    flash: Option<FlashView>,
 }
 
 impl<'a> MouseWorkspaceData<'a> {
@@ -152,10 +157,14 @@ impl<'a> MouseWorkspaceData<'a> {
                 state.editing_app().map(|app| profile_name(state, app))
             },
             overridden: state.editing_app_overrides(),
-            extra_actions: held_actions(
-                state.current_gaming_layout().is_some()
-                    && state.binding_layer() == BindingLayer::Normal,
-            ),
+            extra_actions: if state.current_flash_layout().is_some() {
+                picker_extras(state.editing_app().is_some())
+            } else {
+                held_actions(
+                    state.current_gaming_layout().is_some()
+                        && state.binding_layer() == BindingLayer::Normal,
+                )
+            },
             hidden_actions: if state
                 .current_record()
                 .is_none_or(crate::app::offers_actions_ring)
@@ -164,6 +173,7 @@ impl<'a> MouseWorkspaceData<'a> {
             } else {
                 NO_ACTIONS_RING
             },
+            flash: state.current_flash_view(),
         })
     }
 
@@ -190,6 +200,7 @@ impl<'a> MouseWorkspaceData<'a> {
             overridden: None,
             extra_actions: &[],
             hidden_actions: &[],
+            flash: None,
         }
     }
 }
@@ -552,14 +563,23 @@ impl Render for MouseModelView {
             overridden,
             extra_actions,
             hidden_actions,
+            flash,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
+        let bindings: &BTreeMap<_, _> = &with_flash_contents(bindings, flash.as_ref());
 
         let (gesture_buttons, shown_drags) =
             callout_held_modes(gesture_maps, drag_hold, editing_app.is_some(), overridden);
 
-        let value = |control| {
-            binding_label_for_control(control, bindings, &gesture_buttons, &shown_drags).text
+        let caption = |control| {
+            control_label(
+                flash.as_ref(),
+                control,
+                bindings,
+                &gesture_buttons,
+                &shown_drags,
+            )
         };
+        let value = |control| caption(control).text;
         let ModelLayout {
             canvas_w,
             canvas_h,
@@ -594,12 +614,10 @@ impl Render for MouseModelView {
             .child(breathing_art)
             .child(leader_canvas)
             .children(labels_outer.iter().enumerate().map(|(idx, label)| {
-                let binding =
-                    binding_label_for_control(label.id, bindings, &gesture_buttons, &shown_drags);
                 label_control(
                     idx,
                     *label,
-                    binding,
+                    caption(label.id),
                     hovered == Some(label.id) || active == Some(label.id),
                     model,
                     selected == Some(label.id),
@@ -625,12 +643,55 @@ impl Render for MouseModelView {
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                 extra_actions,
                 hidden_actions,
+                flash: flash.as_ref(),
             },
             self.action_picker_context(&view),
             cx,
         );
         workspace_layout(canvas, profile_status, inspector, &self.focus_handle, view)
     }
+}
+
+/// `bindings` with what the mouse holds on each flash slot nothing
+/// configures.
+fn with_flash_contents<'a>(
+    bindings: &'a BTreeMap<ButtonId, Action>,
+    flash: Option<&FlashView>,
+) -> Cow<'a, BTreeMap<ButtonId, Action>> {
+    let Some(flash) = flash.filter(|flash| !flash.shown.is_empty()) else {
+        return Cow::Borrowed(bindings);
+    };
+    let mut shown = bindings.clone();
+    shown.extend(flash.shown.clone());
+    Cow::Owned(shown)
+}
+
+/// A control's label: what its binding does, or what the mouse holds on a
+/// flash slot no action names.
+fn control_label(
+    flash: Option<&FlashView>,
+    control: MouseControlId,
+    bindings: &BTreeMap<ButtonId, Action>,
+    gesture_buttons: &[ButtonId],
+    drags: &BTreeMap<ButtonId, HeldDrag>,
+) -> BindingLabel {
+    held_on_mouse_label(flash, control)
+        .unwrap_or_else(|| binding_label_for_control(control, bindings, gesture_buttons, drags))
+}
+
+/// The label of a flash slot that holds what no action names.
+fn held_on_mouse_label(flash: Option<&FlashView>, control: MouseControlId) -> Option<BindingLabel> {
+    let text = match flash?.notes.get(&control.button()?)? {
+        SlotNote::Macro => tr!("actions.flash_macro_label"),
+        SlotNote::Unknown => tr!("actions.flash_unknown_label"),
+        SlotNote::OnMouse
+        | SlotNote::ByOpenLogi(_)
+        | SlotNote::NoFreeButton
+        | SlotNote::PrimaryKept
+        | SlotNote::Unavailable
+        | SlotNote::DeviceAction => return None,
+    };
+    Some(BindingLabel::held_on_mouse(text))
 }
 
 /// The cards a crowded side pushes past the model's top or bottom still land

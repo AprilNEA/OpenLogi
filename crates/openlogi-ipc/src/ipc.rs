@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, FlashBindingsState};
 use openlogi_core::config::{
     ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
 };
@@ -22,9 +22,10 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightLevel, BacklightState, DeviceRoute, DisableKeysMask,
-    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot,
-    LightCommand, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FlashProfileEdit, FlashProfiles, FnLockState,
+    ForceSensingInfo, HostSlot, LightCommand, OnboardState, PairingError, PasskeyMethod,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -38,10 +39,16 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
-///      swipe while held and dragged.
-///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v50: `Capabilities::flash_bindings` appended — the G700's flash-held
+///      bindings. `Action::{ShowBatteryLevel, NextOnboardProfile,
+///      PreviousOnboardProfile, CycleOnboardProfiles, MouseButton}` appended.
+///      `ButtonId` gains the `G10`, `G11` and `ButtonN` names.
+///      `Agent::{read_flash_bindings, read_flash_profiles, edit_flash_profiles}`
+///      appended, with [`FlashProfiles`] and [`FlashProfileEdit`] — the G700's
+///      onboard profiles and their DPI modes, edited in its flash.
+///      `HidppOperation::SelectOnboardProfile` and
+///      `WriteError::DeviceDisabled` appended.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -1054,4 +1061,26 @@ pub trait Agent {
     async fn microphone_indicator(
         previous: MicrophoneIndicatorObservation,
     ) -> MicrophoneIndicatorObservation;
+
+    /// The button bindings a mouse holds in its onboard flash (the G700),
+    /// as the agent last read or wrote them, and where the write of a
+    /// configuration change stands. Answers from the agent's own record
+    /// without device I/O; a route that is no such mouse is
+    /// [`WriteError::DeviceNotFound`].
+    async fn read_flash_bindings(route: DeviceRoute) -> Result<FlashBindingsState, WriteError>;
+
+    /// The onboard profiles of a mouse whose flash is the source of truth
+    /// for its settings (the G700), read from the mouse, with where its
+    /// queued flash writes stand. A route that is no such mouse is
+    /// [`WriteError::DeviceNotFound`].
+    async fn read_flash_profiles(route: DeviceRoute) -> Result<FlashProfiles, WriteError>;
+
+    /// Change a flash mouse's onboard profiles. Selecting a profile is
+    /// written before this returns; every other edit is checked, queued
+    /// with the mouse's other flash writes and run to its end afterwards —
+    /// [`FlashProfiles::write`] says how it went.
+    async fn edit_flash_profiles(
+        route: DeviceRoute,
+        edit: FlashProfileEdit,
+    ) -> Result<(), WriteError>;
 }

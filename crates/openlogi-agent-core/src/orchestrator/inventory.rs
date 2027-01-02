@@ -32,6 +32,16 @@ enum InventoryState {
     Unavailable,
 }
 
+impl Inventory {
+    /// Empty until an enumeration has completed.
+    pub(super) fn inventories(&self) -> &[DeviceInventory] {
+        match &self.state {
+            InventoryState::Ready(snapshot) => &snapshot.inventories,
+            InventoryState::Pending | InventoryState::Unavailable => &[],
+        }
+    }
+}
+
 impl Orchestrator {
     /// Goes through the normal inventory lifecycle without waiting for other slot
     /// probes.
@@ -75,6 +85,7 @@ impl Orchestrator {
         // a recovered backend upgrades `Unavailable` back to live data).
         self.inventory.state = InventoryState::Ready(snapshot);
         self.publish_inventory();
+        self.refresh_flash_devices();
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
         for old in &self.devices {

@@ -37,6 +37,7 @@ use tracing::debug;
 use crate::{DeviceIndex, SharedChannel};
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
 
+use super::g700::{G700Link, g700_report_rate_info, set_g700_report_rate};
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
 
 fn legacy_intervals_ms() -> RangeInclusive<u8> {
@@ -192,8 +193,12 @@ async fn open_control(shared: &SharedChannel) -> Result<ReportRateControl, Write
     ReportRateControl::open(&mut shared.open().await?, shared.device_index()).await
 }
 
-/// Read the report rate and the rates the device lists.
+/// Read the report rate and the rates the device lists. A G700 answers from
+/// its live report-interval register.
 pub async fn get_report_rate_info_on(shared: &SharedChannel) -> Result<ReportRateInfo, WriteError> {
+    if let Some(link) = G700Link::on_shared(shared).await? {
+        return g700_report_rate_info(&link).await;
+    }
     open_control(shared)
         .await?
         .info(HidppOperation::ReadReportRate)
@@ -202,10 +207,15 @@ pub async fn get_report_rate_info_on(shared: &SharedChannel) -> Result<ReportRat
 
 /// A rate the device does not list fails with
 /// [`WriteError::ReportRateUnsupported`] before anything is written.
+/// A G700 takes the rate in its live report-interval register; see
+/// `g700::live` for why its onboard profile is left alone.
 pub async fn set_report_rate_on(
     shared: &SharedChannel,
     rate: ReportRate,
 ) -> Result<ReportRateInfo, WriteError> {
+    if let Some(link) = G700Link::on_shared(shared).await? {
+        return set_g700_report_rate(&link, rate).await;
+    }
     let index = shared.device_index();
     let control = open_control(shared).await?;
     let before = control.info(HidppOperation::WriteReportRate).await?;

@@ -56,6 +56,11 @@ use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
 use crate::{autostart, overlay, server};
 
+/// The file, under the state directory, recording what the agent last wrote
+/// to each onboard profile of a flash mouse (the G700): which profiles'
+/// configuration it applied, and the agent buttons it gave their slots.
+const FLASH_RECORDS_FILE: &str = "flash-profiles.json";
+
 /// Generous next to the seconds a kickstarting GUI needs, and the window costs
 /// only an idle process that has opened no device and prompted for nothing.
 #[cfg(target_os = "macos")]
@@ -266,6 +271,7 @@ impl Wanted {
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
+                flash_profile_watch: None,
             },
         }
     }
@@ -301,6 +307,8 @@ struct Running {
     /// Without it macOS posts synthesized keys as `CGEvent`s. The exit path
     /// releases it only after the action workers that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
+    /// The task following the profile each flash mouse plays, once armed.
+    flash_profile_watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Armed {
@@ -315,6 +323,26 @@ impl Armed {
                 .await;
         }
 
+        match openlogi_core::paths::state_dir() {
+            Ok(directory) => running
+                .shared
+                .flash_writes
+                .keep_records_in(directory.join(FLASH_RECORDS_FILE)),
+            Err(error) => warn!(
+                %error,
+                "no state directory — flash writes are recorded for this run only"
+            ),
+        }
+        running
+            .shared
+            .flash_writes
+            .start(running.shared.flash_executor());
+        running.flash_profile_watch = Some(tokio::spawn(
+            openlogi_agent_core::orchestrator::watch_played_flash_profiles(
+                running.orchestrator.clone(),
+                running.shared.clone(),
+            ),
+        ));
         // HID++ watchers need no Accessibility — start them up front.
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
@@ -732,6 +760,9 @@ impl Running {
                 // `restart_hidpp_watchers`.
                 self.pairing.finish().await;
                 self.ring_haptics.finish().await;
+                // A flash write cut off by the drain would leave the mouse on
+                // its factory profile: let the one in progress end first.
+                self.shared.flash_writes.hold().await;
                 self.hidpp_watchers
                     .begin_replacement(Replacement { path, retry });
             }
@@ -754,9 +785,11 @@ impl Running {
 
     fn restart_hidpp_watchers(&mut self) {
         // The agent stays — at startup, or after a replacement that did not
-        // happen — so pairing and ring sessions may start again.
+        // happen — so pairing and ring sessions may start again, and flash
+        // writes too.
         self.pairing.resume();
         self.ring_haptics.resume();
+        self.shared.flash_writes.resume();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
     }
@@ -816,7 +849,7 @@ impl Running {
     /// Leaving ends the ring session whether or not a successor follows, and a
     /// successor knows nothing of the haptic enable that session may owe. The
     /// restore runs before the HID++ fleet drains, while inventory still publishes
-    /// the channels it needs.
+    /// the channels it needs. A flash write in progress is waited for too.
     async fn leave(
         &mut self,
         reason: &str,
@@ -825,6 +858,12 @@ impl Running {
         // Flow holds receiver leases and device I/O, so it stops first.
         self.shared.flow.shutdown().await;
         self.ring_haptics.finish().await;
+        if let Some(watch) = self.flash_profile_watch.take() {
+            watch.abort();
+        }
+        // Before the channels close: a flash page rewrite cut short leaves
+        // the mouse on its factory profile.
+        self.shared.flash_writes.shutdown().await;
         std::mem::replace(&mut self.hidpp_watchers, WatcherFleet::Inactive)
             .stop_for_exit()
             .await;

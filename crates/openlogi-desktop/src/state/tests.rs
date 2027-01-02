@@ -52,6 +52,7 @@ mod device_names;
 mod dpi;
 mod drag_hold;
 mod easy_switch;
+mod flash_profiles;
 mod flow;
 pub(crate) mod fn_lock;
 pub(crate) mod force_sensing;

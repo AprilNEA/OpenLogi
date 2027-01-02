@@ -236,6 +236,10 @@ pub enum WriteError {
         /// Number of host channels the device reports.
         host_count: u8,
     },
+    /// Nothing was written: the user disabled the device, whose flash the
+    /// agent then leaves alone.
+    #[error("the device is disabled in OpenLogi")]
+    DeviceDisabled,
 }
 
 /// Variant order is wire format because this travels inside [`WriteError`].
@@ -307,6 +311,8 @@ pub enum HidppOperation {
     ReadSidetone,
     /// Write the `0x8300` sidetone level.
     WriteSidetone,
+    /// Select the onboard profile a mouse plays. Appended last.
+    SelectOnboardProfile,
 }
 
 /// Variant order is wire format because this travels inside [`WriteError`].

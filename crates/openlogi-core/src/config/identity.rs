@@ -295,6 +295,8 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         g_key_owner,
         gaming_key_mode,
         g_key_profile_names,
+        flash_page,
+        flash_profiles,
     } = legacy;
     for (key, value) in links {
         device.links.entry(key).or_insert(value);
@@ -392,6 +394,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_option_field!(report_rate);
     fold_option_field!(pointer_speed);
     fold_option_field!(force_sensing);
+    fold_option_field!(flash_page);
     fold_option_field!(disabled_keys);
     // The user-assigned alias. Without this a legacy entry carrying a name
     // folded into a canonical entry with none would drop it silently — the
@@ -421,6 +424,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_if_empty!(dpi_presets);
     fold_if_empty!(host_switch_targets);
     fold_if_empty!(gshift_bindings);
+    fold_if_empty!(flash_profiles);
 
     // Two configured rings cannot be merged — the slots are positional — so the
     // canonical one wins and the displaced one is logged.

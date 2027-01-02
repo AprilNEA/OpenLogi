@@ -200,11 +200,13 @@ pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
 
 #[derive(Clone, Copy)]
 pub(super) struct ProbeTarget<'a> {
-    /// A receiver slot, or `0xff` for a direct device.
+    /// A receiver slot, or `0xff` for a direct device — or whichever of its
+    /// cable indexes a G700 on its cable answers at.
     pub(super) index: DeviceIndex,
     /// `Some` when the caller holds the phase for the whole probe. A HID++ 1.0
     /// device's registers are read only under it, because their replies carry
-    /// no software id. Only the Unifying slot walk holds it that long.
+    /// no software id. Only the Unifying slot walk and the probe of a G700 on
+    /// its cable hold it that long.
     pub(super) registers: Option<&'a ReceiverRegisterPhase>,
 }
 

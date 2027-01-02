@@ -38,9 +38,9 @@ use super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v21 adds the `Capabilities::drag_hold` flag (Back/Forward raw-XY
-/// reporting).
-const SCHEMA_VERSION: u32 = 21;
+/// v22 gives HID++ 1.0 the capabilities measured from a G700's registers, with
+/// the `Capabilities::flash_bindings` flag (its onboard-profile bindings).
+const SCHEMA_VERSION: u32 = 22;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -322,7 +322,7 @@ mod tests {
             }),
         ] {
             let legacy = serde_json::json!({
-                "version": 21,
+                "version": SCHEMA_VERSION,
                 "entries": [{
                     "key": {"Bolt": {"unit_id": [17, 34, 51, 68]}},
                     "probe": {
@@ -354,7 +354,7 @@ mod tests {
             });
             let snapshot: ProbeCacheSnapshot = serde_json::from_value(legacy.clone()).unwrap();
             let encoded = serde_json::to_value(&snapshot).unwrap();
-            assert_eq!(encoded["version"], 21);
+            assert_eq!(encoded["version"], SCHEMA_VERSION);
             assert_eq!(
                 encoded["entries"][0]["probe"],
                 legacy["entries"][0]["probe"]
@@ -374,6 +374,17 @@ mod tests {
     fn a_foreign_schema_yields_a_cold_start() {
         let mut snapshot = ProbeCacheSnapshot::of(&HashMap::new());
         snapshot.version = SCHEMA_VERSION + 1;
+
+        assert!(snapshot.into_entries().is_empty());
+    }
+
+    /// One schema step over the release before: a snapshot it wrote, which
+    /// lacks the HID++ 1.0 capabilities, starts cold.
+    #[test]
+    fn the_g700_capabilities_are_one_schema_step() {
+        assert_eq!(SCHEMA_VERSION, 22);
+        let mut snapshot = ProbeCacheSnapshot::of(&HashMap::new());
+        snapshot.version = SCHEMA_VERSION - 1;
 
         assert!(snapshot.into_entries().is_empty());
     }

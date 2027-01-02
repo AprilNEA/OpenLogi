@@ -30,6 +30,7 @@ use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
 
 mod devices;
+mod flash;
 mod inventory;
 mod keyboard;
 mod lights;
@@ -39,6 +40,7 @@ mod reload;
 mod settings;
 mod shared_handles;
 
+pub use flash::{FLASH_PROFILE_POLL, watch_played_flash_profiles};
 pub use lights::{
     ConfigSource, LightWriteClaim, TakenLightChange, write_light, write_manual_light_power,
 };
@@ -134,6 +136,12 @@ pub struct Orchestrator {
     /// cell cannot go stale behind a new code path.
     observable: Arc<ObservableState>,
     low_battery: LowBatteryWatch,
+    /// The mice whose flash holds their bindings, from the latest inventory.
+    /// Kept apart from [`Self::devices`]: a HID++ 1.0 mouse reports no model
+    /// info, and nothing else the agent does to a device applies to it.
+    flash_devices: Vec<flash::FlashDevice>,
+    /// What the flash mice were last asked for.
+    flash_asked: flash::FlashAsks,
 }
 
 impl Orchestrator {
@@ -179,6 +187,8 @@ impl Orchestrator {
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            flash_devices: Vec::new(),
+            flash_asked: flash::FlashAsks::default(),
         };
         orch.rebuild();
         orch.observable

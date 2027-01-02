@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, Subscription};
+use openlogi_core::binding::{FlashBindingsState, FlashWrite};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FlashProfiles,
+    FnLockState, ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
@@ -22,8 +23,9 @@ use swr_gpui::Query;
 use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{
-    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFlashBindings, ReadFlashProfiles,
+    ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift,
 };
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
@@ -36,6 +38,10 @@ pub(super) const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
     interval: Duration::ZERO,
     max_retries: Some(2),
 };
+
+/// How long after an answer a setting the agent is still changing is read
+/// again (see [`DeviceSetting::settling`]).
+const REREAD_WAIT: Duration = Duration::from_millis(600);
 
 type Cached<T> = Option<Arc<T>>;
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
@@ -80,6 +86,23 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
         _query: &QueryState<Cached<Self>, WriteError>,
         _confirms: Option<WriteId>,
     ) {
+    }
+
+    /// Called for every state of the query, before it is shown. Whether
+    /// [`Self::changed`] goes out even when nothing shown changes.
+    fn observed(
+        _state: &mut AppState,
+        _key: &ConfigKey,
+        _load: &Load<Arc<Self>>,
+        _query: &QueryState<Cached<Self>, WriteError>,
+    ) -> bool {
+        false
+    }
+
+    /// Whether the agent is still changing the value shown, so it is read
+    /// again until it settles.
+    fn settling(_state: &mut AppState, _key: &ConfigKey) -> bool {
+        false
     }
 }
 
@@ -382,6 +405,138 @@ impl DeviceSetting for OnboardState {
     }
 }
 
+/// The bindings a flash mouse (the G700) holds.
+impl DeviceSetting for FlashBindingsState {
+    const KIND: &'static str = "flash-bindings";
+    type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.flash_layout().is_some()
+    }
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.flash_slots
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.flash_slots
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadFlashBindings { route, reply }.into()
+    }
+
+    fn changed(key: ConfigKey) -> StateEvent {
+        StateEvent::BindingsChanged(key)
+    }
+
+    fn answered(
+        state: &mut AppState,
+        key: &ConfigKey,
+        _query: &QueryState<Cached<Self>, WriteError>,
+        _confirms: Option<WriteId>,
+    ) {
+        // The Buttons panel edits the profile the mouse plays.
+        if let Some(page) = state
+            .device_reads_mut()
+            .ready::<Self>(key)
+            .and_then(|reading| reading.page)
+        {
+            state.follow_flash_profile(key, page);
+        }
+    }
+
+    fn settling(state: &mut AppState, key: &ConfigKey) -> bool {
+        state
+            .device_reads_mut()
+            .ready::<Self>(key)
+            .is_some_and(|reading| flash_writing(&reading.write))
+    }
+}
+
+/// The onboard profiles of a flash mouse (the G700).
+impl DeviceSetting for FlashProfiles {
+    const KIND: &'static str = "flash-profiles";
+    type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.flash_layout().is_some()
+    }
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.flash_profiles
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.flash_profiles
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadFlashProfiles { route, reply }.into()
+    }
+
+    fn changed(key: ConfigKey) -> StateEvent {
+        StateEvent::OnboardChanged(key)
+    }
+
+    /// A reading that finds the mouse playing another profile than the last
+    /// one re-reads everything that profile decides: the bindings, the DPI
+    /// and the report rate. One that ends a wait for DPI modes re-reads the
+    /// DPI when none of them holds the one shown: the mouse left a mode that
+    /// was removed.
+    fn observed(
+        state: &mut AppState,
+        key: &ConfigKey,
+        load: &Load<Arc<Self>>,
+        query: &QueryState<Cached<Self>, WriteError>,
+    ) -> bool {
+        let awaited = state.flash_modes_awaited(key);
+        // A reading still in flight shows what was cached before it: only
+        // a completed one tells where a profile copy stands.
+        if let Load::Ready(reading) = load
+            && let Some(read_at) = query.updated_at.filter(|_| !query.is_validating)
+        {
+            state.settle_flash_copy(key, reading, read_at);
+        }
+        let modes_settled = awaited && !state.flash_modes_awaited(key);
+        if let Load::Ready(reading) = load {
+            let reads = state.device_reads_mut();
+            if reads
+                .ready::<Self>(key)
+                .is_some_and(|shown| shown.played_page() != reading.played_page())
+            {
+                reads.refresh::<FlashBindingsState>(key);
+                reads.refresh::<DpiInfo>(key);
+                reads.refresh::<ReportRateInfo>(key);
+            } else if modes_settled
+                && let Some(active) = &reading.active
+                && reads
+                    .ready::<DpiInfo>(key)
+                    .is_some_and(|dpi| !active.enabled_dpi_modes().contains(&dpi.current))
+            {
+                reads.refresh::<DpiInfo>(key);
+            }
+        }
+        // The reading that ends a wait may show nothing new, yet the DPI
+        // presets it locked are free again.
+        modes_settled
+    }
+
+    /// A wait for DPI modes ends only on a later reading, idle or not.
+    fn settling(state: &mut AppState, key: &ConfigKey) -> bool {
+        state.flash_modes_awaited(key)
+            || state
+                .device_reads_mut()
+                .ready::<Self>(key)
+                .is_some_and(|reading| flash_writing(&reading.write))
+    }
+}
+
+/// Whether a write of a mouse's flash is queued or running.
+fn flash_writing(write: &FlashWrite) -> bool {
+    matches!(write, FlashWrite::Pending | FlashWrite::Writing)
+}
+
 pub(crate) struct DeviceRead<T: DeviceSetting> {
     route: DeviceRoute,
     /// The query flight this read belongs to: a callback from an older flight
@@ -412,6 +567,11 @@ pub(crate) struct DeviceReads {
     backlight: Reads<BacklightState>,
     easy_switch: Reads<EasySwitchHosts>,
     onboard: Reads<OnboardState>,
+    flash_slots: Reads<FlashBindingsState>,
+    flash_profiles: Reads<FlashProfiles>,
+    /// The settings a read of which is already waiting to be repeated, by
+    /// [`DeviceSetting::KIND`]: one at a time, however often a query reports.
+    rereads: BTreeSet<(&'static str, ConfigKey)>,
 }
 
 /// The agent applies renames one at a time in the order they were sent, so the
@@ -478,7 +638,8 @@ macro_rules! for_each_setting {
     ($setting:ident => $body:expr) => {
         for_each_setting!(@ $setting $body;
             DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed
-            SidetoneLevel ForceSensingInfo BacklightState EasySwitchHosts OnboardState)
+            SidetoneLevel ForceSensingInfo BacklightState EasySwitchHosts OnboardState
+            FlashBindingsState FlashProfiles)
     };
     (@ $setting:ident $body:expr; $($read:ident)*) => {
         $({
@@ -567,9 +728,19 @@ impl DeviceReads {
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let query_state = query_state.read(cx);
             let load = project_load(query_state, T::is_permanent);
-            if state.device_reads_mut().update(&observed_key, flight, load) {
+            if !state
+                .device_reads_mut()
+                .is_current::<T>(&observed_key, flight)
+            {
+                return;
+            }
+            let announced = T::observed(state, &observed_key, &load, query_state);
+            if state.device_reads_mut().update(&observed_key, flight, load) || announced {
                 T::answered(state, &observed_key, query_state, confirms);
                 cx.emit(T::changed(observed_key.clone()));
+            }
+            if T::settling(state, &observed_key) {
+                Self::reread_later::<T>(state, &observed_key, cx);
             }
         });
         T::reads_mut(self).insert(
@@ -589,6 +760,48 @@ impl DeviceReads {
     #[must_use]
     pub(crate) fn load<T: DeviceSetting>(&self, key: &ConfigKey) -> Option<&Load<Arc<T>>> {
         T::reads(self).get(key).map(|read| &read.load)
+    }
+
+    /// The value shown, when one is.
+    fn ready<T: DeviceSetting>(&self, key: &ConfigKey) -> Option<Arc<T>> {
+        match self.load::<T>(key)? {
+            Load::Ready(reading) => Some(Arc::clone(reading)),
+            _ => None,
+        }
+    }
+
+    fn is_current<T: DeviceSetting>(&self, key: &ConfigKey, flight: u64) -> bool {
+        T::reads(self)
+            .get(key)
+            .is_some_and(|read| read.flight == flight)
+    }
+
+    /// Joins a read in flight, unlike [`Self::refresh`]: a read slower than
+    /// [`REREAD_WAIT`] would otherwise be discarded by each repeat and never
+    /// answer.
+    fn reread_later<T: DeviceSetting>(
+        state: &mut AppState,
+        key: &ConfigKey,
+        cx: &mut Context<AppState>,
+    ) {
+        let reread = (T::KIND, key.clone());
+        if !state.device_reads_mut().rereads.insert(reread.clone()) {
+            return;
+        }
+        cx.spawn(async move |state, cx| {
+            cx.background_executor().timer(REREAD_WAIT).await;
+            state
+                .update(cx, |state, _| {
+                    state.device_reads_mut().rereads.remove(&reread);
+                    if T::settling(state, &reread.1)
+                        && let Some(read) = T::reads(state.device_reads_mut()).get(&reread.1)
+                    {
+                        read.query.revalidate();
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// A local write supersedes a fetch still in flight, so a pre-write reading
@@ -702,6 +915,9 @@ impl DeviceReads {
         }
         self.refresh::<FnLockState>(key);
         self.refresh::<SidetoneLevel>(key);
+        // A flash mouse that switched profile plays that profile's buttons.
+        self.refresh::<FlashProfiles>(key);
+        self.refresh::<FlashBindingsState>(key);
         self.refresh::<ReportRateInfo>(key);
         self.refresh::<PointerSpeed>(key);
         self.refresh::<ForceSensingInfo>(key);
