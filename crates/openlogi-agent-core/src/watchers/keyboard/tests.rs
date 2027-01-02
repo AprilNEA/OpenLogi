@@ -1061,6 +1061,9 @@ async fn publish_cycle_keyboard(
 /// session writes nothing at all.
 #[tokio::test]
 async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
+    // Breathing's byte is 2; 1 is the excluded None sentinel.
+    const BREATHING: u8 = 2;
+
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
@@ -1098,9 +1101,7 @@ async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
         .slots
         .insert(route.clone(), KeyboardSlot::running(live_session(7)));
 
-    // 1. Live owning session: cycles Static (0) -> Breathing (byte 2; 1 is the
-    // excluded None sentinel) and reports it.
-    const BREATHING: u8 = 2;
+    // 1. Live owning session: cycles Static (0) -> Breathing and reports it.
     assert!(!state.handle_session_event(
         KeyboardSessionEvent::Cycle(KeyboardCycle {
             config_key: config_key.clone(),
