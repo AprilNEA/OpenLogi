@@ -7,6 +7,7 @@
 mod foreground;
 mod grant;
 mod hid_watch;
+mod hold;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
@@ -363,7 +364,10 @@ fn run_tap_callback(
         };
         // Decided before the callback consumes the event.
         let invert = wheel_scroll_to_invert(&hook_event, event);
-        dispatch(cb, hook_event, invert, event)
+        let kind = hold::EventKind::of(etype, &hook_event);
+        let result = dispatch(cb, hook_event, invert, event);
+        hold::after_dispatch(kind, matches!(result, CallbackResult::Drop), event, cb);
+        result
     }));
     if let Ok(disposition) = result {
         disposition
@@ -765,6 +769,8 @@ fn thread_main(
     run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     drop(loop_source);
     drop(tap);
+    // A hold cut short by the tap's end has no release left to end it.
+    hold::release();
     signals.publish(Transition::TapDestroyed);
 }
 

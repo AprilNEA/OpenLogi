@@ -103,6 +103,10 @@ pub enum ButtonId {
     ModeKey(ModeKey),
 }
 
+/// Whether the OS hook can see G6. Host mode can send it as HID button 6, one
+/// more than most mice get, and only the macOS hook translates that one.
+const OS_HOOK_SEES_G6: bool = cfg!(target_os = "macos");
+
 impl ButtonId {
     /// Every rebindable mouse button in physical front-to-side order. Keyboard
     /// controls are deliberately absent: an unbound key is never diverted, so
@@ -170,13 +174,14 @@ impl ButtonId {
 
     /// The primary L/R clicks always pass through (suppressing them would brick
     /// the mouse), and the DPI / thumb / dedicated gesture controls aren't
-    /// visible to the OS hook at all (they're captured over HID++).
+    /// visible to the OS hook at all (they're captured over HID++). The one DPI
+    /// button it can see is a G-series G6, on macOS.
     #[must_use]
     pub fn is_os_hook_button(self) -> bool {
         matches!(
             self,
             ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
-        )
+        ) || (OS_HOOK_SEES_G6 && self == ButtonId::G6)
     }
 
     /// Back and Forward are the only eligible controls: they are where devices

@@ -96,12 +96,32 @@ pub struct EventDevice {
 }
 
 impl EventDevice {
+    /// Whether `other` is certainly a different model. Both must report their
+    /// ids: two units of one model look the same here, and so are not told
+    /// apart.
+    #[must_use]
+    pub fn differs_from(&self, other: &Self) -> bool {
+        let ids = |device: &Self| device.vendor_id.zip(device.product_id);
+        ids(self)
+            .zip(ids(other))
+            .is_some_and(|(mine, theirs)| mine != theirs)
+    }
+
     /// A trackpad-like device must never be remapped.
     #[must_use]
     pub fn is_trackpad_like(&self) -> bool {
         self.product_name.as_deref().is_some_and(|n| {
             let n = n.to_ascii_lowercase();
             n.contains("trackpad") || n.contains("touchpad") || n.contains("touch pad")
+        })
+    }
+
+    /// The vendor and product id pair, when the platform exposes both.
+    #[must_use]
+    pub fn usb_id(&self) -> Option<UsbId> {
+        Some(UsbId {
+            vendor: u16::try_from(self.vendor_id?).ok()?,
+            product: u16::try_from(self.product_id?).ok()?,
         })
     }
 
@@ -148,13 +168,7 @@ impl ScrollInversion {
     /// Whether `device`'s events are reversed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn covers(&self, device: &EventDevice) -> bool {
-        let Some((vendor, product)) = device.vendor_id.zip(device.product_id) else {
-            return false;
-        };
-        match (u16::try_from(vendor), u16::try_from(product)) {
-            (Ok(vendor), Ok(product)) => self.contains(UsbId { vendor, product }),
-            _ => false,
-        }
+        device.usb_id().is_some_and(|usb| self.contains(usb))
     }
 }
 
@@ -376,6 +390,10 @@ pub enum MouseEvent {
         delta_x: i32,
         /// Positive = down, negative = up.
         delta_y: i32,
+        /// Best-effort physical source of the movement, so a held gesture
+        /// button can tell its own mouse from another. `None` means the
+        /// platform could not say, or the held button's own source is a guess.
+        device: Option<EventDevice>,
     },
     /// The OS interrupted event capture (on macOS, the tap was disabled by a
     /// timeout or by competing user input). Any in-progress gesture hold must be

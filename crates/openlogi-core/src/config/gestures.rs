@@ -5,7 +5,8 @@
 
 use super::DeviceConfig;
 use crate::binding::{
-    Action, Binding, ButtonId, GestureDirection, default_binding, default_binding_for,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding_for,
+    default_binding_on,
 };
 
 impl DeviceConfig {
@@ -20,18 +21,23 @@ impl DeviceConfig {
         direction: GestureDirection,
         action: Action,
     ) {
-        if let Binding::Gesture(map) = self.ensure_gesture_binding(button) {
+        if let Binding::Gesture(map) = self.ensure_gesture_binding(None, button) {
             map.insert(direction, action);
         }
     }
 
-    /// Shared by [`Self::set_gesture_mode`] and [`Self::set_gesture_direction`] so
-    /// the two promote a button into gesture mode identically.
-    fn ensure_gesture_binding(&mut self, button: ButtonId) -> &mut Binding {
-        let entry = self
-            .bindings
-            .entry(button)
-            .or_insert_with(|| default_binding_for(button));
+    /// Shared by [`Self::set_gesture_mode_on`] and [`Self::set_gesture_direction`]
+    /// so the two promote a button into gesture mode identically.
+    fn ensure_gesture_binding(
+        &mut self,
+        layout: Option<&GamingLayout>,
+        button: ButtonId,
+    ) -> &mut Binding {
+        let entry = self.bindings.entry(button).or_insert_with(|| {
+            layout
+                .and_then(|layout| layout.stock_action(button))
+                .map_or_else(|| default_binding_for(button), Binding::Single)
+        });
         entry.upgrade_to_gesture();
         entry
     }
@@ -54,17 +60,29 @@ impl DeviceConfig {
     /// so an off/on round trip hands back the user's customized arms exactly.
     ///
     /// A map with no explicit `Click` demotes to the button's canonical
-    /// [`default_binding`], so a demoted button always keeps a meaningful press. A
-    /// button gesturing only by default (no stored binding) is pinned off with an
+    /// [`default_binding_on`], so a demoted button always keeps a meaningful press.
+    /// A button gesturing only by default (no stored binding) is pinned off with an
     /// explicit `Single` at its canonical default.
     ///
     /// [`DeviceConfig::disabled_gestures`]: super::DeviceConfig::disabled_gestures
     pub fn set_gesture_mode(&mut self, button: ButtonId, enabled: bool) {
+        self.set_gesture_mode_on(None, button, enabled);
+    }
+
+    /// [`Self::set_gesture_mode`] for a G-series mouse, whose `layout` names
+    /// the click a G button starts gesturing with and goes back to.
+    pub fn set_gesture_mode_on(
+        &mut self,
+        layout: Option<&GamingLayout>,
+        button: ButtonId,
+        enabled: bool,
+    ) {
         if enabled {
             if let Some(map) = self.disabled_gestures.remove(&button) {
                 self.bindings.insert(button, Binding::Gesture(map));
             } else {
-                self.ensure_gesture_binding(button).fill_gesture_defaults();
+                self.ensure_gesture_binding(layout, button)
+                    .fill_gesture_defaults();
             }
             return;
         }
@@ -73,13 +91,13 @@ impl DeviceConfig {
                 if let Binding::Gesture(map) = binding {
                     self.disabled_gestures.insert(button, map.clone());
                 }
-                binding.demote_to_single(default_binding(button));
+                binding.demote_to_single(default_binding_on(layout, button));
             }
             None => {
                 if let Binding::Gesture(map) = default_binding_for(button) {
                     self.disabled_gestures.insert(button, map);
                     self.bindings
-                        .insert(button, Binding::Single(default_binding(button)));
+                        .insert(button, Binding::Single(default_binding_on(layout, button)));
                 }
             }
         }

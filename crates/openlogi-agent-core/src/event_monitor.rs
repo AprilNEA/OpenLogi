@@ -206,6 +206,7 @@ mod tests {
         m.record(&MouseEvent::Moved {
             delta_x: 5,
             delta_y: 5,
+            device: None,
         });
         m.record(&MouseEvent::Button {
             id: ButtonId::Forward,
