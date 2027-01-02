@@ -497,6 +497,38 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
 }
 
 #[test]
+fn global_backlight_cycle_passes_through() {
+    // A global F-row binding names no keyboard, so a software backlight cycle
+    // could not know which keyboard's backlight to switch. The hook must leave
+    // F6 to the OS instead of swallowing it and dropping the action.
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let key = FunctionKey::F6;
+    let modifiers = KeyModifiers::default();
+    let bindings = Arc::new(RwLock::new(BTreeMap::from([(
+        KeyTrigger { key, modifiers },
+        Action::CycleBacklightEffect,
+    )])));
+    let (actions, queued) = mpsc::sync_channel(1);
+
+    assert_eq!(
+        handle_key(
+            KeyEvent {
+                key,
+                pressed: true,
+                modifiers,
+            },
+            &bindings,
+            &actions,
+            &dispatcher,
+            ActionDispatchTarget::capture,
+        ),
+        EventDisposition::PassThrough
+    );
+    queued.try_recv().expect_err("no action should be queued");
+    assert!(owner.shutdown());
+}
+
+#[test]
 fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari() {
     use super::super::button::ButtonRuntimeEvent;
     use openlogi_hook::PointerTarget;

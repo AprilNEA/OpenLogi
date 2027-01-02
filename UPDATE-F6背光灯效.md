@@ -20,8 +20,9 @@
 | 5 | 随机 |
 | 6 | 波浪 |
 
-- OpenLogi 会自动给带背光的键盘绑定 F6 键，无需手动配置。
+- OpenLogi 会自动给带背光的键盘绑定 F6 键，无需手动配置。在界面里把该键选为「原生功能」会记录这个选择，之后界面与后台都不再绑定或接管 F6，交还固件自带的切换功能。
 - 灯效切换为"易失性"写入（不落盘），与固件原生行为一致。
+- 全局 F1–F12 绑定不会吞掉该键：`CycleBacklightEffect` 需要触发它的键盘，界面不会把它作为全局功能键提供。
 
 ### 2. 新增：灯效切换的屏幕悬浮提示（OSD）📺
 按 F6 切换灯效时，屏幕会弹出小卡片显示当前模式（如「灯效：呼吸」），样式与原有的背光亮度提示一致，约 1.5 秒后自动消失。
@@ -38,7 +39,7 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 ### 4. 修复：屏幕提示程序（overlay）启动即崩溃 🐛
 旧版 `openlogi-overlay.exe` 只懂 IPC 协议 v47，与新 agent（v49）版本不配对，导致每次启动约 40ms 就退出，亮度提示也从未显示过。本次：
 
-- IPC 协议版本 **v49 → v50**（`BacklightObservation` 新增 `effect` 字段）；
+- IPC 协议版本 **v49 → v50**（`BacklightObservation` 用 `display: BacklightDisplay` 取代 `visible`/`effect`，明确隐藏、亮度条、灯效三种状态）；
 - agent 与 overlay 重新编译后版本配套，overlay 现已稳定驻留。
 
 ### 5. 修复：主界面程序（GUI）协议不配对、无法从任务栏打开 🐛
@@ -63,17 +64,18 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 | `crates/openlogi-device/src/write/backlight.rs` | 读取按版本分支；v4 控件只提供实测可用的亮度与时长；新增 `cycle_backlight_effect_on`，写入前做 `0x0003` unit ID 预检 |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | 导出新函数 |
 | `crates/openlogi-agent-core/src/hardware.rs` | 新增 `cycle_backlight_effect_in_background`，走共享 `WriteOrder` 顺序票；确认生效后以 `info!` 记录灯效 |
-| `crates/openlogi-agent-core/src/backlight_overlay.rs` | 新增 `show_effect`：保留上一次亮度状态并发布带灯效编号的悬浮提示 |
-| `crates/openlogi-agent-core/src/runtime.rs` | 通过 `CycleBacklightSink` 把动作执行器解析出的循环请求交回当前键盘 watcher；短按与长按共用同一按键路径 |
+| `crates/openlogi-agent-core/src/backlight_overlay.rs` | 新增 `show_effect`；所有显示变化统一走 `transition`（新 generation、仅可见状态排过期定时器、拒绝过期/已隐藏的过期），发布 `BacklightDisplay` |
+| `crates/openlogi-agent-core/src/runtime.rs` | 通过 `CycleBacklightSink` 把动作执行器解析出的循环请求连同来源会话交回当前键盘 watcher；短按与长按共用同一按键路径 |
 | `crates/openlogi-agent-core/src/orchestrator/shared_handles.rs` | 新增共享背光顺序 `backlight_order` 与循环转发器 `backlight_cycles` |
-| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | 不再拦截 F6 的 `ButtonDown`；在事件循环里按 `config_key` 核对 route、unit ID 与会话身份后发起写入，仅由仍占用槽位的会话发布灯效回报 |
-| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | 给带背光键盘自动绑定 F6，并填充 `unit_id` |
-| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation` 加 `effect: Option<u8>`；协议 v49→v50；新动作线格式断言 `"46"` |
+| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | 不再拦截 F6 的 `ButtonDown`；排队中的循环携带来源 `HidppSessionId`，只有该会话仍占用槽位时才按它的 route、unit ID 写入，并且只由仍占用槽位的会话发布灯效回报 |
+| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | 用共享软件默认规则给带背光键盘绑定 F6（`0x01b1`），尊重 `native_buttons` 退出选项（没有别的绑定时不发布捕获会话），并填充 `unit_id` |
+| `crates/openlogi-core/src/config/device.rs` / `config/identity.rs` / `bindings.rs` | `DeviceConfig::native_buttons` 退出记录；`button_bindings_for_with_software_defaults` 供 agent 与桌面端共用 |
+| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation.display: BacklightDisplay`；协议 v49→v50；线格式断言补齐隐藏/亮度/灯效三态及新动作 `"46"` |
 | `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | 把键盘上报通道接到 overlay 管理器，并装配共享背光句柄 |
 | `crates/openlogi-agent/src/tray_windows.rs` | 任务栏拉起 GUI 改为干净句柄启动（`Stdio::null`），并记录子进程退出码 |
 | `crates/openlogi-desktop/src/main.rs` + `Cargo.toml` | 主界面新增每日文件日志（`tracing-appender`，与 agent 同一套目录） |
-| `crates/openlogi-overlay/src/backlight.rs` | 渲染「灯效：模式名」卡片；未知编号回退显示数字 |
-| `crates/openlogi-overlay/src/ipc.rs` | 适配新字段 |
+| `crates/openlogi-overlay/src/backlight.rs` | 按 `BacklightDisplay` 渲染：灯效卡片、亮度条、隐藏时不画；未知编号回退显示数字 |
+| `crates/openlogi-overlay/src/ipc.rs` | 适配 `display`（后台失联时以 `Hidden` 关闭提示） |
 | `crates/openlogi-ui/locales/*.toml`（24 个） | 新增 7 个灯效提示词条与「切换灯效」动作名 |
 | `docs/CONFIGURATION.md`、`docs/USAGE.md`、`README.md` | 补充 F6 默认绑定、覆盖方式与易失性说明 |
 
@@ -99,6 +101,7 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 
 - 自动化测试全部通过：agent-core 1026 个、IPC 54 个、overlay 78 个、agent 150 个（当时版本）
 - 后续代码审查修复后复核：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（48/48 个测试组）全部通过
+- PR #3038 审查修复：全局功能键绑定不再吞键；排队中的循环绑定来源会话；「原生功能」退出记录持久化并在界面与后台生效；测试等待加超时；`BacklightDisplay` 显式状态枚举；修正文档里固件循环灯效的描述
 - 真机验证：
   - `backlight status` 读取正常（level=4/7），不再报错
   - Fn+F6 灯效循环切换正常

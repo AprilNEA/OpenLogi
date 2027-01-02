@@ -166,6 +166,19 @@ impl PressToken {
     }
 }
 
+impl PressToken {
+    /// The HID++ capture session that produced this press, when one did.
+    /// Actions that write back to the pressing keyboard carry it so the
+    /// keyboard watcher can reject a queued action once that session no
+    /// longer owns its slot.
+    pub(crate) fn hidpp_session(&self) -> Option<&HidppSessionId> {
+        match &self.key.source {
+            ButtonSource::Hidpp(session) => Some(session),
+            ButtonSource::OsHook(..) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActivePress {
     token: PressToken,

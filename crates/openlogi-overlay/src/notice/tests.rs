@@ -284,8 +284,7 @@ fn a_notice_closes_the_indicators_it_would_cover(cx: &mut TestAppContext) {
         generation: 1,
         current_level: 4.into(),
         levels: 8,
-        visible: true,
-        effect: None,
+        display: openlogi_ipc::BacklightDisplay::Level,
     };
     let press_keys = |cx: &mut TestAppContext| {
         let backlight = backlight.clone();

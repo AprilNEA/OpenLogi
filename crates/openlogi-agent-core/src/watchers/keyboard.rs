@@ -135,9 +135,12 @@ struct KeyboardEffect {
 /// A resolved [`Action::CycleBacklightEffect`] handed back by the action
 /// executor. The common press path resolves it — as a short action, a pulse,
 /// or a long-press action — so a key can cycle on its click and still run a
-/// long-press action on hold.
+/// long-press action on hold. The pressing HID++ session travels with it: the
+/// manager refuses a cycle whose session no longer owns a keyboard slot, so a
+/// press queued across a reconnect never switches the replacement session.
 struct KeyboardCycle {
     config_key: ConfigKey,
+    session: HidppSessionId,
 }
 
 enum KeyboardSessionEvent {
@@ -230,10 +233,11 @@ pub fn spawn(
     // restart registers the forwarder of its new run, replacing the old one.
     cycles.register({
         let events = events.clone();
-        move |config_key| {
+        move |config_key, session| {
             events
                 .send(KeyboardSessionEvent::Cycle(KeyboardCycle {
                     config_key: config_key.clone(),
+                    session: session.clone(),
                 }))
                 .is_ok()
         }
@@ -803,26 +807,27 @@ impl KeyboardManagerState {
             debug!("backlight effect cycle while device I/O is suspended — ignored");
             return false;
         }
-        // The slot's current running session owns the session identity the
-        // report carries. A cycle for a keyboard with no running session is
-        // ignored, and so is one for a non-keyboard or unknown config key.
-        let Some((route, unit_id, session)) = specs
+        // The session that pressed the key must still own a keyboard slot:
+        // a press queued while the keyboard reconnected or moved routes is
+        // retired and rejected before it takes a write ticket, so the old
+        // press can never switch the session that replaced it. The route and
+        // unit ID come from the spec the owning session is running on.
+        let Some((route, unit_id)) = specs
             .borrow()
             .iter()
             .find(|spec| {
-                spec.config_key == cycle.config_key && self.slots.contains_key(&spec.route)
+                spec.config_key == cycle.config_key
+                    && self
+                        .slots
+                        .get(&spec.route)
+                        .and_then(KeyboardSlot::session)
+                        .is_some_and(|running| running.owns(&cycle.session))
             })
-            .and_then(|spec| {
-                let route = spec.route.clone();
-                self.slots
-                    .get(&route)
-                    .and_then(KeyboardSlot::session)
-                    .map(|running| (route, spec.unit_id, running.id().clone()))
-            })
+            .map(|spec| (spec.route.clone(), spec.unit_id))
         else {
             debug!(
                 config = %cycle.config_key,
-                "backlight effect cycle with no owning keyboard session — ignored"
+                "backlight effect cycle from a session that no longer owns its keyboard — ignored"
             );
             return false;
         };
@@ -831,6 +836,7 @@ impl KeyboardManagerState {
         // `0x0003` unit ID it reads before it writes, so a receiver slot
         // re-paired while the queued cycle waited is never switched.
         let reported_route = route.clone();
+        let reported_session = cycle.session.clone();
         let events = self.events.clone();
         cycle_backlight_effect_in_background(
             self.access.op(&route),
@@ -842,7 +848,7 @@ impl KeyboardManagerState {
                 // longer owns its slot.
                 let _ = events.send(KeyboardSessionEvent::Effect(KeyboardEffect {
                     route: reported_route,
-                    session,
+                    session: reported_session,
                     effect,
                 }));
             },

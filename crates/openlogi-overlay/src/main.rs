@@ -150,10 +150,10 @@ fn main() -> Result<()> {
             while let Some(observation) = backlights.recv().await {
                 debug!(
                     level = %observation.current_level,
-                    visible = observation.visible,
+                    display = ?observation.display,
                     "backlight observation received"
                 );
-                if observation.visible
+                if !matches!(observation.display, openlogi_ipc::BacklightDisplay::Hidden)
                     && let Err(error) = cx.update(windowing::connect).await
                 {
                     warn!(%error, "could not connect to the display for the backlight indicator");

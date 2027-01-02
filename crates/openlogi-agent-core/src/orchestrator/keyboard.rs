@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::app::AppContext;
-use openlogi_core::binding::{
-    Action, ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey,
+use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
+use openlogi_core::bindings::{
+    BACKLIGHT_CYCLE_CONTROL, bindings_on_page, button_bindings_for,
+    button_bindings_for_with_software_defaults,
 };
-use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
@@ -55,33 +56,31 @@ impl Orchestrator {
             .filter(|d| self.config.device(&d.config_key).enabled)
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
-                // A keyboard with HID++ `0x1982` always publishes its session:
-                // the F6 backlight-effect cycle is bound in code (below), not
-                // in the config, so `binds_keys_in_some_profile` cannot see it.
-                let software_backlight = dev
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|capabilities| capabilities.backlight);
+                let software_backlight = software_backlight(dev);
+                // A backlit keyboard publishes its session for the shared
+                // software default (`BACKLIGHT_CYCLE_CONTROL` → F6 effect
+                // cycle), which is never stored in the config and so is
+                // invisible to `binds_keys_in_some_profile`. Choosing the
+                // native function records the opt-out, and with nothing else
+                // bound there is nothing left to capture.
+                let takes_software_default = software_backlight
+                    && !self
+                        .config
+                        .device(&dev.config_key)
+                        .native_buttons
+                        .contains(&BACKLIGHT_CYCLE_CONTROL);
                 if !gaming.take_g_row
-                    && !software_backlight
                     && !binds_keys_in_some_profile(&self.config, &dev.config_key)
+                    && !takes_software_default
                 {
                     return None;
                 }
                 let route = dev.route.clone()?;
-                let mut stored = self.foreground_key_bindings(&dev.config_key);
-                if software_backlight {
-                    // The Signature Mechanical K868's F6 cycles backlight
-                    // effects only in software (Logi Options+ owns the cycle;
-                    // the firmware has no onboard one). Bind the key here so
-                    // it diverts and dispatches even with an otherwise empty
-                    // config. The session skips the control when the device
-                    // does not report it as divertable, so a keyboard without
-                    // that key degrades to no binding rather than an error.
-                    stored
-                        .entry(ButtonId::control(0x01b1))
-                        .or_insert(Binding::Single(Action::CycleBacklightEffect));
-                }
+                // The same shared rule the desktop editor uses applies the
+                // software default (and its `native_buttons` opt-out), so the
+                // key diverts even with an otherwise empty config and the
+                // desktop's "native function" choice releases it.
+                let stored = self.foreground_key_bindings(&dev.config_key, software_backlight);
                 let divert = keyboard_divert_set(&stored);
                 let bindings = self.current_page_of(&dev.config_key, &stored);
                 Some((
@@ -134,12 +133,17 @@ impl Orchestrator {
         specs
     }
 
-    fn foreground_key_bindings(&self, config_key: &ConfigKey) -> BTreeMap<ButtonId, Binding> {
-        button_bindings_for(
+    fn foreground_key_bindings(
+        &self,
+        config_key: &ConfigKey,
+        software_backlight: bool,
+    ) -> BTreeMap<ButtonId, Binding> {
+        button_bindings_for_with_software_defaults(
             &self.config,
             Some(config_key),
             self.current_app.as_ref().map(AppContext::Foreground),
             None,
+            software_backlight,
         )
     }
 
@@ -193,7 +197,7 @@ impl Orchestrator {
                 let display = key_display_for(&route)?;
                 let bindings = self.current_page_of(
                     &dev.config_key,
-                    &self.foreground_key_bindings(&dev.config_key),
+                    &self.foreground_key_bindings(&dev.config_key, software_backlight(dev)),
                 );
                 let faces = GridKey::ALL
                     .into_iter()
@@ -280,6 +284,14 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
         }
     }
     set
+}
+
+/// A keyboard whose firmware reports `0x1982` backlight capabilities gets the
+/// shared F6 effect-cycle default unless it opts out through `native_buttons`.
+fn software_backlight(dev: &AgentDevice) -> bool {
+    dev.capabilities
+        .as_ref()
+        .is_some_and(|capabilities| capabilities.backlight)
 }
 
 /// Bound or not, every G-key is OpenLogi's once the user hands G1–G5 over, so

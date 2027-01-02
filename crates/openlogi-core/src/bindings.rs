@@ -64,6 +64,77 @@ pub fn button_bindings_for(
     bindings
 }
 
+/// The keyboard control whose software default cycles the backlight effect:
+/// the Signature Mechanical K868's F6 (HID++ `0x1b04` CID `0x01b1`).
+pub const BACKLIGHT_CYCLE_CONTROL: ButtonId = ButtonId::control(0x01b1);
+
+/// As [`button_bindings_for`], plus the software-owned defaults. A keyboard
+/// that reports HID++ `0x1982` backlight support gets its F6 key bound to
+/// [`Action::CycleBacklightEffect`] unless the user already bound that key or
+/// returned it to the firmware through `DeviceConfig::native_buttons`.
+///
+/// The agent's capture session and the desktop editor both apply this rule, so
+/// the key shows and behaves the same on either side and picking the native
+/// function on that key really hands it back to the firmware.
+#[must_use]
+pub fn button_bindings_for_with_software_defaults(
+    config: &Config,
+    config_key: Option<&ConfigKey>,
+    app_bundle: Option<AppContext<'_>>,
+    layout: Option<&GamingLayout>,
+    software_backlight: bool,
+) -> BTreeMap<ButtonId, Binding> {
+    let mut bindings = button_bindings_for(config, config_key, app_bundle, layout);
+    if let Some(key) = config_key {
+        apply_software_defaults(&mut bindings, config, key, software_backlight);
+    }
+    bindings
+}
+
+/// The one-shot projection of [`button_bindings_for_with_software_defaults`].
+#[must_use]
+pub fn bindings_for_with_software_defaults(
+    config: &Config,
+    config_key: Option<&ConfigKey>,
+    app_bundle: Option<AppContext<'_>>,
+    layout: Option<&GamingLayout>,
+    software_backlight: bool,
+) -> BTreeMap<ButtonId, Action> {
+    button_bindings_for_with_software_defaults(
+        config,
+        config_key,
+        app_bundle,
+        layout,
+        software_backlight,
+    )
+    .into_iter()
+    .map(|(button, binding)| (button, binding.click_action()))
+    .collect()
+}
+
+/// Layer the software defaults a device gets without storing them: only the
+/// backlit keyboard's F6 effect cycle exists today. Existing bindings always
+/// win, and a control in `DeviceConfig::native_buttons` stays with the
+/// firmware.
+fn apply_software_defaults(
+    bindings: &mut BTreeMap<ButtonId, Binding>,
+    config: &Config,
+    config_key: &ConfigKey,
+    software_backlight: bool,
+) {
+    if !software_backlight
+        || config
+            .device(config_key)
+            .native_buttons
+            .contains(&BACKLIGHT_CYCLE_CONTROL)
+    {
+        return;
+    }
+    bindings
+        .entry(BACKLIGHT_CYCLE_CONTROL)
+        .or_insert_with(|| Binding::Single(Action::CycleBacklightEffect));
+}
+
 /// Seeded only once a device has more than one page — the page count is a
 /// per-device config fact, so no device kind or model stands in for it. With
 /// one page there is nothing to page through and the buttons stay native;
@@ -731,6 +802,51 @@ mod tests {
         assert_eq!(
             gaming_press(ButtonId::Back, GamingKeyMode::Profiles, GKeyProfile::M2),
             GamingPress::Dispatch(ButtonId::Back)
+        );
+    }
+
+    #[test]
+    fn a_backlit_keyboard_gets_the_f6_cycle_unless_it_opts_out() {
+        let key = ConfigKey::legacy_model("k868");
+        let f6 = BACKLIGHT_CYCLE_CONTROL;
+        let bindings = |config: &Config, software_backlight: bool| {
+            button_bindings_for_with_software_defaults(
+                config,
+                Some(&key),
+                None,
+                None,
+                software_backlight,
+            )
+        };
+
+        let config = Config::default();
+        assert_eq!(
+            bindings(&config, true).get(&f6),
+            Some(&Binding::Single(Action::CycleBacklightEffect)),
+            "a backlit keyboard defaults F6 to the effect cycle"
+        );
+        assert!(
+            !bindings(&config, false).contains_key(&f6),
+            "a keyboard without 0x1982 gets no software default"
+        );
+
+        let mut bound = Config::default();
+        bound.edit_device(&key, |device| {
+            device.bindings.insert(f6, Binding::Single(Action::Copy));
+        });
+        assert_eq!(
+            bindings(&bound, true).get(&f6),
+            Some(&Binding::Single(Action::Copy)),
+            "a stored binding wins over the software default"
+        );
+
+        let mut native = Config::default();
+        native.edit_device(&key, |device| {
+            device.native_buttons.insert(f6);
+        });
+        assert!(
+            !bindings(&native, true).contains_key(&f6),
+            "opting into the native function hides the software default"
         );
     }
 }

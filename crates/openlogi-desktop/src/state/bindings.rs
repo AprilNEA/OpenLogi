@@ -6,7 +6,8 @@ use openlogi_core::binding::{
     KeypadPage, LongPressBinding, WheelHoldBinding,
 };
 use openlogi_core::bindings::{
-    bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
+    BACKLIGHT_CYCLE_CONTROL, bindings_for_with_software_defaults, button_bindings_for,
+    hidpp_gesture_maps_for, oshook_gestures_for,
 };
 use openlogi_core::config::{Config, KeyTrigger};
 use tracing::debug;
@@ -49,6 +50,7 @@ impl BindingState {
         config: &Config,
         persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
+        software_backlight: bool,
     ) -> Self {
         let mut state = Self {
             editing_scope: None,
@@ -59,7 +61,7 @@ impl BindingState {
             drag_hold_buttons: BTreeMap::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
         };
-        state.refresh_device(config, persistent_key, layout);
+        state.refresh_device(config, persistent_key, layout, software_backlight);
         state
     }
 
@@ -88,6 +90,7 @@ impl BindingState {
         persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
         layer: Option<Layer>,
+        software_backlight: bool,
     ) {
         self.editing_scope = layer
             .zip(persistent_key.cloned())
@@ -95,7 +98,7 @@ impl BindingState {
                 persistent_key,
                 layer,
             });
-        self.refresh_device(config, persistent_key, layout);
+        self.refresh_device(config, persistent_key, layout, software_backlight);
     }
 
     /// `layout` names the stock functions of the unset G buttons.
@@ -104,12 +107,14 @@ impl BindingState {
         config: &Config,
         persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
+        software_backlight: bool,
     ) {
-        let mut button_bindings = bindings_for(
+        let mut button_bindings = bindings_for_with_software_defaults(
             config,
             persistent_key,
             self.editing_app(persistent_key).map(AppContext::Profile),
             layout,
+            software_backlight,
         );
         if self.editing_gshift(persistent_key)
             && let Some(layer) =
@@ -142,8 +147,9 @@ impl BindingState {
         config: &Config,
         persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
+        software_backlight: bool,
     ) {
-        self.refresh_device(config, persistent_key, layout);
+        self.refresh_device(config, persistent_key, layout, software_backlight);
         self.keyboard_bindings = config.keyboard.bindings.clone();
     }
 }
@@ -250,8 +256,14 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .cloned();
         let layout = self.current_gaming_layout();
-        self.bindings
-            .set_layer(&self.config, key.as_ref(), layout, layer);
+        let software_backlight = self.software_backlight();
+        self.bindings.set_layer(
+            &self.config,
+            key.as_ref(),
+            layout,
+            layer,
+            software_backlight,
+        );
         self.for_current_device(StateEvent::BindingsChanged)
     }
 
@@ -359,8 +371,9 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .cloned();
         let layout = self.current_gaming_layout();
+        let software_backlight = self.software_backlight();
         self.bindings
-            .refresh_device(&self.config, key.as_ref(), layout);
+            .refresh_device(&self.config, key.as_ref(), layout, software_backlight);
     }
 
     pub(super) fn restore_binding_projections(&mut self) {
@@ -369,7 +382,9 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .cloned();
         let layout = self.current_gaming_layout();
-        self.bindings.restore(&self.config, key.as_ref(), layout);
+        let software_backlight = self.software_backlight();
+        self.bindings
+            .restore(&self.config, key.as_ref(), layout, software_backlight);
     }
 
     /// Update a single binding in memory, on disk, and (via reload) in the
@@ -425,6 +440,10 @@ impl AppState {
                     _ => Binding::Single(action),
                 };
                 config.edit_device(&key, |device| {
+                    // A real binding supersedes the "leave it to the
+                    // firmware" opt-out, so clearing it later returns to the
+                    // software default instead of staying native.
+                    device.native_buttons.remove(&button);
                     device.bindings.insert(button, binding);
                 });
             }
@@ -450,9 +469,17 @@ impl AppState {
         else {
             return events;
         };
+        let software_backlight = self.software_backlight();
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(&key) {
                 device.bindings.remove(&button);
+                // Picking the native function for a key that carries a
+                // software default must outlive this clear: record the
+                // opt-out so neither the agent nor this editor binds the
+                // default again, and the capture session stops diverting it.
+                if software_backlight && button == BACKLIGHT_CYCLE_CONTROL {
+                    device.native_buttons.insert(button);
+                }
             }
         });
         self.refresh_binding_projections();

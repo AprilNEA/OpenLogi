@@ -1422,6 +1422,43 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     assert_eq!(spec.config_key, ConfigKey::legacy_model("kbd"));
 }
 
+/// A backlit keyboard gets the F6 effect-cycle default from an empty config,
+/// and choosing the native function really returns the key to the firmware:
+/// the capture set neither binds nor diverts it.
+#[test]
+fn a_backlit_keyboard_captures_f6_until_the_user_chooses_the_native_function() {
+    let backlit = || {
+        let mut device = keyboard("k868", 1, true);
+        let mut capabilities = Capabilities::presumed_from_kind(DeviceKind::Keyboard);
+        capabilities.backlight = true;
+        device.capabilities = Some(capabilities);
+        device
+    };
+
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![backlit()];
+    let spec = sole_keyboard_spec(&orch).expect("the software default publishes a spec");
+    assert_eq!(spec.wanted, BTreeSet::from([ControlId(0x01b1)]));
+    assert_eq!(
+        spec.bindings
+            .get(&openlogi_core::bindings::BACKLIGHT_CYCLE_CONTROL),
+        Some(&Binding::Single(Action::CycleBacklightEffect))
+    );
+
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("k868"), |device| {
+        device
+            .native_buttons
+            .insert(openlogi_core::bindings::BACKLIGHT_CYCLE_CONTROL);
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![backlit()];
+    assert!(
+        sole_keyboard_spec(&orch).is_none(),
+        "the native-function opt-out returns F6 to the firmware and leaves nothing to capture"
+    );
+}
+
 #[test]
 fn grid_only_bindings_publish_their_index_set() {
     let mut config = Config::default();

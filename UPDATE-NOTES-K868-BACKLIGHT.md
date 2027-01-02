@@ -20,8 +20,9 @@ Press **Fn + F6** (or plain F6 with Fn-lock off) to cycle through the six predef
 | 5 | Random |
 | 6 | Waves |
 
-- OpenLogi auto-binds F6 on keyboards with a backlight; no manual setup.
+- OpenLogi auto-binds F6 on keyboards with a backlight; no manual setup. Choosing the key's **native function** in the editor records an opt-out, so neither the editor nor the agent binds or diverts F6 again and the firmware's own cycle takes over.
 - The effect step is a volatile write (never persisted), matching firmware behavior.
+- Global F1–F12 bindings are not captured: `CycleBacklightEffect` requires its firing keyboard, so the editor does not offer it as a global function key.
 
 ### 2. New: On-Screen Display for Effect Switching (OSD) 📺
 Switching effects with F6 pops a small OSD card naming the current mode (e.g. "Lighting effect: Breathing"), styled like the existing backlight-level OSD; it auto-dismisses after ~1.5 s.
@@ -37,7 +38,7 @@ The K868's backlight runs HID++ `0x1982` **v4**; OpenLogi parsed it as v3 and fa
 ### 4. Fixed: Overlay Died at Startup 🐛
 The shipped `openlogi-overlay.exe` spoke IPC protocol v47 while the upgraded agent spoke v49; the version-skew check killed it ~40 ms after every launch, so even brightness OSDs never appeared. Now:
 
-- IPC protocol bumped **v49 → v50** (`BacklightObservation` gains an `effect` field);
+- IPC protocol bumped **v49 → v50** (`BacklightObservation` replaces `visible`/`effect` with `display: BacklightDisplay`: hidden, level bar, or effect byte);
 - agent and overlay are rebuilt in lockstep and the overlay stays resident.
 
 ### 5. Fixed: Main Window Refused to Open from the Tray 🐛
@@ -62,17 +63,18 @@ Custom-built binaries carry no official signature, so security software (e.g. 36
 | `crates/openlogi-device/src/write/backlight.rs` | Version-branched reads; v4 controls expose only the verified level and duration settings; new `cycle_backlight_effect_on` with a `0x0003` unit ID preflight check |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | Export the new function |
 | `crates/openlogi-agent-core/src/hardware.rs` | New `cycle_backlight_effect_in_background` on the shared `WriteOrder` ticket; logs the confirmed effect at `info!` |
-| `crates/openlogi-agent-core/src/backlight_overlay.rs` | New `show_effect`: preserves the last reported level and publishes an effect-carrying OSD observation |
-| `crates/openlogi-agent-core/src/runtime.rs` | Hands resolved cycles to the current keyboard watcher via `CycleBacklightSink`; short and long presses share the common press path |
+| `crates/openlogi-agent-core/src/backlight_overlay.rs` | New `show_effect`; every display change goes through one `transition` (fresh generation, expiry only for visible states, stale/hidden expiries refused) publishing `BacklightDisplay` |
+| `crates/openlogi-agent-core/src/runtime.rs` | Hands resolved cycles to the current keyboard watcher via `CycleBacklightSink`, carrying the pressing session; short and long presses share the common press path |
 | `crates/openlogi-agent-core/src/orchestrator/shared_handles.rs` | Shared `backlight_order` and `backlight_cycles` handles |
-| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | No longer intercepts F6 `ButtonDown`; resolves `Cycle` in the event loop against route, unit ID and owning session, and publishes effects only while that session owns its slot |
-| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | Auto-bind F6 on backlit keyboards and populate `unit_id` |
-| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation.effect: Option<u8>`; protocol v49→v50; wire assertion `"46"` for the new action |
+| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | No longer intercepts F6 `ButtonDown`; a queued cycle carries its originating `HidppSessionId` and is refused unless that session still owns the slot, resolving route and unit ID for that session; publishes effects only while it still owns its slot |
+| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | Shared software-default rule binds F6 (`0x01b1`) on backlit keyboards, honors the `native_buttons` opt-out (no capture session if nothing else is bound), and populates `unit_id` |
+| `crates/openlogi-core/src/config/device.rs` / `config/identity.rs` / `bindings.rs` | `DeviceConfig::native_buttons` opt-out; `button_bindings_for_with_software_defaults` shared by agent and desktop |
+| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation.display: BacklightDisplay`; protocol v49→v50; wire assertions for hidden/level/effect and `"46"` for the new action |
 | `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | Forward keyboard reports to the overlay manager and wire the shared backlight handles |
 | `crates/openlogi-agent/src/tray_windows.rs` | Tray launches the GUI with a clean handle table (`Stdio::null`) and logs the child's exit code |
 | `crates/openlogi-desktop/src/main.rs` + `Cargo.toml` | GUI gains a daily file log (`tracing-appender`, same state dir as the agent) |
-| `crates/openlogi-overlay/src/backlight.rs` | Render the "effect name" card; unknown bytes fall back to the numeric label |
-| `crates/openlogi-overlay/src/ipc.rs` | Adapt to the new field |
+| `crates/openlogi-overlay/src/backlight.rs` | Render from `BacklightDisplay`: effect card, level bar, or nothing when hidden; unknown effect bytes fall back to the numeric label |
+| `crates/openlogi-overlay/src/ipc.rs` | Adapt to `display` (lost agent closes with `Hidden`) |
 | `crates/openlogi-ui/locales/*.toml` (24 files) | Seven effect caption strings and the action name |
 | `docs/CONFIGURATION.md`, `docs/USAGE.md`, `README.md` | Document the default F6 binding, override path, and volatile behavior |
 
@@ -98,6 +100,7 @@ Originals are backed up in the install directory: `backup-original-20270101\`
 
 - All automated tests pass: agent-core 1026, IPC 54, overlay 78, agent 150 (at the time of that build)
 - Re-verified after the follow-up review fixes: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (48/48 test binaries) all pass
+- PR #3038 review fixes: global F-key binding no longer swallows the key; queued cycles tied to the originating capture session; native-function opt-out persisted and honored by editor + agent; test waits time-bounded; `BacklightDisplay` explicit state enum; firmware-cycle wording corrected in docs
 - On-device:
   - `backlight status` reads cleanly (level=4/7), no more errors
   - Fn+F6 cycles effects correctly

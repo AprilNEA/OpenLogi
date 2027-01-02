@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, LockKey};
 use openlogi_ipc::testing::in_memory_agent;
 use openlogi_ipc::{
-    AgentRequest, AgentResponse, BacklightObservation, LockKeyChange, Notice, NoticeKind,
-    RingObservation,
+    AgentRequest, AgentResponse, BacklightDisplay, BacklightObservation, LockKeyChange, Notice,
+    NoticeKind, RingObservation,
 };
 
 use super::*;
@@ -240,7 +240,7 @@ fn losing_the_agent_hides_the_backlight_indicator() {
     let lost = BACKLIGHT
         .lost
         .expect("the agent hides the indicator, so losing the agent must too");
-    assert!(!lost().visible);
+    assert_eq!(lost().display, BacklightDisplay::Hidden);
 }
 
 fn low_battery_notice() -> NoticeObservation {
@@ -400,8 +400,7 @@ fn multiplexed_test_agent(
                             generation: 1,
                             current_level: 3.into(),
                             levels: 7,
-                            visible: true,
-                            effect: None,
+                            display: BacklightDisplay::Level,
                         }))
                     }
                     AgentRequest::ObserveNotices { since: 0 } => {
@@ -460,10 +459,11 @@ async fn assert_all_observers_delivered(
     stage: &str,
 ) {
     let _ = recv_with_timeout(ring_rx, &format!("ring {stage}")).await;
-    assert!(
+    assert_eq!(
         recv_with_timeout(backlight_rx, &format!("backlight {stage}"))
             .await
-            .visible
+            .display,
+        BacklightDisplay::Level
     );
     assert_eq!(
         recv_with_timeout(notice_rx, &format!("notice {stage}"))
@@ -485,10 +485,11 @@ async fn assert_timed_overlays_cleared(
     notice_rx: &mut mpsc::UnboundedReceiver<NoticeObservation>,
     lock_rx: &mut mpsc::UnboundedReceiver<LockKeyObservation>,
 ) {
-    assert!(
-        !recv_with_timeout(backlight_rx, "backlight lost")
+    assert_eq!(
+        recv_with_timeout(backlight_rx, "backlight lost")
             .await
-            .visible
+            .display,
+        BacklightDisplay::Hidden
     );
     assert!(
         recv_with_timeout(notice_rx, "notice lost")

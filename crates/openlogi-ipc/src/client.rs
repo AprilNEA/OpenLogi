@@ -379,7 +379,7 @@ mod tests {
 
     use super::*;
     use crate::testing::in_memory_agent;
-    use crate::{AgentRequest, AgentResponse};
+    use crate::{AgentRequest, AgentResponse, BacklightDisplay};
 
     fn agent_speaking(version: u32) -> (AgentClient, Arc<Mutex<Vec<ClientKind>>>) {
         let declared = Arc::new(Mutex::new(Vec::new()));
@@ -686,8 +686,7 @@ mod tests {
                                 generation: since + 1,
                                 current_level: 1.into(),
                                 levels: 3,
-                                visible: true,
-                                effect: None,
+                                display: BacklightDisplay::Level,
                             })
                         }
                         AgentRequest::ObserveLockKeys { since } => {

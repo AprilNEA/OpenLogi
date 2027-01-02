@@ -58,14 +58,14 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight,
-    ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
-    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
-    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
-    LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
-    Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    VirtualKeyboardStatus,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightDisplay,
+    BacklightObservation, ChosenLight, ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity,
+    FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer,
+    FlowPairingPhase, FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice,
+    Identity, InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
+    NoticeObservation, Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    SecureInput, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -612,22 +612,30 @@ fn action_ring_types() {
             generation: 7,
             current_level: 3.into(),
             levels: 8,
-            visible: true,
-            effect: None,
+            display: BacklightDisplay::Level,
         },
-        "0703080100",
+        "07030801",
     );
-    // Appended with the effect-cycle indicator: `None` is the empty tag, and a
-    // known effect rides behind its tag.
+    // Appended with the effect-cycle indicator: `BacklightDisplay` is one
+    // tag — hidden (`00`), the level bar (`01`), or a predefined effect
+    // (`02`) followed by the raw `0x1982` effect byte.
     assert_wire(
         &BacklightObservation {
             generation: 7,
             current_level: 3.into(),
             levels: 8,
-            visible: true,
-            effect: Some(2),
+            display: BacklightDisplay::Effect(2),
         },
-        "070308010102",
+        "0703080202",
+    );
+    assert_wire(
+        &BacklightObservation {
+            generation: 7,
+            current_level: 3.into(),
+            levels: 8,
+            display: BacklightDisplay::Hidden,
+        },
+        "07030800",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");

@@ -349,12 +349,13 @@ fn effect_cycle_list(config: &BacklightConfig) -> Vec<BacklightEffect> {
 }
 
 /// Cycles the predefined backlight effect on an already-open channel: static →
-/// breathing → contrast → reaction → random → waves → static, as the F6 key of
-/// the Signature Mechanical K868 does under Logi Options+. The firmware has no
-/// onboard cycle, so software owns it: the current effect comes from
-/// `getBacklightInfo`, the next one is written with `setBacklightEffect`
-/// (volatile, RAM-only — a firmware-set effect never clobbers the stored
-/// config). Returns the applied effect's byte.
+/// breathing → contrast → reaction → random → waves → static, matching what the
+/// Signature Mechanical K868's firmware does from F6 under Logi Options+. The
+/// firmware exposes no effect-cycle command of its own, so software owns the
+/// step: the current effect comes from `getBacklightInfo`, the next one is
+/// written with `setBacklightEffect` (volatile, RAM-only — a firmware-set
+/// effect never clobbers the stored config). Returns the applied effect's
+/// byte.
 ///
 /// A receiver slot can be paired to another device between the key press and
 /// this queued write, and the route alone cannot tell. The write therefore

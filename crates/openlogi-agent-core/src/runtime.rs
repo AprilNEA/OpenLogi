@@ -251,31 +251,36 @@ struct ActionExecutor {
     cycles: Arc<CycleBacklightSink>,
 }
 
-type CycleForwarder = Arc<dyn Fn(&ConfigKey) -> bool + Send + Sync>;
+type CycleForwarder = Arc<dyn Fn(&ConfigKey, &HidppSessionId) -> bool + Send + Sync>;
 
 /// Where the action executor hands a resolved [`Action::CycleBacklightEffect`]:
 /// each keyboard watcher spawn registers its own event-loop forwarder, so a
 /// watcher restart replaces the registration wholesale, and a request racing
-/// the restart is dropped with the run that produced it.
+/// the restart is dropped with the run that produced it. The request carries
+/// the pressing HID++ session, which the watcher checks against its slots
+/// before taking a write ticket.
 #[derive(Default)]
 pub struct CycleBacklightSink(RwLock<Option<CycleForwarder>>);
 
 impl CycleBacklightSink {
     /// The keyboard watcher registers this once per spawn, before its sessions
     /// start producing input.
-    pub fn register(&self, forward: impl Fn(&ConfigKey) -> bool + Send + Sync + 'static) {
+    pub(crate) fn register(
+        &self,
+        forward: impl Fn(&ConfigKey, &HidppSessionId) -> bool + Send + Sync + 'static,
+    ) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(forward));
     }
 
     /// `false` when no keyboard watcher is registered, or its event loop is
     /// gone — a cycle resolved into a dead watcher is not a write.
-    fn forward(&self, device_key: &ConfigKey) -> bool {
+    fn forward(&self, device_key: &ConfigKey, session: &HidppSessionId) -> bool {
         let forward = self
             .0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        forward.is_some_and(|forward| forward(device_key))
+        forward.is_some_and(|forward| forward(device_key, session))
     }
 }
 
@@ -476,6 +481,19 @@ impl ActionExecutor {
         device_key: Option<&ConfigKey>,
         target: ActionDispatchTarget,
     ) {
+        self.dispatch_origin(action, device_key, target, None);
+    }
+
+    /// As [`Self::dispatch_to`], plus the HID++ capture session the press came
+    /// from when one produced it: actions that write back to the pressing
+    /// keyboard are refused once that session is no longer current.
+    fn dispatch_origin(
+        &self,
+        action: &Action,
+        device_key: Option<&ConfigKey>,
+        target: ActionDispatchTarget,
+        session: Option<&HidppSessionId>,
+    ) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
@@ -560,11 +578,14 @@ impl ActionExecutor {
                 // long-press action alike — so a long press sharing the key
                 // with a short cycle still runs both. The write itself
                 // happens in the keyboard capture watcher, which owns the
-                // route, the write order, and the session identity.
-                // Only the keyboard watcher logs the cycle at info: forwarding
-                // here merely queued the request, not found an owning session.
-                if let Some(device_key) = device_key {
-                    if !self.cycles.forward(device_key) {
+                // route, the write order, and the session identity; the
+                // pressing session travels with the request so a press queued
+                // across a reconnect never acts on the session that replaced
+                // it. Only the keyboard watcher logs the cycle at info:
+                // forwarding here merely queued the request, not found an
+                // owning session.
+                if let (Some(device_key), Some(session)) = (device_key, session) {
+                    if !self.cycles.forward(device_key, session) {
                         warn!("no keyboard watcher — backlight effect cycle ignored");
                     }
                 } else {
@@ -813,7 +834,8 @@ impl ButtonEventHandler {
             return;
         }
         if !self.held.start(press, action) {
-            self.executor.dispatch_to(action, device_key, target);
+            self.executor
+                .dispatch_origin(action, device_key, target, press.hidpp_session());
         }
     }
 }
@@ -1436,7 +1458,7 @@ mod tests {
         let resolved = Arc::new(Mutex::new(Vec::<ConfigKey>::new()));
         cycles.register({
             let resolved = Arc::clone(&resolved);
-            move |config_key| {
+            move |config_key, _session| {
                 resolved
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

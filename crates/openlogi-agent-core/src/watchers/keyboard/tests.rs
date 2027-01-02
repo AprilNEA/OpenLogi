@@ -961,7 +961,10 @@ async fn an_effect_report_from_a_retired_session_is_dropped() {
         &access.subscribe_requests(),
         &specs,
     );
-    assert_eq!(effect_rx.recv().await, Some(2), "the live session reports");
+    let reported = tokio::time::timeout(std::time::Duration::from_secs(5), effect_rx.recv())
+        .await
+        .expect("the live session's effect reaches the overlay");
+    assert_eq!(reported, Some(2), "the live session reports");
 
     // A reply from a session that no longer owns the slot is dropped.
     state.handle_session_event(
@@ -1057,8 +1060,9 @@ async fn publish_cycle_keyboard(
 /// A `Cycle` event is resolved in the manager: it looks up the route's unit ID
 /// and running session, writes through the shared backlight order, and its
 /// confirmed effect travels back as an `Effect` event before reaching the
-/// overlay. Suspended I/O, an unknown config key, or a slot without a running
-/// session writes nothing at all.
+/// overlay. Suspended I/O, an unknown config key, a slot without a running
+/// session, or a press from a session the slot has since replaced writes
+/// nothing at all.
 #[tokio::test]
 async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
     // Breathing's byte is 2; 1 is the excluded None sentinel.
@@ -1097,6 +1101,7 @@ async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
     spec.unit_id = crate::test_support::UNIT;
     let (_spec_tx, specs) = watch::channel(Arc::new(vec![spec]));
     let requests = access.subscribe_requests();
+    let live = session_id(7);
     state
         .slots
         .insert(route.clone(), KeyboardSlot::running(live_session(7)));
@@ -1105,6 +1110,7 @@ async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
     assert!(!state.handle_session_event(
         KeyboardSessionEvent::Cycle(KeyboardCycle {
             config_key: config_key.clone(),
+            session: live.clone(),
         }),
         true,
         &requests,
@@ -1116,25 +1122,47 @@ async fn a_cycle_runs_only_for_a_live_owning_keyboard_session() {
         .expect("the event channel stays open");
     assert_eq!(effect_writes.lock().unwrap().as_slice(), [BREATHING]);
     assert!(!state.handle_session_event(report, true, &requests, &specs));
-    assert_eq!(effect_rx.recv().await, Some(BREATHING));
+    let reported = tokio::time::timeout(std::time::Duration::from_secs(5), effect_rx.recv())
+        .await
+        .expect("the confirmed effect reaches the overlay channel");
+    assert_eq!(reported, Some(BREATHING));
 
     // 2. Suspended I/O, 3. a non-keyboard config key, and 4. a slot without a
     // running session all leave the keyboard untouched.
-    for (config_key, allowed, with_slot) in [
-        (config_key.clone(), false, true),
-        (ConfigKey::legacy_model("mouse"), true, true),
-        (config_key, true, false),
+    let mouse = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse"), 8);
+    for (config_key, session, allowed, with_slot) in [
+        (config_key.clone(), live.clone(), false, true),
+        (ConfigKey::legacy_model("mouse"), mouse, true, true),
+        (config_key.clone(), live.clone(), true, false),
     ] {
         if !with_slot {
             state.slots.remove(&route);
         }
         assert!(!state.handle_session_event(
-            KeyboardSessionEvent::Cycle(KeyboardCycle { config_key }),
+            KeyboardSessionEvent::Cycle(KeyboardCycle {
+                config_key,
+                session,
+            }),
             allowed,
             &requests,
             &specs,
         ));
     }
+
+    // 5. The keyboard reconnected while the press waited: the slot runs a new
+    // session, so the old session's cycle is retired before taking a ticket.
+    state
+        .slots
+        .insert(route.clone(), KeyboardSlot::running(live_session(9)));
+    assert!(!state.handle_session_event(
+        KeyboardSessionEvent::Cycle(KeyboardCycle {
+            config_key,
+            session: live,
+        }),
+        true,
+        &requests,
+        &specs,
+    ));
 
     // Give any wrongly spawned write a chance to land, then check nothing did.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
