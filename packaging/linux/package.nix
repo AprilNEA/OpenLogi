@@ -50,6 +50,8 @@ let
       (src + "/LICENSE-MIT")
       (src + "/crates")
       (src + "/design/icon")
+      # An openlogi-core test reads the guide with include_str!.
+      (src + "/docs/CONFIGURATION.md")
       (src + "/docs/config.example.toml")
       # Workspace tests require the recorded corpus in the filtered source.
       (src + "/fixtures/devices")
@@ -161,6 +163,11 @@ rustPlatform.buildRustPackage {
   # GPUI's debug_bounds needs debug_assertions.
   checkType = "debug";
 
+  # openlogi-inject's Wayland tests load libwayland-client with dlopen.
+  preCheck = ''
+    export LD_LIBRARY_PATH="${lib.makeLibraryPath [ wayland ]}"
+  '';
+
   installPhase = ''
     runHook preInstall
 
@@ -197,6 +204,8 @@ rustPlatform.buildRustPackage {
 
   postFixup = ''
     patchelf --add-rpath "${runtimeLibs}" "$out/bin/openlogi-desktop"
+    # The agent loads libwayland-client to read the compositor's keymap.
+    patchelf --add-rpath "${lib.makeLibraryPath [ wayland ]}" "$out/bin/openlogi-agent"
   '';
 
   doInstallCheck = true;
