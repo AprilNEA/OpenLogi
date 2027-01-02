@@ -300,20 +300,21 @@ impl BacklightConfig {
     /// Version 4 layout (measured on the Signature Mechanical K868):
     /// `[enabled, options, nb_levels, current_level, hands_out, hands_in,
     /// powered, not_powered]` — the effect list is gone and `nb_levels` sits
-    /// where v3 carries the options' high byte. The measured keyboard reports
-    /// `nb_levels` as `0xff`, so the options word still reads the byte pair
-    /// as-is: the high byte degrades into capability bits, which is what v3
-    /// callers already tolerate.
+    /// where v3 carries the options' high byte. v4 defines no capability word:
+    /// only the low options byte is decoded, so a `nb_levels` of `0xff` cannot
+    /// advertise the v3 supported-capability bits — automatic brightness
+    /// included — that the v4 firmware does not honor (a mode write comes
+    /// back `None`, see [`BacklightFeature::set_backlight_config`]).
     fn from_payload_v4(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
-        let raw_options = u16::from_le_bytes([payload[1], payload[2]]);
+        let options_byte = u16::from(payload[1]);
         Ok(Self {
             enabled: payload[0] & 1 != 0,
-            options: BacklightOptions::from_bits_retain(raw_options & !MODE_MASK),
+            options: BacklightOptions::from_bits_retain(options_byte & !MODE_MASK),
             // v4 firmware refuses mode bits on write, so anything beyond the
             // zero ("no mode selected") value the measured firmware reports
             // degrades to `None` and a round-trip write never sets rejected
             // bits.
-            mode: BacklightMode::try_from(((raw_options & MODE_MASK) >> MODE_SHIFT) as u8)
+            mode: BacklightMode::try_from(((options_byte & MODE_MASK) >> MODE_SHIFT) as u8)
                 .unwrap_or(BacklightMode::None),
             effect_list: BacklightEffectList::empty(),
             current_level: payload[3],
@@ -583,6 +584,31 @@ mod tests {
         ] {
             assert_eq!(set.to_payload(), expected, "{changed}");
         }
+    }
+
+    /// The v4 boundary: `nb_levels` sits where v3 carries the options' high
+    /// byte, and the measured keyboard reports `0xff`. Decoding the byte pair
+    /// as a v3 word would advertise every supported-capability bit — automatic
+    /// brightness included — that v4 firmware never honors, so only the low
+    /// options byte may become flags.
+    #[test]
+    fn v4_nb_levels_never_decodes_into_supported_capabilities() {
+        let mut payload = config_reply(WOW | AUTOMATIC);
+        payload[2] = 0xff; // The K868's `nb_levels`.
+
+        let config = BacklightConfig::from_payload_v4(&payload).unwrap();
+        assert_eq!(
+            config.options,
+            BacklightOptions::from_bits_retain(u16::from(WOW)),
+            "v4 advertises no supported-capability bits"
+        );
+        assert_eq!(config.mode, BacklightMode::Automatic);
+        assert_eq!(config.current_level, payload[3]);
+
+        // The v3 boundary stays: the same byte pair in a v3 reply is a real
+        // capability word.
+        let v3 = BacklightConfig::from_payload(&payload).unwrap();
+        assert!(v3.options.contains(BacklightOptions::AUTO_MODE_SUPPORTED));
     }
 
     #[test]

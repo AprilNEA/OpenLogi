@@ -68,7 +68,28 @@ fn status_from_firmware(status: FirmwareStatus) -> BacklightStatus {
     }
 }
 
-fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> BacklightControls {
+fn controls_from(
+    mode: BacklightMode,
+    options: BacklightOptions,
+    version: u8,
+    nb_levels: u8,
+) -> BacklightControls {
+    // v4 defines no capability word (see `from_payload_v4` in `openlogi-hidpp`):
+    // what works is what the write path measured on the Signature Mechanical
+    // K868 — the level and duration bytes apply while the mode bits are
+    // refused (see `update_backlight_on`), so automatic brightness and the
+    // power-save capability stay unoffered there.
+    if version >= 4 {
+        let manual = matches!(
+            mode,
+            BacklightMode::PermanentManual | BacklightMode::None
+        );
+        let mut controls = BacklightControls::empty();
+        if manual && nb_levels > 1 {
+            controls |= BacklightControls::LEVEL;
+        }
+        return controls | BacklightControls::DURATION;
+    }
     let manual = options.contains(BacklightOptions::PERM_MANUAL_SUPPORTED);
     let mut controls = BacklightControls::empty();
     // A switch between the sensor and a held level needs both.
@@ -104,14 +125,15 @@ async fn read_raw(
 }
 
 fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> BacklightState {
+    let mode = mode_from_firmware(config.mode);
     BacklightState {
         enabled: config.enabled,
-        mode: mode_from_firmware(config.mode),
+        mode,
         status: status_from_firmware(info.status),
         current_level: BacklightLevel::new(info.current_level),
         nb_levels: info.nb_levels,
         power_save: config.options.contains(BacklightOptions::PWR_SAVE),
-        controls: controls_from(config.options, version, info.nb_levels),
+        controls: controls_from(mode, config.options, version, info.nb_levels),
         // The timer Logi Options+ shows is the hands-out fade-out. Below the
         // duration version the bytes are preserved on other writes but not
         // reported as a timer software set.
@@ -449,6 +471,24 @@ mod tests {
             self.config[2] = capability_byte(options);
             self
         }
+
+        /// The captured Signature Mechanical K868 layout: the mode byte sits
+        /// cleared, `nb_levels` (`0xff`) sits where v3 carries the capability
+        /// byte, and the level and durations follow one byte earlier each.
+        fn v4() -> Self {
+            let mut config = [0u8; 16];
+            config[0] = 1;
+            config[1] = u8::from(FirmwareMode::None) << 3;
+            config[2] = 0xff;
+            config[3] = 4;
+            config[4..12].copy_from_slice(&[0x01, 0, 0x02, 0, 0x03, 0, 0x05, 0x04]);
+            Self {
+                config,
+                version: 4,
+                short_config_reply: false,
+                ignores_level: false,
+            }
+        }
     }
 
     /// The high (capability) byte of the config's options field.
@@ -485,17 +525,44 @@ mod tests {
                     let mut current = state.lock().expect("backlight state");
                     current[0] = request[4];
                     current[1] = request[5];
-                    if !keyboard.ignores_level {
-                        current[5] = request[7];
+                    if keyboard.version >= 4 {
+                        // The v4 layout: the level byte moved to payload[3],
+                        // the durations to payload[4..12], and the firmware
+                        // keeps the mode bits cleared no matter what the
+                        // options byte carried.
+                        if !keyboard.ignores_level {
+                            current[3] = request[7];
+                        }
+                        current[1] &= !(0b11 << 3);
+                        current[4..12].copy_from_slice(&request[8..16]);
+                    } else {
+                        if !keyboard.ignores_level {
+                            current[5] = request[7];
+                        }
+                        current[6..14].copy_from_slice(&request[8..16]);
                     }
-                    current[6..14].copy_from_slice(&request[8..16]);
                     true
                 }
                 (BACKLIGHT_INDEX, 0x02) => {
+                    let current = state.lock().expect("backlight state");
+                    // The v4 firmware keeps the info and config level bytes in
+                    // step; the v3 harness models them apart, so the sensor's
+                    // shown level stays fixed there.
+                    let level = if keyboard.version >= 4 {
+                        current[3]
+                    } else {
+                        SHOWN_LEVEL
+                    };
                     payload[..4].copy_from_slice(&[
                         NB_LEVELS,
-                        SHOWN_LEVEL,
-                        u8::from(FirmwareStatus::AlsAutomatic),
+                        level,
+                        // A v4 keyboard reports a status byte the v3 vocabulary
+                        // never defined (the K868 sends 6 while an effect runs).
+                        if keyboard.version >= 4 {
+                            6
+                        } else {
+                            u8::from(FirmwareStatus::AlsAutomatic)
+                        },
                         u8::from(hidpp::feature::backlight::BacklightEffect::Static),
                     ]);
                     true
@@ -619,6 +686,61 @@ mod tests {
         assert_eq!(writes, vec![written(1, PERMANENT, 2)]);
         assert_eq!(state.mode, BacklightMode::PermanentManual);
         assert!(state.controls.contains(BacklightControls::LEVEL));
+        Ok(())
+    }
+
+    /// The captured v4 keyboard (Signature Mechanical K868) reads through its
+    /// own layout and writes with the mode byte left as read. Each assertion
+    /// dies with its reverted fix:
+    ///
+    /// - revert `from_payload_v4` decoding only the low options byte, and the
+    ///   read turns `nb_levels` (`0xff`) into every v3 capability bit —
+    ///   automatic brightness returns;
+    /// - revert the v4 `request.mode = FirmwareMode::None` override in
+    ///   `update_backlight_on`, and the write carries the permanent-manual
+    ///   mode bits the firmware refuses (the recorded bytes differ);
+    /// - revert the unknown-status fallback in `get_backlight_info`, and the
+    ///   v4 status byte fails the whole read before anything is asserted.
+    #[tokio::test]
+    async fn a_captured_v4_keyboard_reads_and_writes_through_its_layout()
+    -> Result<(), WriteError> {
+        let keyboard = Keyboard::v4();
+
+        let (raw, _handle) = stateful_backlight(keyboard);
+        let channel = scripted_channel(raw).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        );
+        let state = get_backlight_on(&shared).await?;
+        assert!(state.enabled);
+        assert_eq!(state.mode, BacklightMode::None);
+        assert_eq!(
+            state.status,
+            BacklightStatus::AlsAutomatic,
+            "the unmodelled v4 status byte degrades, never fails"
+        );
+        assert_eq!(state.current_level, BacklightLevel::new(SHOWN_LEVEL));
+        assert_eq!(state.nb_levels, NB_LEVELS);
+        assert!(
+            !state.controls.contains(BacklightControls::AUTOMATIC),
+            "v4 offers no automatic brightness: its firmware refuses mode writes"
+        );
+        assert!(state.controls.contains(BacklightControls::LEVEL));
+        assert!(state.controls.contains(BacklightControls::DURATION));
+
+        let (result, writes) = update(keyboard, BacklightChange::Level(2.into())).await;
+        let state = result?;
+        assert_eq!(
+            writes,
+            vec![written(1, 0, 2)],
+            "the mode byte stays as read, the level still applies"
+        );
+        assert_eq!(state.mode, BacklightMode::None);
+        assert_eq!(state.current_level, BacklightLevel::new(2));
         Ok(())
     }
 
@@ -756,14 +878,27 @@ mod tests {
     #[test]
     fn a_level_needs_a_held_level_version_3_and_a_choice() {
         let manual = BacklightOptions::PERM_MANUAL_SUPPORTED;
-        assert!(controls_from(manual, 3, 2).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 2, 8).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 3, 1).contains(BacklightControls::LEVEL));
+        let permanent = BacklightMode::PermanentManual;
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
-                .contains(BacklightControls::LEVEL)
+            controls_from(permanent, manual, 3, 2).contains(BacklightControls::LEVEL)
+        );
+        assert!(
+            !controls_from(permanent, manual, 2, 8).contains(BacklightControls::LEVEL)
+        );
+        assert!(
+            !controls_from(permanent, manual, 3, 1).contains(BacklightControls::LEVEL)
+        );
+        assert!(
+            !controls_from(
+                permanent,
+                BacklightOptions::AUTO_MODE_SUPPORTED,
+                3,
+                8
+            )
+            .contains(BacklightControls::LEVEL)
         );
         let all = controls_from(
+            permanent,
             BacklightOptions::AUTO_MODE_SUPPORTED
                 | BacklightOptions::PERM_MANUAL_SUPPORTED
                 | BacklightOptions::PWR_SAVE_SUPPORTED,
@@ -778,20 +913,21 @@ mod tests {
                 | BacklightControls::DURATION
         );
         assert!(
-            controls_from(BacklightOptions::empty(), 3, 1).contains(BacklightControls::DURATION)
+            controls_from(permanent, BacklightOptions::empty(), 3, 1)
+            .contains(BacklightControls::DURATION)
         );
         // The automatic switch needs both the sensor and a held level.
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+            !controls_from(permanent, BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
                 .contains(BacklightControls::AUTOMATIC)
         );
-        assert!(!controls_from(manual, 3, 8).contains(BacklightControls::AUTOMATIC));
+        assert!(!controls_from(permanent, manual, 3, 8).contains(BacklightControls::AUTOMATIC));
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 3, 8),
+            controls_from(permanent, BacklightOptions::empty(), 3, 8),
             BacklightControls::DURATION
         );
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 2, 8),
+            controls_from(BacklightMode::PermanentManual, BacklightOptions::empty(), 2, 8),
             BacklightControls::empty()
         );
     }
@@ -918,7 +1054,7 @@ mod tests {
     }
 
     async fn cycle_against(unit: UnitId, reported: UnitId) -> (Result<u8, WriteError>, Vec<u8>) {
-        let (raw, handle, effect_writes) = cycle_keyboard(reported, u8::from(BacklightEffect::Static));
+        let (raw, _handle, effect_writes) = cycle_keyboard(reported, u8::from(BacklightEffect::Static));
         let channel = scripted_channel(raw).await;
         let shared = SharedChannel::new(
             channel,
