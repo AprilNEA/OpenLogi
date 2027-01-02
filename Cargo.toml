@@ -62,7 +62,7 @@ futures-concurrency = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 sha2 = "0.10"
 tempfile = "3.27.0"
 backon = { version = "1.6", default-features = false, features = ["std", "std-blocking-sleep"] }
