@@ -30,7 +30,7 @@ impl Default for BacklightOverlayManager {
 impl BacklightOverlayManager {
     /// Show the latest event and hide it after the transient display lifetime.
     pub fn show(&self, current_level: BacklightLevel, levels: u8, visible: bool) {
-        self.publish(BacklightObservation {
+        self.publish(&BacklightObservation {
             generation: 0,
             current_level,
             levels,
@@ -42,12 +42,12 @@ impl BacklightOverlayManager {
     /// Show the predefined effect the firmware just switched to. The effect
     /// card carries no level bar, so the last reported level stays as-is.
     pub fn show_effect(&self, effect: u8) {
-        let mut published = &self.published;
+        let published = &self.published;
         let (current_level, levels) = {
             let state = published.borrow();
             (state.current_level, state.levels)
         };
-        self.publish(BacklightObservation {
+        self.publish(&BacklightObservation {
             generation: 0,
             current_level,
             levels,
@@ -56,13 +56,13 @@ impl BacklightOverlayManager {
         });
     }
 
-    fn publish(&self, observation: BacklightObservation) {
+    fn publish(&self, observation: &BacklightObservation) {
         let mut generation = 0;
         self.published.send_modify(|state| {
             generation = state.generation.wrapping_add(1);
             *state = BacklightObservation {
                 generation,
-                ..observation
+                ..*observation
             };
         });
         let published = self.published.clone();

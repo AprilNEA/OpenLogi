@@ -80,10 +80,7 @@ fn controls_from(
     // refused (see `update_backlight_on`), so automatic brightness and the
     // power-save capability stay unoffered there.
     if version >= 4 {
-        let manual = matches!(
-            mode,
-            BacklightMode::PermanentManual | BacklightMode::None
-        );
+        let manual = matches!(mode, BacklightMode::PermanentManual | BacklightMode::None);
         let mut controls = BacklightControls::empty();
         if manual && nb_levels > 1 {
             controls |= BacklightControls::LEVEL;
@@ -216,8 +213,8 @@ fn carries(
     let mode = mode_from_firmware(config.mode);
     // v4 firmware keeps the options byte's mode bits cleared (see
     // `update_backlight_on`); a held level must verify against that too.
-    let manual_held = mode == BacklightMode::PermanentManual
-        || (version >= 4 && mode == BacklightMode::None);
+    let manual_held =
+        mode == BacklightMode::PermanentManual || (version >= 4 && mode == BacklightMode::None);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
         BacklightChange::Automatic(true) => {
@@ -302,12 +299,9 @@ pub async fn update_backlight_on(
         // the level, duration and effect bytes still apply.
         request.mode = FirmwareMode::None;
     }
-    feature
-        .set_backlight_config(request)
-        .await
-        .map_err(|e| {
-            classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
-        })?;
+    feature.set_backlight_config(request).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
+    })?;
     debug!(index = index.get(), %change, "wrote backlight config");
     let (config, info) = read_raw(&feature, version).await?;
     if !carries(&config, change, held, version) {
@@ -383,18 +377,24 @@ pub async fn cycle_backlight_effect_on(
         .copied()
         .find(|effect| u8::from(*effect) > current)
         .unwrap_or(list[0]);
-    feature
-        .set_backlight_effect(next)
-        .await
-        .map_err(|e| classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID))?;
-    debug!(index = index.get(), effect = u8::from(next), "cycled backlight effect");
+    feature.set_backlight_effect(next).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
+    })?;
+    debug!(
+        index = index.get(),
+        effect = u8::from(next),
+        "cycled backlight effect"
+    );
     Ok(next.into())
 }
 
 /// The same preflight [`crate::session::host_switch`] runs before its writes:
 /// a known expected unit against a device that reports a different one fails
 /// before anything is written.
-async fn ensure_unit_id(device: &mut hidpp::device::Device, expected: UnitId) -> Result<(), WriteError> {
+async fn ensure_unit_id(
+    device: &mut hidpp::device::Device,
+    expected: UnitId,
+) -> Result<(), WriteError> {
     if !expected.is_known() {
         return Ok(());
     }
@@ -702,8 +702,8 @@ mod tests {
     /// - revert the unknown-status fallback in `get_backlight_info`, and the
     ///   v4 status byte fails the whole read before anything is asserted.
     #[tokio::test]
-    async fn a_captured_v4_keyboard_reads_and_writes_through_its_layout()
-    -> Result<(), WriteError> {
+    async fn a_captured_v4_keyboard_reads_and_writes_through_its_layout() -> Result<(), WriteError>
+    {
         let keyboard = Keyboard::v4();
 
         let (raw, _handle) = stateful_backlight(keyboard);
@@ -879,23 +879,12 @@ mod tests {
     fn a_level_needs_a_held_level_version_3_and_a_choice() {
         let manual = BacklightOptions::PERM_MANUAL_SUPPORTED;
         let permanent = BacklightMode::PermanentManual;
+        assert!(controls_from(permanent, manual, 3, 2).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(permanent, manual, 2, 8).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(permanent, manual, 3, 1).contains(BacklightControls::LEVEL));
         assert!(
-            controls_from(permanent, manual, 3, 2).contains(BacklightControls::LEVEL)
-        );
-        assert!(
-            !controls_from(permanent, manual, 2, 8).contains(BacklightControls::LEVEL)
-        );
-        assert!(
-            !controls_from(permanent, manual, 3, 1).contains(BacklightControls::LEVEL)
-        );
-        assert!(
-            !controls_from(
-                permanent,
-                BacklightOptions::AUTO_MODE_SUPPORTED,
-                3,
-                8
-            )
-            .contains(BacklightControls::LEVEL)
+            !controls_from(permanent, BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+                .contains(BacklightControls::LEVEL)
         );
         let all = controls_from(
             permanent,
@@ -914,7 +903,7 @@ mod tests {
         );
         assert!(
             controls_from(permanent, BacklightOptions::empty(), 3, 1)
-            .contains(BacklightControls::DURATION)
+                .contains(BacklightControls::DURATION)
         );
         // The automatic switch needs both the sensor and a held level.
         assert!(
@@ -927,7 +916,12 @@ mod tests {
             BacklightControls::DURATION
         );
         assert_eq!(
-            controls_from(BacklightMode::PermanentManual, BacklightOptions::empty(), 2, 8),
+            controls_from(
+                BacklightMode::PermanentManual,
+                BacklightOptions::empty(),
+                2,
+                8
+            ),
             BacklightControls::empty()
         );
     }
@@ -1054,7 +1048,8 @@ mod tests {
     }
 
     async fn cycle_against(unit: UnitId, reported: UnitId) -> (Result<u8, WriteError>, Vec<u8>) {
-        let (raw, _handle, effect_writes) = cycle_keyboard(reported, u8::from(BacklightEffect::Static));
+        let (raw, _handle, effect_writes) =
+            cycle_keyboard(reported, u8::from(BacklightEffect::Static));
         let channel = scripted_channel(raw).await;
         let shared = SharedChannel::new(
             channel,
@@ -1071,7 +1066,10 @@ mod tests {
     async fn the_cycle_writes_the_next_effect() {
         // Static (0) is the reported effect, so the walk lands on breathing.
         let (result, writes) = cycle_against(UNIT, UNIT).await;
-        assert_eq!(result.expect("the cycle applies"), u8::from(BacklightEffect::Breathing));
+        assert_eq!(
+            result.expect("the cycle applies"),
+            u8::from(BacklightEffect::Breathing)
+        );
         assert_eq!(writes, vec![u8::from(BacklightEffect::Breathing)]);
     }
 

@@ -270,8 +270,9 @@ impl Action {
             | Action::SetDpiPreset(_)
             | Action::ToggleSmartShift
             | Action::TogglePrecisionMode
-            // A device-side write, not an OS effect; the keyboard capture
-            // session runs it directly and never reaches the injection IR.
+            // A device-side write, not an OS effect; the common press path
+            // resolves it and hands it to the keyboard watcher, and it never
+            // reaches the injection IR.
             | Action::CycleBacklightEffect
             | Action::EasySwitchChannel1
             | Action::EasySwitchChannel2

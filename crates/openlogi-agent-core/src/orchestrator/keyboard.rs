@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::app::AppContext;
-use openlogi_core::binding::{Action, ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey,
+};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;

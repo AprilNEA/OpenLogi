@@ -954,9 +954,14 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         device_io,
         ..crate::test_support::device_access()
     };
-    let mut actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring, Arc::default())
-            .unwrap();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access,
+        ring,
+        Arc::default(),
+    )
+    .unwrap();
     let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
         false,
         VerticalScrollSensitivity::default(),

@@ -251,15 +251,17 @@ struct ActionExecutor {
     cycles: Arc<CycleBacklightSink>,
 }
 
+type CycleForwarder = Arc<dyn Fn(&ConfigKey) -> bool + Send + Sync>;
+
 /// Where the action executor hands a resolved [`Action::CycleBacklightEffect`]:
-/// the keyboard watcher registers the event-loop forwarder of its current run,
-/// so a watcher restart replaces the registration wholesale, and a request
-/// racing the restart is dropped with the run that produced it.
+/// each keyboard watcher spawn registers its own event-loop forwarder, so a
+/// watcher restart replaces the registration wholesale, and a request racing
+/// the restart is dropped with the run that produced it.
 #[derive(Default)]
-pub struct CycleBacklightSink(RwLock<Option<Arc<dyn Fn(&ConfigKey) -> bool + Send + Sync>>>);
+pub struct CycleBacklightSink(RwLock<Option<CycleForwarder>>);
 
 impl CycleBacklightSink {
-    /// The keyboard watcher registers this once per run, before its sessions
+    /// The keyboard watcher registers this once per spawn, before its sessions
     /// start producing input.
     pub fn register(&self, forward: impl Fn(&ConfigKey) -> bool + Send + Sync + 'static) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(forward));
@@ -268,11 +270,12 @@ impl CycleBacklightSink {
     /// `false` when no keyboard watcher is registered, or its event loop is
     /// gone — a cycle resolved into a dead watcher is not a write.
     fn forward(&self, device_key: &ConfigKey) -> bool {
-        self.0
+        let forward = self
+            .0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|forward| forward(device_key))
+            .clone();
+        forward.is_some_and(|forward| forward(device_key))
     }
 }
 
@@ -558,18 +561,17 @@ impl ActionExecutor {
                 // with a short cycle still runs both. The write itself
                 // happens in the keyboard capture watcher, which owns the
                 // route, the write order, and the session identity.
-                match device_key {
-                    Some(device_key) => {
-                        if self.cycles.forward(device_key) {
-                            info!(action = %action.label(), "keyboard action → cycling backlight effect");
-                        } else {
-                            warn!("no keyboard watcher — backlight effect cycle ignored");
-                        }
+                // Only the keyboard watcher logs the cycle at info: forwarding
+                // here merely queued the request, not found an owning session.
+                if let Some(device_key) = device_key {
+                    if !self.cycles.forward(device_key) {
+                        warn!("no keyboard watcher — backlight effect cycle ignored");
                     }
-                    None => debug!(
+                } else {
+                    debug!(
                         action = %action.label(),
                         "backlight effect cycle outside a keyboard capture session — ignored"
-                    ),
+                    );
                 }
                 return;
             }
@@ -1465,11 +1467,16 @@ mod tests {
 
         // Short placement: the cycle resolves at key-down.
         let short = Binding::Single(Action::CycleBacklightEffect);
-        buttons.try_hidpp_down(&session, ButtonId::Back, Some(&short), ActionDispatchTarget::capture());
+        buttons.try_hidpp_down(
+            &session,
+            ButtonId::Back,
+            Some(&short),
+            ActionDispatchTarget::capture(),
+        );
         wait_for(&resolved, 1);
         assert_eq!(
             resolved.lock().unwrap().as_slice(),
-            [keyboard.clone()],
+            std::slice::from_ref(&keyboard),
             "a short cycle resolves at key-down"
         );
         assert!(buttons.try_hidpp_up(&session, ButtonId::Back));
@@ -1483,7 +1490,12 @@ mod tests {
             Action::CycleBacklightEffect,
         );
         let held = Binding::LongPress(long);
-        buttons.try_hidpp_down(&session, ButtonId::Forward, Some(&held), ActionDispatchTarget::capture());
+        buttons.try_hidpp_down(
+            &session,
+            ButtonId::Forward,
+            Some(&held),
+            ActionDispatchTarget::capture(),
+        );
         std::thread::sleep(Duration::from_millis(100));
         assert!(
             resolved.lock().unwrap().is_empty(),

@@ -769,7 +769,7 @@ pub(crate) fn cycle_backlight_effect_in_background(
         ticket,
         move |op| async move {
             timed_on_current_channel(&op, async |c| {
-                Ok(openlogi_hid::cycle_backlight_effect_on(&c, unit_id).await?)
+                openlogi_hid::cycle_backlight_effect_on(&c, unit_id).await
             })
             .await
         },

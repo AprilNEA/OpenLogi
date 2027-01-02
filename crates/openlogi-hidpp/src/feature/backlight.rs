@@ -272,9 +272,9 @@ impl DecodeEvent for BacklightEvent {
         if sub_id != 0 {
             return None;
         }
-        BacklightInfoUpdate::from_payload(payload)
-            .ok()
-            .map(BacklightEvent::InfoChanged)
+        Some(BacklightEvent::InfoChanged(
+            BacklightInfoUpdate::from_payload(payload),
+        ))
     }
 }
 
@@ -305,9 +305,9 @@ impl BacklightConfig {
     /// advertise the v3 supported-capability bits — automatic brightness
     /// included — that the v4 firmware does not honor (a mode write comes
     /// back `None`, see [`BacklightFeature::set_backlight_config`]).
-    fn from_payload_v4(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
+    fn from_payload_v4(payload: &[u8; 16]) -> Self {
         let options_byte = u16::from(payload[1]);
-        Ok(Self {
+        Self {
             enabled: payload[0] & 1 != 0,
             options: BacklightOptions::from_bits_retain(options_byte & !MODE_MASK),
             // v4 firmware refuses mode bits on write, so anything beyond the
@@ -322,7 +322,7 @@ impl BacklightConfig {
             duration_hands_in: u16::from_le_bytes([payload[6], payload[7]]),
             duration_powered: u16::from_le_bytes([payload[8], payload[9]]),
             duration_not_powered: u16::from_le_bytes([payload[10], payload[11]]),
-        })
+        }
     }
 }
 
@@ -388,7 +388,7 @@ impl BacklightFeature {
             return Err(Hidpp20Error::UnsupportedResponse);
         };
         if version >= 4 {
-            BacklightConfig::from_payload_v4(&payload)
+            Ok(BacklightConfig::from_payload_v4(&payload))
         } else {
             BacklightConfig::from_payload(&payload)
         }
@@ -431,15 +431,15 @@ impl BacklightFeature {
 }
 
 impl BacklightInfoUpdate {
-    fn from_payload(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
-        Ok(Self {
+    fn from_payload(payload: &[u8; 16]) -> Self {
+        Self {
             nb_levels: payload[0],
             current_level: payload[1],
             // Same leniency as `get_backlight_info`: a v4 status byte the v3
             // vocabulary does not model must not fail the event.
             status: BacklightStatus::try_from(payload[2]).unwrap_or(BacklightStatus::AlsAutomatic),
             effect: BacklightEffect::try_from(payload[3]).unwrap_or(BacklightEffect::Static),
-        })
+        }
     }
 }
 
@@ -596,7 +596,7 @@ mod tests {
         let mut payload = config_reply(WOW | AUTOMATIC);
         payload[2] = 0xff; // The K868's `nb_levels`.
 
-        let config = BacklightConfig::from_payload_v4(&payload).unwrap();
+        let config = BacklightConfig::from_payload_v4(&payload);
         assert_eq!(
             config.options,
             BacklightOptions::from_bits_retain(u16::from(WOW)),
@@ -619,7 +619,7 @@ mod tests {
         payload[2] = 5;
         payload[3] = 2;
 
-        let update = BacklightInfoUpdate::from_payload(&payload).unwrap();
+        let update = BacklightInfoUpdate::from_payload(&payload);
         assert_eq!(update.nb_levels, 8);
         assert_eq!(update.current_level, 5);
         assert_eq!(update.status, BacklightStatus::PermanentManual);
