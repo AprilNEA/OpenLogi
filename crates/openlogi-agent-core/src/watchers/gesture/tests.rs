@@ -189,6 +189,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             Arc::default(),
             device_access.clone(),
             ring,
+            Arc::default(),
         )
         .unwrap();
         let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
@@ -954,7 +955,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         ..crate::test_support::device_access()
     };
     let mut actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring, Arc::default())
             .unwrap();
     let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
         false,

@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, GKeyProfile, GridKey};
+use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::{ConfigKey, GamingKeyMode};
 use openlogi_core::device::UnitId;
@@ -38,7 +38,9 @@ use crate::hardware::{
     DeviceAccess, WriteOrder, WriteTicket, cycle_backlight_effect_in_background,
 };
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
-use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
+use crate::runtime::{
+    ActionDispatcher, CaptureEpoch, CycleBacklightSink, HidppSessionId,
+};
 
 use rearm::{Failure, RearmPacing};
 
@@ -132,9 +134,18 @@ struct KeyboardEffect {
     effect: u8,
 }
 
+/// A resolved [`Action::CycleBacklightEffect`] handed back by the action
+/// executor. The common press path resolves it — as a short action, a pulse,
+/// or a long-press action — so a key can cycle on its click and still run a
+/// long-press action on hold.
+struct KeyboardCycle {
+    config_key: ConfigKey,
+}
+
 enum KeyboardSessionEvent {
     Input(KeyboardInput),
     Done(KeyboardDone),
+    Cycle(KeyboardCycle),
     Effect(KeyboardEffect),
 }
 
@@ -194,6 +205,8 @@ struct KeyboardManagerContext {
     receiver_requests: watch::Receiver<ReceiverRequestState>,
     dispatcher: ActionDispatcher,
     backlight_order: BacklightOrder,
+    events: mpsc::UnboundedSender<KeyboardSessionEvent>,
+    event_rx: mpsc::UnboundedReceiver<KeyboardSessionEvent>,
     backlight_effects: mpsc::UnboundedSender<u8>,
     shutdown: oneshot::Receiver<()>,
 }
@@ -207,10 +220,26 @@ pub fn spawn(
     access: DeviceAccess,
     dispatcher: ActionDispatcher,
     backlight_order: BacklightOrder,
+    cycles: &CycleBacklightSink,
     backlight_effects: mpsc::UnboundedSender<u8>,
 ) -> WatcherHandle {
     let specs = specs.clone();
     let receiver_requests = access.receiver_access.subscribe_requests();
+    let (events, event_rx) = mpsc::unbounded_channel();
+    // The action executor resolves an effect cycle on the common press path —
+    // short, pulse, or long-press placement alike — and hands it back here;
+    // the event loop runs the write where the slots are owned. A watcher
+    // restart registers the forwarder of its new run, replacing the old one.
+    cycles.register({
+        let events = events.clone();
+        move |config_key| {
+            events
+                .send(KeyboardSessionEvent::Cycle(KeyboardCycle {
+                    config_key: config_key.clone(),
+                }))
+                .is_ok()
+        }
+    });
     WatcherHandle::spawn("openlogi-keyboard-watcher", move |shutdown| {
         manage(KeyboardManagerContext {
             specs,
@@ -218,6 +247,8 @@ pub fn spawn(
             receiver_requests,
             dispatcher,
             backlight_order,
+            events,
+            event_rx,
             backlight_effects,
             shutdown,
         })
@@ -638,48 +669,13 @@ impl CaptureManager for KeyboardManagerState {
                     input.input,
                 ) {
                     Resolved::Dispatch(resolved) => {
-                        // A device-side action never reaches the OS hook: the
-                        // backlight-effect cycle writes to the keyboard itself,
-                        // and only a ButtonDown edge carries it.
-                        if device_io_allowed
-                            && let CapturedInput::ButtonDown(button) = &resolved
-                            && dispatch.bindings.get(button).map(Binding::click_action)
-                                == Some(Action::CycleBacklightEffect)
-                        {
-                            info!(button = %button, "keyboard key → cycling backlight effect");
-                            // The write's own preflight compares this identity
-                            // against the `0x0003` unit ID it reads before it
-                            // writes, so a receiver slot re-paired while the
-                            // queued cycle waited is never switched.
-                            let unit_id = specs
-                                .borrow()
-                                .iter()
-                                .find(|spec| &spec.route == route)
-                                .map_or(UnitId::UNKNOWN, |spec| spec.unit_id);
-                            let session = running.id().clone();
-                            let reported_route = route.clone();
-                            let events = self.events.clone();
-                            cycle_backlight_effect_in_background(
-                                self.access.op(route),
-                                self.backlight_order.ticket(route),
-                                unit_id,
-                                move |effect| {
-                                    // Routed through the event loop, not
-                                    // published directly: the loop drops the
-                                    // report once the session that asked for
-                                    // it no longer owns its slot.
-                                    let _ = events.send(KeyboardSessionEvent::Effect(
-                                        KeyboardEffect {
-                                            route: reported_route,
-                                            session,
-                                            effect,
-                                        },
-                                    ));
-                                },
-                            );
-                        } else {
-                            dispatch_input(running.id(), resolved, dispatch, &self.dispatcher);
-                        }
+                        // Every resolved press takes the common path, cycles
+                        // included: intercepting a ButtonDown here would skip
+                        // the shared press timer, and a long press sharing the
+                        // key with a short cycle would never run. The cycle
+                        // reaches this watcher as a `Cycle` event once the
+                        // runtime resolves the action.
+                        dispatch_input(running.id(), resolved, dispatch, &self.dispatcher);
                     }
                     // G-keys held under the old profile would release as the
                     // new profile's: end them here instead. Other keys are
@@ -739,6 +735,56 @@ impl CaptureManager for KeyboardManagerState {
                     self.forget_idle_routes();
                 }
                 true
+            }
+            KeyboardSessionEvent::Cycle(cycle) => {
+                if !device_io_allowed {
+                    debug!("backlight effect cycle while device I/O is suspended — ignored");
+                    return false;
+                }
+                // The press resolved against a plan; the slot it belongs to
+                // owns the session identity the report carries. A session
+                // replaced while the request was in flight reports nothing,
+                // and neither does a keyboard whose slot already went away.
+                let Some((route, unit_id, session)) = specs.borrow().iter().find(|spec| {
+                    spec.config_key == cycle.config_key && self.slots.contains_key(&spec.route)
+                })
+                .and_then(|spec| {
+                    let route = spec.route.clone();
+                    self.slots
+                        .get(&route)
+                        .and_then(KeyboardSlot::session)
+                        .map(|running| (route, spec.unit_id, running.id().clone()))
+                })
+                else {
+                    debug!(
+                        config = %cycle.config_key,
+                        "backlight effect cycle with no owning keyboard session — ignored"
+                    );
+                    return false;
+                };
+                info!(route = ?route, "keyboard action → cycling backlight effect");
+                // The write's own preflight compares this identity against
+                // the `0x0003` unit ID it reads before it writes, so a
+                // receiver slot re-paired while the queued cycle waited is
+                // never switched.
+                let reported_route = route.clone();
+                let events = self.events.clone();
+                cycle_backlight_effect_in_background(
+                    self.access.op(&route),
+                    self.backlight_order.ticket(&route),
+                    unit_id,
+                    move |effect| {
+                        // Routed through the event loop, not published
+                        // directly: the loop drops the report once the
+                        // session that asked for it no longer owns its slot.
+                        let _ = events.send(KeyboardSessionEvent::Effect(KeyboardEffect {
+                            route: reported_route,
+                            session,
+                            effect,
+                        }));
+                    },
+                );
+                false
             }
             KeyboardSessionEvent::Effect(report) => {
                 // The completion carries only an effect byte: without the
@@ -823,10 +869,11 @@ async fn manage(context: KeyboardManagerContext) -> ManagerCompletion {
         receiver_requests,
         dispatcher,
         backlight_order,
+        events,
+        event_rx,
         backlight_effects,
         shutdown,
     } = context;
-    let (events, event_rx) = mpsc::unbounded_channel::<KeyboardSessionEvent>();
     let registry_changes = access.registry.subscribe();
     let device_io = access.device_io.clone();
     let channels = KeyboardSessionChannels {

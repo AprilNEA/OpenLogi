@@ -28,16 +28,6 @@ fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
     }
 }
 
-/// A `KeyboardSpec` bound to one physical unit: a cycle queued from its press
-/// refuses a replacement paired into the same route (see the unit preflight of
-/// `cycle_backlight_effect_on`).
-fn spec_for_unit(config_key: &ConfigKey, route: DeviceRoute, unit_id: UnitId) -> KeyboardSpec {
-    KeyboardSpec {
-        unit_id,
-        ..spec_at(config_key, route)
-    }
-}
-
 fn keypad_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -189,6 +179,7 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
             ..crate::test_support::device_access()
         },
         ring,
+        Arc::default(),
     )
     .unwrap();
     let keys = watch::Sender::new(dispatch(Action::MissionControl).keys);
@@ -398,6 +389,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             Arc::default(),
             device_access.clone(),
             ring,
+            Arc::default(),
         )
         .unwrap();
         let (shutdown_tx, shutdown) = oneshot::channel();
@@ -407,6 +399,8 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             access: device_access,
             dispatcher: actions.dispatcher(),
             backlight_order: BacklightOrder(WriteOrder::default()),
+            events: mpsc::unbounded_channel().0,
+            event_rx: mpsc::unbounded_channel().1,
             backlight_effects: mpsc::unbounded_channel().0,
             shutdown,
         }));
@@ -447,6 +441,7 @@ async fn each_published_keyboard_runs_its_own_session() {
         Arc::default(),
         device_access.clone(),
         ring,
+        Arc::default(),
     )
     .unwrap();
     let (events, _event_rx) = mpsc::unbounded_channel();
@@ -589,6 +584,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         Arc::default(),
         device_access.clone(),
         ring,
+        Arc::default(),
     )
     .unwrap();
     let (events, mut event_rx) = mpsc::unbounded_channel();
@@ -630,6 +626,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
                 Some(KeyboardSessionEvent::Done(done)) => break done,
                 Some(KeyboardSessionEvent::Input(_)) => {}
                 Some(KeyboardSessionEvent::Effect(_)) => {}
+                Some(KeyboardSessionEvent::Cycle(_)) => {}
                 None => panic!("the manager keeps its event channel"),
             }
         }
@@ -814,6 +811,7 @@ impl UnreachableKeyboard {
             Arc::default(),
             device_access.clone(),
             ring,
+            Arc::default(),
         )
         .unwrap();
         let (events, event_rx) = mpsc::unbounded_channel();
@@ -932,6 +930,7 @@ async fn an_effect_report_from_a_retired_session_is_dropped() {
         Arc::default(),
         device_access.clone(),
         ring,
+        Arc::default(),
     )
     .unwrap();
     let (events, _event_rx) = mpsc::unbounded_channel();

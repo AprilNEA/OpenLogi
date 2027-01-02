@@ -22,6 +22,7 @@ use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollPreferences;
+use crate::runtime::CycleBacklightSink;
 use crate::watchers::host_switch::{HostSwitchLinks, LinkedHostSwitch};
 use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::SharedKeyDisplaySpecs;
@@ -83,6 +84,10 @@ pub struct SharedHandles {
     pub watched_lights: WatchedLights,
     pub(super) pointer_speeds: Arc<PointerSpeeds>,
     pub(super) write_orders: WriteOrders,
+    /// Resolved effect cycles travel to the keyboard watcher through this
+    /// sink; each watcher run registers its forwarder, so a restart replaces
+    /// the registration wholesale.
+    backlight_cycles: Arc<CycleBacklightSink>,
     /// `None` while no watcher runs.
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
@@ -153,6 +158,7 @@ impl SharedHandles {
             watched_lights: publications.watched_lights.subscribe(),
             pointer_speeds: Arc::default(),
             write_orders: WriteOrders::default(),
+            backlight_cycles: Arc::default(),
             inventory_refresh: Arc::default(),
             reaching: None,
         }
@@ -186,6 +192,13 @@ impl SharedHandles {
     #[must_use]
     pub fn backlight_order(&self) -> crate::watchers::keyboard::BacklightOrder {
         crate::watchers::keyboard::BacklightOrder(self.write_orders.backlight.clone())
+    }
+
+    /// Where the action executor hands resolved effect cycles; the keyboard
+    /// watcher registers its forwarder once per run.
+    #[must_use]
+    pub fn backlight_cycles(&self) -> Arc<CycleBacklightSink> {
+        Arc::clone(&self.backlight_cycles)
     }
 
     fn access_through(&self, channel: &CaptureChannelSlot) -> DeviceAccess {

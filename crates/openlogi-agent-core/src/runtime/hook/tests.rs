@@ -49,6 +49,7 @@ fn test_dispatcher() -> (
             pointer_speeds: Arc::default(),
             access: crate::test_support::device_access(),
             requests: action_ring,
+            cycles: Arc::default(),
         },
         buttons: owner.input(),
     };

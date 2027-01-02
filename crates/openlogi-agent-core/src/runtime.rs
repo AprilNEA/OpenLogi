@@ -245,6 +245,35 @@ struct ActionExecutor {
     pointer_speeds: Arc<PointerSpeeds>,
     access: DeviceAccess,
     requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    /// The keyboard capture watcher answers effect-cycle requests: only it
+    /// knows which route a keyboard's config key sits on, so the common press
+    /// path hands the cycle back there instead of writing from the runtime.
+    cycles: Arc<CycleBacklightSink>,
+}
+
+/// Where the action executor hands a resolved [`Action::CycleBacklightEffect`]:
+/// the keyboard watcher registers the event-loop forwarder of its current run,
+/// so a watcher restart replaces the registration wholesale, and a request
+/// racing the restart is dropped with the run that produced it.
+#[derive(Default)]
+pub struct CycleBacklightSink(RwLock<Option<Arc<dyn Fn(&ConfigKey) -> bool + Send + Sync>>>);
+
+impl CycleBacklightSink {
+    /// The keyboard watcher registers this once per run, before its sessions
+    /// start producing input.
+    pub fn register(&self, forward: impl Fn(&ConfigKey) -> bool + Send + Sync + 'static) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(forward));
+    }
+
+    /// `false` when no keyboard watcher is registered, or its event loop is
+    /// gone — a cycle resolved into a dead watcher is not a write.
+    fn forward(&self, device_key: &ConfigKey) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|forward| forward(device_key))
+    }
 }
 
 /// The ring is drawn by OpenLogi at the cursor and acts on no window, so no
@@ -523,14 +552,25 @@ impl ActionExecutor {
                 return;
             }
             Action::CycleBacklightEffect => {
-                // Keyboard capture sessions run this action against their own
-                // route (watchers::keyboard). A binding that reaches this
-                // runtime path has no keyboard route, so there is no device
-                // to write — the OS hook never sees the action either.
-                debug!(
-                    action = %action.label(),
-                    "backlight effect cycle outside a keyboard capture session — ignored"
-                );
+                // The common press path delivers the cycle here once the
+                // press resolves — as a short action, a pulse, or a
+                // long-press action alike — so a long press sharing the key
+                // with a short cycle still runs both. The write itself
+                // happens in the keyboard capture watcher, which owns the
+                // route, the write order, and the session identity.
+                match device_key {
+                    Some(device_key) => {
+                        if self.cycles.forward(device_key) {
+                            info!(action = %action.label(), "keyboard action → cycling backlight effect");
+                        } else {
+                            warn!("no keyboard watcher — backlight effect cycle ignored");
+                        }
+                    }
+                    None => debug!(
+                        action = %action.label(),
+                        "backlight effect cycle outside a keyboard capture session — ignored"
+                    ),
+                }
                 return;
             }
             other => {
@@ -798,12 +838,14 @@ impl ActionRuntime {
         pointer_speeds: Arc<PointerSpeeds>,
         access: DeviceAccess,
         requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+        cycles: Arc<CycleBacklightSink>,
     ) -> io::Result<Self> {
         let executor = ActionExecutor {
             dpi_cycle,
             pointer_speeds,
             access,
             requests,
+            cycles,
         };
         let mut button_handler = ButtonEventHandler::new(executor.clone());
         let buttons = ButtonRuntimeOwner::spawn(move |event| button_handler.handle(event))?;
@@ -1108,6 +1150,7 @@ mod tests {
                 ..crate::test_support::device_access()
             },
             requests,
+            cycles: Arc::default(),
         }
     }
 
@@ -1261,6 +1304,7 @@ mod tests {
                 ..crate::test_support::device_access()
             },
             requests,
+            cycles: Arc::default(),
         };
 
         executor.dispatch_to(
@@ -1294,6 +1338,7 @@ mod tests {
                 ..crate::test_support::device_access()
             },
             requests,
+            Arc::default(),
         )
         .expect("the button worker must start");
         let buttons = runtime.dispatcher().buttons;
@@ -1334,6 +1379,7 @@ mod tests {
                 ..crate::test_support::device_access()
             },
             requests,
+            cycles: Arc::default(),
         };
         let unavailable = || {
             ActionDispatchTarget::for_pointer(
@@ -1373,6 +1419,84 @@ mod tests {
 
         assert!(!held.start(&press, &Action::Copy));
         held.end(&press);
+    }
+
+    /// A resolved effect cycle takes the common press path in both
+    /// placements: a short binding cycles at key-down, and a long-press
+    /// binding cycles when its threshold fires. The key interception this
+    /// replaced bypassed the press timer, so a long press sharing the key
+    /// with a short cycle never ran.
+    #[test]
+    fn a_backlight_cycle_resolves_in_short_and_long_placements() {
+        let (_signal, device_io) = openlogi_hid::device_io_channel();
+        let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+        let cycles = Arc::new(CycleBacklightSink::default());
+        let resolved = Arc::new(Mutex::new(Vec::<ConfigKey>::new()));
+        cycles.register({
+            let resolved = Arc::clone(&resolved);
+            move |config_key| {
+                resolved
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(config_key.clone());
+                true
+            }
+        });
+        let wait_for = |resolved: &Mutex<Vec<ConfigKey>>, expected: usize| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while resolved.lock().unwrap().len() < expected && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut runtime = ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            DeviceAccess {
+                device_io,
+                ..crate::test_support::device_access()
+            },
+            requests,
+            Arc::clone(&cycles),
+        )
+        .expect("the button worker must start");
+        let buttons = runtime.dispatcher().buttons;
+        let keyboard = ConfigKey::legacy_model("keyboard");
+        let session = HidppSessionId::new(&keyboard);
+
+        // Short placement: the cycle resolves at key-down.
+        let short = Binding::Single(Action::CycleBacklightEffect);
+        buttons.try_hidpp_down(&session, ButtonId::Back, Some(&short), ActionDispatchTarget::capture());
+        wait_for(&resolved, 1);
+        assert_eq!(
+            resolved.lock().unwrap().as_slice(),
+            [keyboard.clone()],
+            "a short cycle resolves at key-down"
+        );
+        assert!(buttons.try_hidpp_up(&session, ButtonId::Back));
+
+        // Long placement: the cycle resolves when the threshold fires, not
+        // at key-down. `None` keeps the short action free of OS injection;
+        // the placement is what this pins.
+        resolved.lock().unwrap().clear();
+        let long = openlogi_core::binding::LongPressBinding::new(
+            Action::None,
+            Action::CycleBacklightEffect,
+        );
+        let held = Binding::LongPress(long);
+        buttons.try_hidpp_down(&session, ButtonId::Forward, Some(&held), ActionDispatchTarget::capture());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            resolved.lock().unwrap().is_empty(),
+            "a long-press cycle waits for its threshold"
+        );
+        wait_for(&resolved, 1);
+        assert_eq!(
+            resolved.lock().unwrap().as_slice(),
+            [keyboard],
+            "a long-press cycle resolves at its threshold"
+        );
+        assert!(buttons.try_hidpp_up(&session, ButtonId::Forward));
+        runtime.shutdown();
     }
 
     #[test]

@@ -137,6 +137,7 @@ impl InputServices {
             shared.pointer_speeds(),
             shared.device_access(),
             sender,
+            shared.backlight_cycles(),
         ) {
             Ok(runtime) => runtime,
             Err(e) => {
@@ -226,6 +227,7 @@ pub(crate) fn spawn_hidpp_watchers(
         shared.keyboard_access(),
         inputs.dispatcher.clone(),
         shared.backlight_order(),
+        &shared.backlight_cycles(),
         backlight_effects,
     );
     // Keypad LCD tiles go through the keyboard session's channel, like
