@@ -59,6 +59,7 @@ use objc2_core_video::{
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
 pub use crate::capture_types::{CaptureError, Frame};
+use crate::capture_types::{bgra_byte_len, strided_bgra_span};
 use crate::macos::formats::{self, FrameTiming, Selection};
 use crate::macos::video_media_type;
 use crate::{CameraAuthorization, StreamMode, StreamModes};
@@ -111,46 +112,48 @@ unsafe fn copy_frame(pixels: &CVPixelBuffer, target_width: Option<NonZeroU32>) -
     let bytes_per_row = CVPixelBufferGetBytesPerRow(pixels);
     let width = CVPixelBufferGetWidth(pixels);
     let height = CVPixelBufferGetHeight(pixels);
+    if base.is_null() {
+        return None;
+    }
+    let (src_row_bytes, _) = strided_bgra_span(width, height, bytes_per_row)?;
     let step = target_width.map_or(1, |target| width.div_ceil(target.get() as usize).max(1));
     let out_w = width / step;
     let out_h = height / step;
-    if base.is_null() || out_w == 0 || out_h == 0 {
-        return None;
-    }
-    let mut bgra = vec![0u8; out_w * out_h * 4];
+    let out_width = u32::try_from(out_w).ok()?;
+    let out_height = u32::try_from(out_h).ok()?;
+    let out_bytes = bgra_byte_len(out_width, out_height)?;
+    let mut bgra = vec![0u8; out_bytes];
     let dst = bgra.as_mut_ptr();
     for oy in 0..out_h {
-        // SAFETY: `oy * step < height`, so the row starts inside the buffer.
+        // SAFETY: `oy * step < height`, and `strided_bgra_span` verified that
+        // `(height - 1) * bytes_per_row + width * 4` fits in `isize`, so the
+        // row starts inside the locked buffer without overflow.
         let row = unsafe { base.add(oy * step * bytes_per_row) };
         if step == 1 {
             // Source is already BGRA (kCVPixelFormatType_32BGRA) — one memcpy
             // per row, skipping any driver row padding.
-            // SAFETY: a row holds at least `width * 4` bytes, `out_w == width`,
-            // and `bgra` holds `out_h` rows of `out_w * 4`.
+            // SAFETY: `strided_bgra_span` checked `bytes_per_row >= src_row_bytes`
+            // (`width * 4`), `out_w == width`, and `bgra` holds `out_h` rows of
+            // `src_row_bytes`.
             unsafe {
-                std::ptr::copy_nonoverlapping(row, dst.add(oy * out_w * 4), out_w * 4);
+                std::ptr::copy_nonoverlapping(row, dst.add(oy * src_row_bytes), src_row_bytes);
             }
         } else {
             for ox in 0..out_w {
                 let out = (oy * out_w + ox) * 4;
-                // SAFETY: `ox * step < width` and `out` is a whole pixel inside
-                // `bgra`.
+                // SAFETY: `ox * step < width`, `bytes_per_row >= width * 4`,
+                // and `out + 4 <= bgra.len()`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(row.add(ox * step * 4), dst.add(out), 4);
                 }
             }
         }
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "CoreVideo reports sensor-sized dimensions, divided down again by `step`"
-    )]
-    let frame = Frame {
-        width: out_w as u32,
-        height: out_h as u32,
+    Some(Frame {
+        width: out_width,
+        height: out_height,
         bgra,
-    };
-    Some(frame)
+    })
 }
 
 define_class!(
