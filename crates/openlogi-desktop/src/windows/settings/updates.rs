@@ -116,31 +116,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         _ => None,
     };
 
-    let busy = status.is_busy();
-
-    let action = {
-        let u = updater.clone();
-        match &status {
-            UpdateStatus::Available(_) => Button::new("update-install")
-                .outline()
-                .label(tr!("updates.download_install"))
-                .on_click(move |_, _, cx| {
-                    crate::platform::updater::download_update(&u, cx);
-                }),
-            UpdateStatus::Staged(_) => Button::new("update-restart")
-                .outline()
-                .label(tr!("updates.restart_to_update"))
-                .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::restart);
-                }),
-            _ => Button::new("update-check")
-                .outline()
-                .label(tr!("updates.check_for_updates_action"))
-                .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::check);
-                }),
-        }
-    };
+    let action = update_action(updater, &status, *cx.global::<Installation>());
 
     h_flex()
         .w_full()
@@ -183,7 +159,54 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                         ),
                 ),
         )
-        .child(div().flex_shrink_0().child(action.disabled(busy)))
+        .child(div().flex_shrink_0().child(action))
+}
+
+/// Waits while the probe may still find a portable copy, which gets the ZIP.
+fn update_action(
+    updater: &Entity<Updater>,
+    status: &UpdateStatus,
+    installation: Installation,
+) -> Button {
+    let u = updater.clone();
+    let waiting =
+        matches!(status, UpdateStatus::Available(_)) && installation == Installation::Detecting;
+    let action = match status {
+        UpdateStatus::Available(_)
+            if installation == Installation::Detected(InstallationSource::WindowsPortable) =>
+        {
+            Button::new("update-download-zip")
+                .outline()
+                .label(tr!("updates.download_zip"))
+                .debug_selector(|| "update-download-zip".into())
+                .on_click(move |_, _, cx| {
+                    let zip = u
+                        .read(cx)
+                        .available()
+                        .and_then(crate::platform::updater::portable_zip_url);
+                    cx.open_url(zip.as_deref().unwrap_or(RELEASES_URL));
+                })
+        }
+        UpdateStatus::Available(_) => Button::new("update-install")
+            .outline()
+            .label(tr!("updates.download_install"))
+            .on_click(move |_, _, cx| {
+                crate::platform::updater::download_update(&u, cx);
+            }),
+        UpdateStatus::Staged(_) => Button::new("update-restart")
+            .outline()
+            .label(tr!("updates.restart_to_update"))
+            .on_click(move |_, _, cx| {
+                u.update(cx, Updater::restart);
+            }),
+        _ => Button::new("update-check")
+            .outline()
+            .label(tr!("updates.check_for_updates_action"))
+            .on_click(move |_, _, cx| {
+                u.update(cx, Updater::check);
+            }),
+    };
+    action.disabled(status.is_busy() || waiting)
 }
 
 fn channel_label(channel: UpdateChannel) -> gpui::SharedString {
@@ -411,6 +434,51 @@ mod tests {
             assert_source_geometry(&mut visual);
         }
         rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn a_portable_copy_is_offered_the_zip_of_the_found_version(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let updater = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::default(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+            cx.set_global(Installation::Detected(InstallationSource::WindowsPortable));
+            let msi = "https://127.0.0.1:9/OpenLogi-v9.0.0-windows-x86_64.msi";
+            let updater = crate::platform::updater::offering("9.0.0", msi, cx);
+            cx.set_global(crate::platform::updater::SharedUpdater(updater.clone()));
+            updater.update(cx, Updater::check);
+            updater
+        });
+        cx.run_until_parked();
+        let handle = cx.open_window(gpui::size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::Updates, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let button = visual
+            .debug_bounds("update-download-zip")
+            .expect("a portable copy has a ZIP button");
+        visual.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(
+            visual.opened_url().as_deref(),
+            Some("https://127.0.0.1:9/OpenLogi-v9.0.0-windows-x86_64.zip")
+        );
+        visual.update(|_, cx| {
+            assert!(matches!(
+                updater.read(cx).status(),
+                UpdateStatus::Available(_)
+            ));
+        });
     }
 
     #[gpui::test]

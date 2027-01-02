@@ -67,6 +67,14 @@ keyboard on which OpenLogi binds no key; on a keyboard with bound keys, only the
 reset does. On Linux the reset leaves the diversion that the kernel itself puts
 on the Bluetooth Signature M650's Back and Forward.
 
+## Updating a portable Windows copy
+
+The portable ZIP checks for updates like an installed copy, but it does not
+update itself, also with `auto_install_updates` on. When it finds a newer
+version, Settings → Updates shows **Download ZIP**, which opens that version's
+ZIP in the browser. Quit OpenLogi and its tray icon, then extract the ZIP over
+the portable folder. Your settings stay in `%USERPROFILE%\.config\openlogi`.
+
 ## Keyboard backlight
 
 `openlogi backlight` reads and changes the white HID++ Backlight2 (`0x1982`)

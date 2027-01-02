@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "Služba na pozadí se restartovala. Zkuste pá
 [updates]
 check_for_updates_dialog = "Zkontrolovat aktualizace…"
 download_install = "Stáhnout a nainstalovat"
+download_zip = "Stáhnout ZIP"
 restart_to_update = "Restartovat a aktualizovat"
 checking_for_updates = "Kontrola aktualizací…"
 update_version_available = "Je dostupná verze %{version}."

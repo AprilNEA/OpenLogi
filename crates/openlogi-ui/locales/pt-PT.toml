@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "O serviço em segundo plano foi reiniciado. Te
 [updates]
 check_for_updates_dialog = "Procurar atualizações…"
 download_install = "Transferir e instalar"
+download_zip = "Transferir ZIP"
 restart_to_update = "Reiniciar para atualizar"
 checking_for_updates = "A procurar atualizações…"
 update_version_available = "A versão %{version} está disponível."

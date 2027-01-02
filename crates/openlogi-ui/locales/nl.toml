@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "De achtergrondservice is opnieuw gestart. Prob
 [updates]
 check_for_updates_dialog = "Controleer op updates…"
 download_install = "Downloaden en installeren"
+download_zip = "ZIP downloaden"
 restart_to_update = "Herstarten om bij te werken"
 checking_for_updates = "Controleren op updates…"
 update_version_available = "Versie %{version} is beschikbaar."

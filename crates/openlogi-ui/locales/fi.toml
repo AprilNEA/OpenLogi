@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "Taustapalvelu käynnistyi uudelleen. Yritä pa
 [updates]
 check_for_updates_dialog = "Tarkista päivitykset…"
 download_install = "Lataa ja asenna"
+download_zip = "Lataa ZIP"
 restart_to_update = "Käynnistä uudelleen päivittääksesi"
 checking_for_updates = "Tarkistetaan päivityksiä…"
 update_version_available = "Versio %{version} on saatavilla."
