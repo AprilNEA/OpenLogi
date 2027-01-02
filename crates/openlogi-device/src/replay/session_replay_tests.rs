@@ -131,6 +131,7 @@ async fn keyboard_capture_replay_takes_and_hands_back_the_g_key_row() {
             root_feature_lookup_exchange(0x8010, G_KEYS_FEATURE_INDEX, 0),
             root_feature_lookup_exchange(0x8020, 0, 0),
             root_feature_lookup_exchange(0x8030, 0, 0),
+            root_feature_lookup_exchange(0x8100, 0, 0),
             hidpp20_exchange(
                 hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 0, [0, 0, 0]),
                 hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 0, [5, 0, 0]),
@@ -186,6 +187,7 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
             root_feature_lookup_exchange(0x8010, G_KEYS_FEATURE_INDEX, 0),
             root_feature_lookup_exchange(0x8020, 0, 0),
             root_feature_lookup_exchange(0x8030, 0, 0),
+            root_feature_lookup_exchange(0x8100, 0, 0),
             hidpp20_exchange(
                 hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 0, [0, 0, 0]),
                 hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 0, [5, 0, 0]),
@@ -226,9 +228,10 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
 
     // Bounds the hand-back too: a session that ends before its wake lookup
     // would otherwise leave it waiting forever.
-    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(capture, hand_back)
-    })
+    let (outcome, ()) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        Box::pin(async { tokio::join!(capture, hand_back) }),
+    )
     .await
     .expect("a failed release ends the session without a shutdown request");
 

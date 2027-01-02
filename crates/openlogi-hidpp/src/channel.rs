@@ -234,6 +234,9 @@ impl RequestSwIds {
     }
 }
 
+/// The next [`HidppChannel::id`].
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Represents a HID communication channel supporting HID++.
 pub struct HidppChannel {
     /// Supported HID++ report widths.
@@ -244,6 +247,9 @@ pub struct HidppChannel {
 
     /// The product ID of the connected HID device.
     pub product_id: u16,
+
+    /// See [`Self::id`].
+    id: u64,
 
     raw_channel: Arc<dyn RawHidChannel>,
 
@@ -354,6 +360,7 @@ impl HidppChannel {
         });
 
         Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             report_support,
             vendor_id: raw_channel_rc.vendor_id(),
             product_id: raw_channel_rc.product_id(),
@@ -368,6 +375,13 @@ impl HidppChannel {
             read_thread_close: Some(close_sender),
             read_thread_hdl: Some(read_thread_hdl),
         })
+    }
+
+    /// A number no other channel of this process has or will have, to name
+    /// the connection after it closed.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Whether the underlying HID transport still reports a live connection.

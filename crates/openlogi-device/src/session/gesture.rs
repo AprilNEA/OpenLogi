@@ -57,7 +57,7 @@ pub use spy::{HostMode, OnboardTarget, SlotRoute};
 use super::capture_restore::ArmedReporting;
 pub use super::capture_restore::{
     CaptureChannelSlot, CaptureError, CaptureSessionFailure, CaptureSessionOutcome,
-    CaptureSessionStop, PendingCaptureRestore,
+    CaptureSessionStop, ModeMove, ModeMoves, PendingCaptureRestore,
 };
 use crate::reprog_controls::{self, ControlId, ReprogControlsV4};
 use crate::thumbwheel::{self, WheelResolution};
@@ -139,6 +139,11 @@ pub enum CapturedInput {
     /// onboard mode, which loads the stored profile's DPI, so the agent
     /// writes the saved one again.
     HostModeEntered,
+    /// The session moved a keyboard between onboard and host mode. Either
+    /// move drops the colour written before it: onboard mode starts the
+    /// stored effect and host mode shows nothing until the host writes
+    /// (measured on a G815), so the agent writes the saved colour again.
+    OnboardModeSet(ModeMove),
 }
 
 /// HID++-divertable standard buttons. A button is diverted per device only

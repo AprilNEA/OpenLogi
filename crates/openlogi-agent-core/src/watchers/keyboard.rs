@@ -216,7 +216,8 @@ fn dispatch_input(
         | CapturedInput::ButtonDiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
-        | CapturedInput::HostModeEntered => {}
+        | CapturedInput::HostModeEntered
+        | CapturedInput::OnboardModeSet(_) => {}
     }
 }
 
@@ -359,10 +360,12 @@ fn reconcile_published_session(
 }
 
 /// A restore on a keyboard that an exclusive operation holds stays owed. Returns
-/// the leases of the others.
+/// the leases of the others. No session is left to report the mode a retry moves
+/// the keyboard to, which it may do while another of its writes keeps failing.
 async fn retry_pending_restores(
     slots: &mut HashMap<DeviceRoute, KeyboardSlot>,
     access: &DeviceAccess,
+    dispatcher: &ActionDispatcher,
     now: tokio::time::Instant,
 ) -> Vec<SessionReceiverLease> {
     let mut leases = Vec::new();
@@ -390,6 +393,7 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
             continue;
         };
+        let moves = pending.token.mode_moves();
         if let CaptureSessionOutcome::RestorePending(token) =
             pending.token.retry(&access.registry).await
         {
@@ -397,6 +401,9 @@ async fn retry_pending_restores(
                 token,
                 retry_at: tokio::time::Instant::now() + RETRY_DELAY,
             });
+        }
+        if let Some(moved) = moves.and_then(|moves| moves.take()) {
+            dispatcher.onboard_mode_set(&route, moved);
         }
         if !recovery.is_empty() {
             slots.insert(route, KeyboardSlot::Recovering(recovery));
@@ -509,7 +516,8 @@ impl CaptureManager for KeyboardManagerState {
         // Keep the leases through successor spawning, so a due retry hands its
         // receiver access straight to the re-armed session. A keyboard's
         // restore stays on its own route.
-        let _restored = retry_pending_restores(&mut self.slots, &channels.access, now).await;
+        let _restored =
+            retry_pending_restores(&mut self.slots, &channels.access, &self.dispatcher, now).await;
 
         for (target, dispatch) in wanted {
             if self
@@ -579,6 +587,10 @@ impl CaptureManager for KeyboardManagerState {
                     );
                     return false;
                 };
+                if let CapturedInput::OnboardModeSet(moved) = input.input {
+                    self.dispatcher.onboard_mode_set(route, moved);
+                    return false;
+                }
                 let dispatch = running.dispatch();
                 match self.profiles.resolve(
                     route,

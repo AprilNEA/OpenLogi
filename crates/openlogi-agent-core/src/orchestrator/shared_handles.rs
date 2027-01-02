@@ -3,14 +3,14 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, Lighting};
 use openlogi_core::device::UnitId;
 use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, DpiTarget, EasySwitchHosts,
-    FnLockState, ForceSensingInfo, HidppOperation, PointerSpeed, ReportRate, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    FnLockState, ForceSensingInfo, HidppOperation, ModeMove, PointerSpeed, ReportRate,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use tracing::warn;
 
@@ -98,6 +98,7 @@ pub struct SharedHandles {
 pub(super) struct WriteOrders {
     pub(super) fn_lock: WriteOrder,
     pub(super) report_rate: WriteOrder,
+    pub(super) lighting: WriteOrder,
     /// Shared by the reconnect reapply and the pushes after a config reload or a
     /// change to the published software reversal.
     pub(super) wheel: WriteOrder,
@@ -218,6 +219,42 @@ impl SharedHandles {
     #[must_use]
     pub fn keyboard_device(&self, route: &DeviceRoute) -> DeviceOp {
         self.keyboard_access().op(route).confirming(self.reaching)
+    }
+
+    /// A newer lighting write for the device supersedes this one
+    /// ([`WriteError::WriteSuperseded`]).
+    pub fn set_lighting(
+        &self,
+        route: &DeviceRoute,
+        lighting: &Lighting,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.device(route)
+            .lighting(lighting, self.write_orders.lighting.request(route), None)
+    }
+
+    /// [`Self::set_lighting`] without waiting, for the mode move `moved` if it
+    /// answers one.
+    pub(super) fn set_lighting_in_background(
+        &self,
+        route: &DeviceRoute,
+        lighting: &Lighting,
+        moved: Option<ModeMove>,
+    ) {
+        crate::hardware::set_lighting_in_background(
+            self.device(route),
+            lighting,
+            self.write_orders.lighting.request(route),
+            moved,
+        );
+    }
+
+    /// Supersedes every lighting write to the device that is not done yet.
+    pub(super) fn hand_back_lighting_in_background(&self, route: &DeviceRoute, moved: ModeMove) {
+        crate::hardware::hand_back_lighting_in_background(
+            self.device(route),
+            self.write_orders.lighting.request(route),
+            moved,
+        );
     }
 
     /// The agent calls this once on a terminal exit, while inventory still

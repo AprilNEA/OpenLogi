@@ -95,6 +95,11 @@ impl<P> PendingRestore<P> {
     pub fn route(&self) -> &DeviceRoute {
         &self.route
     }
+
+    /// What the next retry writes.
+    pub(crate) fn plan(&self) -> &P {
+        &self.plan
+    }
 }
 
 impl<P: RestorePlan> PendingRestore<P> {

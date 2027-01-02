@@ -6,7 +6,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use futures_lite::future::poll_once;
 use hidpp::channel::{ChannelError, HidppChannel};
@@ -14,12 +14,14 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
+use hidpp::feature::onboard_profiles::{OnboardMode, OnboardProfilesFeature};
 use hidpp::feature::root::RootFeature;
 use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
 use hidpp::protocol::{
     DeviceIndex,
     v20::{FeatureIndex, Hidpp20Error},
 };
+use openlogi_core::hid::OnboardMode as ReportedMode;
 use thiserror::Error;
 
 use super::capture::ReportingChangeStream;
@@ -376,16 +378,146 @@ impl HiResWheelRestore {
     }
 }
 
-/// Teardown hands the whole row back: the `0x8010` feature has no per-key
+/// A session takes and hands back the whole row: the `0x8010` feature has no per-key
 /// state to restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GKeysRestore {
+///
+/// A row taken in onboard mode reports its keys and still runs their onboard
+/// actions, and the M keys and MR report nothing (measured on a G815). So on
+/// a keyboard with `0x8100` the row is taken in host mode, and handed back in
+/// onboard mode: host mode a session finds is another program's or a crashed
+/// session's, and left there the G-keys would run nothing.
+#[derive(Clone, Debug)]
+pub(crate) struct GKeyRow {
     feature_index: FeatureIndex,
+    onboard_index: Option<FeatureIndex>,
+    moves: ModeMoves,
 }
 
-impl GKeysRestore {
-    pub(crate) fn new(feature_index: FeatureIndex) -> Self {
-        Self { feature_index }
+/// The last mode a keyboard's G-key row moved it to, until someone reports it
+/// ([`CapturedInput::OnboardModeSet`](super::gesture::CapturedInput::OnboardModeSet)).
+/// Every row write of one session shares it, also one that outlives the
+/// session in a restore token, because a mode write lands or fails apart from
+/// the writes around it.
+#[derive(Clone, Debug, Default)]
+pub struct ModeMoves(Arc<Mutex<Option<ModeMove>>>);
+
+/// A landed move of a keyboard to `mode`, and the connection it was written
+/// through. Another connection on the same route is another keyboard, or the
+/// same one after a replug, and did not move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeMove {
+    /// The mode the keyboard is in now.
+    pub mode: ReportedMode,
+    /// The [`HidppChannel::id`] of the connection.
+    connection: u64,
+}
+
+impl ModeMove {
+    /// A move to `mode` written through `channel`.
+    #[must_use]
+    pub fn through(channel: &SharedChannel, mode: ReportedMode) -> Self {
+        Self::written(channel.channel(), mode)
+    }
+
+    fn written(channel: &HidppChannel, mode: ReportedMode) -> Self {
+        Self {
+            mode,
+            connection: channel.id(),
+        }
+    }
+
+    /// Whether `channel` is the connection the move was written through.
+    #[must_use]
+    pub fn is_through(self, channel: &SharedChannel) -> bool {
+        self.connection == channel.channel().id()
+    }
+}
+
+impl ModeMoves {
+    /// The unreported move, which is reported from now on.
+    #[must_use]
+    pub fn take(&self) -> Option<ModeMove> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn landed(&self, moved: ModeMove) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(moved);
+    }
+}
+
+impl GKeyRow {
+    pub(crate) fn new(
+        feature_index: FeatureIndex,
+        onboard_index: Option<FeatureIndex>,
+        moves: ModeMoves,
+    ) -> Self {
+        Self {
+            feature_index,
+            onboard_index,
+            moves,
+        }
+    }
+
+    /// Take the row, entering host mode first so no key runs both ways.
+    pub(crate) async fn take(
+        &self,
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> Result<(), Hidpp20Error> {
+        self.set_mode(channel, device_index, ReportedMode::Host)
+            .await?;
+        GamingGKeysFeature::new(Arc::clone(channel), device_index, self.feature_index)
+            .take_row()
+            .await
+    }
+
+    /// Hand the row back and return to onboard mode. The two writes are
+    /// independent, because a failed one must not strand the other.
+    pub(crate) async fn release(
+        &self,
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> Result<(), Hidpp20Error> {
+        let released = self.release_row(channel, device_index).await;
+        released.and(self.leave_host_mode(channel, device_index).await)
+    }
+
+    async fn release_row(
+        &self,
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> Result<(), Hidpp20Error> {
+        GamingGKeysFeature::new(Arc::clone(channel), device_index, self.feature_index)
+            .release_row()
+            .await
+    }
+
+    async fn leave_host_mode(
+        &self,
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> Result<(), Hidpp20Error> {
+        self.set_mode(channel, device_index, ReportedMode::Onboard)
+            .await
+    }
+
+    async fn set_mode(
+        &self,
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        mode: ReportedMode,
+    ) -> Result<(), Hidpp20Error> {
+        let Some(index) = self.onboard_index else {
+            return Ok(());
+        };
+        OnboardProfilesFeature::new(Arc::clone(channel), device_index, index)
+            .set_mode(match mode {
+                ReportedMode::Onboard => OnboardMode::Onboard,
+                ReportedMode::Host => OnboardMode::Host,
+            })
+            .await?;
+        self.moves.landed(ModeMove::written(channel, mode));
+        Ok(())
     }
 }
 
@@ -407,7 +539,7 @@ pub struct CaptureRestorePlan {
     pub(crate) thumb: Option<ThumbwheelRestore>,
     pub(crate) main_wheel: Option<HiResWheelRestore>,
     pub(crate) host: Option<HostRestore>,
-    pub(crate) g_keys: Option<GKeysRestore>,
+    pub(crate) g_keys: Option<GKeyRow>,
 }
 
 impl fmt::Debug for CaptureRestorePlan {
@@ -494,9 +626,14 @@ impl RestorePlan for CaptureRestorePlan {
         if !registry.is_current(current) {
             return false;
         }
-        if let Some(g_keys) = self.g_keys {
-            let feature = GamingGKeysFeature::new(channel, device_index, g_keys.feature_index);
-            restored &= restore_result(feature.release_row().await, "G-key row");
+        if let Some(g_keys) = &self.g_keys {
+            let released = g_keys.release_row(&channel, device_index).await;
+            restored &= restore_result(released, "G-key row");
+            if !registry.is_current(current) {
+                return false;
+            }
+            let left = g_keys.leave_host_mode(&channel, device_index).await;
+            restored &= restore_result(left, "G-key row mode");
         }
         restored
     }
@@ -525,6 +662,14 @@ impl PendingCaptureRestore {
                 g_keys: None,
             },
         )
+    }
+
+    /// Where a retry of this restore notes that it moved a keyboard back to
+    /// onboard mode, even when another of its writes fails. `None` when it
+    /// moves none.
+    #[must_use]
+    pub fn mode_moves(&self) -> Option<ModeMoves> {
+        self.plan().g_keys.as_ref().map(|row| row.moves.clone())
     }
 
     pub(crate) fn new(retired: &SharedChannel, plan: CaptureRestorePlan) -> Option<Self> {

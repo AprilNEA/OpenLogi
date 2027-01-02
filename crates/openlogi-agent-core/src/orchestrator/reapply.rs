@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use openlogi_core::config::{Config, ConfigKey};
+use openlogi_core::config::{Config, ConfigKey, Lighting};
 use openlogi_core::device_order::DeviceStableId;
-use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
+use openlogi_core::hid::OnboardMode;
+use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs, ModeMove};
 use tracing::debug;
 
 use crate::hardware::{VolatileMouseSettings, write_pointer_speed_in_background};
@@ -41,6 +42,16 @@ pub(super) enum ForcedReapply {
     /// Also rearms every online capture, which may have lost its volatile
     /// diversion.
     ResumePending,
+}
+
+/// What a keyboard's lighting is owed after it moved between onboard and host
+/// mode.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AfterMode {
+    /// Write this colour, which the move dropped.
+    Paint(Lighting),
+    /// Leave the keys to the firmware.
+    HandBack,
 }
 
 impl ForcedReapply {
@@ -248,6 +259,61 @@ impl Orchestrator {
         self.reapply.forced = self.reapply.forced.device_reconnected();
     }
 
+    /// The keyboard at `route` moved to another mode: write the colour it lost.
+    /// A move made before the keyboard was replaced is ignored before it takes
+    /// a place among the lighting writes, where it would supersede one of the
+    /// replacement's own.
+    pub fn onboard_mode_set(&self, route: &DeviceRoute, moved: ModeMove) {
+        let current = self.shared.channel_registry.lookup(route);
+        if !current.is_some_and(|channel| moved.is_through(&channel)) {
+            debug!(%route, mode = ?moved.mode, "mode move of a keyboard that is gone — ignored");
+            return;
+        }
+        match self.lighting_after_mode(route, moved.mode) {
+            Some(AfterMode::Paint(lighting)) => {
+                self.shared
+                    .set_lighting_in_background(route, &lighting, Some(moved));
+            }
+            Some(AfterMode::HandBack) => {
+                self.shared.hand_back_lighting_in_background(route, moved);
+            }
+            None => {}
+        }
+    }
+
+    /// A keyboard with no saved colour would stay dark in host mode, so it gets what the Lighting
+    /// tab shows. In onboard mode its stored effect runs, as it does on a
+    /// disabled keyboard, and a host-mode colour still on its way must not
+    /// cover it: the hand-back supersedes the write, or clears it if it was
+    /// faster.
+    ///
+    /// `online` is not asked: the keyboard has just taken the mode write, and
+    /// the inventory that lists it as back can arrive later. The reconnect
+    /// reapply that follows paints only a saved colour.
+    pub(super) fn lighting_after_mode(
+        &self,
+        route: &DeviceRoute,
+        mode: OnboardMode,
+    ) -> Option<AfterMode> {
+        let dev = self
+            .devices
+            .iter()
+            .find(|dev| dev.route.as_ref() == Some(route))
+            .filter(|dev| dev.capabilities.is_some_and(|c| c.lighting))?;
+        let enabled = self.config.device(&dev.config_key).enabled;
+        let saved = self
+            .config
+            .devices
+            .get(dev.config_key.as_str())
+            .filter(|_| enabled)
+            .and_then(|device| device.effective_lighting(&stable_id(dev).route_key()));
+        match (saved, mode) {
+            (Some(lighting), _) => Some(AfterMode::Paint(lighting.clone())),
+            (None, OnboardMode::Host) => enabled.then(|| AfterMode::Paint(Lighting::default())),
+            (None, OnboardMode::Onboard) => Some(AfterMode::HandBack),
+        }
+    }
+
     /// Mouse settings share the channel inventory publishes so concurrent
     /// multi-open of the same receiver cannot cross-talk (#485); lighting stays a
     /// separate path (keyboards / different feature).
@@ -316,7 +382,8 @@ impl Orchestrator {
         // whose firmware powers its lighting back on would otherwise ignore the
         // user's "off" after every reconnect.
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
-            crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
+            self.shared
+                .set_lighting_in_background(&route, lighting, None);
         }
         if let Some(fn_lock) = configured_fn_lock(&self.config, dev) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
