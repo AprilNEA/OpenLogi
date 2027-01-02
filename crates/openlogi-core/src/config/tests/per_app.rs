@@ -439,3 +439,461 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     let reloaded = Config::load_from_path(&path).expect("saved config loads");
     assert_eq!(reloaded.apps, config.apps);
 }
+
+#[test]
+fn a_schema_11_single_action_profile_loads_and_saves_as_a_bare_action() {
+    let config = load(
+        "schema_version = 11\n[devices.mouse.per_app_bindings.\"com.example.editor\"]\nBack = \"Undo\"\n",
+    )
+    .expect("a schema 11 per-app action must load");
+    assert_eq!(
+        config
+            .device(&ConfigKey::legacy_model("mouse"))
+            .per_app_overrides(&"com.example.editor".into()),
+        Some(&BTreeMap::from([(
+            ButtonId::Back,
+            Binding::Single(Action::Undo)
+        )]))
+    );
+    let saved = toml::to_string(&config).expect("serialize");
+    assert!(saved.contains("Back = \"Undo\""), "{saved}");
+    assert!(!saved.contains("per_app_disabled_gestures"), "{saved}");
+}
+
+#[test]
+fn an_app_gesture_map_survives_single_mode_and_inherit_drops_it() {
+    let (device, app, button) = ("2b042", "com.example.Editor", ButtonId::GestureButton);
+    let mut cfg = Config::default();
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_gesture_direction(button, GestureDirection::Up, Action::Copy);
+    });
+    let global = cfg.effective_bindings(&ConfigKey::legacy_model(device), None);
+
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model(device),
+        &app.into(),
+        button,
+        GestureDirection::Click,
+        Action::Paste,
+    );
+    let custom = cfg.effective_bindings(
+        &ConfigKey::legacy_model(device),
+        Some(AppContext::Profile(&app.into())),
+    );
+    let Binding::Gesture(map) = &custom[&button] else {
+        panic!("the first direction edit must snapshot the inherited map");
+    };
+    assert_eq!(map[&GestureDirection::Up], Action::Copy);
+    assert_eq!(map[&GestureDirection::Click], Action::Paste);
+    assert_eq!(
+        cfg.effective_bindings(&ConfigKey::legacy_model(device), None),
+        global
+    );
+
+    cfg.disable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        )[&button],
+        Binding::Single(Action::Paste)
+    );
+    assert_eq!(
+        cfg.devices[device].per_app_disabled_gestures[app][&button],
+        *map
+    );
+    // A stale direction edit does not promote the single action.
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model(device),
+        &app.into(),
+        button,
+        GestureDirection::Down,
+        Action::Undo,
+    );
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        )[&button],
+        Binding::Single(Action::Paste)
+    );
+
+    cfg.enable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        ),
+        custom
+    );
+    assert!(cfg.devices[device].per_app_disabled_gestures.is_empty());
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&"com.example.Other".into()))
+        ),
+        global
+    );
+
+    cfg.disable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_per_app_binding(&app.into(), button, None);
+    });
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        ),
+        global
+    );
+    assert!(cfg.devices[device].per_app_bindings.is_empty());
+    assert!(cfg.devices[device].per_app_disabled_gestures.is_empty());
+    assert_eq!(
+        cfg.effective_bindings(&ConfigKey::legacy_model(device), None),
+        global
+    );
+}
+
+#[test]
+fn choosing_a_single_action_stashes_the_app_gesture_map() {
+    let (device, app, button) = ("2b042", "com.example.Editor", ButtonId::Back);
+    let mut cfg = Config::default();
+    cfg.enable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+    let Binding::Gesture(map) = cfg.effective_bindings(
+        &ConfigKey::legacy_model(device),
+        Some(AppContext::Profile(&app.into())),
+    )[&button]
+        .clone()
+    else {
+        panic!("enabling must promote the inherited single action");
+    };
+    assert_eq!(map[&GestureDirection::Click], default_binding(button));
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model(device))
+            .is_gesture_mode(button),
+        "global stays single"
+    );
+
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_per_app_binding(&app.into(), button, Some(Action::Copy));
+    });
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        )[&button],
+        Binding::Single(Action::Copy)
+    );
+    cfg.enable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&app.into()))
+        )[&button],
+        Binding::Gesture(map)
+    );
+}
+
+#[test]
+fn app_gesture_maps_and_their_stash_survive_a_save() {
+    let mut cfg = Config::default();
+    cfg.edit_device(&ConfigKey::legacy_model("unit:12345678"), |d| {
+        d.bindings.insert(
+            ButtonId::HapticPanel,
+            Binding::Single(Action::ShowActionsRing),
+        )
+    });
+    cfg.enable_per_app_gestures(
+        &ConfigKey::legacy_model("unit:12345678"),
+        &"com.example.App".into(),
+        ButtonId::HapticPanel,
+    );
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model("unit:12345678"),
+        &"com.example.App".into(),
+        ButtonId::HapticPanel,
+        GestureDirection::Up,
+        Action::Copy,
+    );
+    cfg.enable_per_app_gestures(
+        &ConfigKey::legacy_model("unit:12345678"),
+        &"com.example.App".into(),
+        ButtonId::Back,
+    );
+    cfg.disable_per_app_gestures(
+        &ConfigKey::legacy_model("unit:12345678"),
+        &"com.example.App".into(),
+        ButtonId::Back,
+    );
+
+    let reread = write_and_read(&cfg);
+    let (before, after) = (
+        &cfg.devices["unit:12345678"],
+        &reread.devices["unit:12345678"],
+    );
+    assert_eq!(after.per_app_bindings, before.per_app_bindings);
+    assert_eq!(
+        after.per_app_disabled_gestures,
+        before.per_app_disabled_gestures
+    );
+    assert_eq!(after.bindings, before.bindings);
+    assert!(after.per_app_disabled_gestures["com.example.App"].contains_key(&ButtonId::Back));
+}
+
+#[test]
+fn an_alias_gesture_profile_resolves_and_a_platform_profile_still_wins() {
+    let config = load(&on_this_platform(
+        r#"schema_version = 14
+[devices.mouse.per_app_bindings."app:chrome".GestureButton]
+Left = "PrevTab"
+Right = "NextTab"
+Click = "MissionControl"
+[devices.mouse.per_app_bindings."com.example.chromebeta"]
+GestureButton = "Copy"
+[apps.chrome]
+PLATFORM = ["com.example.chrome", "com.example.chromebeta"]
+"#,
+    ))
+    .expect("an alias gesture profile must load");
+    let Binding::Gesture(map) = &config.effective_bindings(
+        &ConfigKey::legacy_model("mouse"),
+        Some(AppContext::Profile(&"com.example.chrome".into())),
+    )[&ButtonId::GestureButton] else {
+        panic!("the alias profile's gesture map must dispatch");
+    };
+    assert_eq!(map[&GestureDirection::Left], Action::PrevTab);
+    assert_eq!(
+        config.effective_bindings(
+            &ConfigKey::legacy_model("mouse"),
+            Some(AppContext::Profile(&"com.example.chromebeta".into()))
+        )[&ButtonId::GestureButton],
+        Binding::Single(Action::Copy)
+    );
+}
+
+#[test]
+fn an_exact_gesture_profile_wins_over_an_executable_fallback() {
+    let mut cfg = Config::default();
+    let exact = r"c:\apps\code_1\code.exe";
+    let button = ButtonId::GestureButton;
+    cfg.edit_device(&ConfigKey::legacy_model("device"), |d| {
+        d.set_per_app_binding(&"exe:code.exe".into(), button, Some(Action::Copy));
+    });
+    cfg.enable_per_app_gestures(&ConfigKey::legacy_model("device"), &exact.into(), button);
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model("device"),
+        &exact.into(),
+        button,
+        GestureDirection::Up,
+        Action::Undo,
+    );
+
+    let Binding::Gesture(directions) = &cfg.effective_bindings(
+        &ConfigKey::legacy_model("device"),
+        Some(AppContext::Profile(&exact.into())),
+    )[&button] else {
+        panic!("the exact profile's gesture map must win");
+    };
+    assert_eq!(directions[&GestureDirection::Up], Action::Undo);
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model("device"),
+            Some(AppContext::Profile(&r"c:\apps\code_2\code.exe".into()))
+        )[&button],
+        Binding::Single(Action::Copy)
+    );
+}
+
+#[test]
+fn a_stash_for_an_undefined_alias_fails_to_load() {
+    let source = "schema_version = 14\n[devices.mouse.per_app_disabled_gestures.\"app:editr\".Back]\nUp = \"Copy\"\n[apps.editor]\nlinux = \"editor\"\n";
+    assert_matches!(
+        load(source).expect_err("a misspelled alias in the stash must not load"),
+        ConfigError::UndefinedAppAlias { device, key, .. }
+            if device == "mouse" && key == "app:editr"
+    );
+}
+
+#[test]
+fn removing_an_app_profile_drops_its_stash() {
+    let mut cfg = Config::default();
+    cfg.enable_per_app_gestures(
+        &ConfigKey::legacy_model("mouse"),
+        &"com.example.App".into(),
+        ButtonId::Back,
+    );
+    cfg.disable_per_app_gestures(
+        &ConfigKey::legacy_model("mouse"),
+        &"com.example.App".into(),
+        ButtonId::Back,
+    );
+    assert!(cfg.edit_device(&ConfigKey::legacy_model("mouse"), |d| {
+        d.remove_app_profile(&"com.example.App".into())
+    }));
+    assert!(cfg.devices["mouse"].per_app_bindings.is_empty());
+    assert!(cfg.devices["mouse"].per_app_disabled_gestures.is_empty());
+}
+
+#[test]
+fn an_app_direction_edit_changes_only_that_direction_of_a_sparse_map() {
+    let mut cfg = Config::default();
+    let sparse = BTreeMap::from([
+        (GestureDirection::Click, Action::Copy),
+        (GestureDirection::Up, Action::Undo),
+    ]);
+    cfg.edit_device(&ConfigKey::legacy_model("mouse"), |d| {
+        d.bindings
+            .insert(ButtonId::Back, Binding::Gesture(sparse.clone()))
+    });
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model("mouse"),
+        &"com.example.App".into(),
+        ButtonId::Back,
+        GestureDirection::Up,
+        Action::Redo,
+    );
+    let mut expected = sparse;
+    expected.insert(GestureDirection::Up, Action::Redo);
+    assert_eq!(
+        cfg.device(&ConfigKey::legacy_model("mouse"))
+            .per_app_overrides(&"com.example.App".into())
+            .unwrap()[&ButtonId::Back],
+        Binding::Gesture(expected)
+    );
+}
+
+/// A HID++ gesture source fills a sparse map's click with the gesture default,
+/// not the button's single-action default. An app's first edit of another
+/// direction, and turning its gestures off, must keep that click.
+#[test]
+fn sparse_hidpp_click_survives_app_direction_edit() {
+    let (device, app) = ("mouse", "com.example.App");
+    for button in ButtonId::ALL
+        .into_iter()
+        .filter(|button| button.is_hidpp_gesture_source())
+    {
+        let mut cfg = Config::default();
+        cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+            d.bindings.insert(
+                button,
+                Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::Copy)])),
+            )
+        });
+        let shown = |cfg: &Config| {
+            crate::bindings::hidpp_gesture_maps_for(
+                cfg,
+                Some(&ConfigKey::legacy_model(device)),
+                Some(AppContext::Profile(&app.into())),
+            )[&button]
+                .clone()
+        };
+        let mut expected = shown(&cfg);
+        let click = expected[&GestureDirection::Click].clone();
+
+        let mut turned_off = cfg.clone();
+        turned_off.disable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+        assert_eq!(
+            turned_off.effective_bindings(
+                &ConfigKey::legacy_model(device),
+                Some(AppContext::Profile(&app.into()))
+            )[&button],
+            Binding::Single(click.clone()),
+            "{button:?}: turning inherited gestures off keeps their click"
+        );
+
+        cfg.set_per_app_gesture_direction(
+            &ConfigKey::legacy_model(device),
+            &app.into(),
+            button,
+            GestureDirection::Up,
+            Action::Paste,
+        );
+        expected.insert(GestureDirection::Up, Action::Paste);
+        assert_eq!(shown(&cfg), expected, "{button:?}: only Up changes");
+
+        cfg.disable_per_app_gestures(&ConfigKey::legacy_model(device), &app.into(), button);
+        assert_eq!(
+            cfg.effective_bindings(
+                &ConfigKey::legacy_model(device),
+                Some(AppContext::Profile(&app.into()))
+            )[&button],
+            Binding::Single(click),
+            "{button:?}: turning the app's own gestures off keeps the click"
+        );
+    }
+}
+
+/// After an exact profile is reset, its editor shows the `exe:` profile it
+/// now falls back to; the next edit must start from that map, not Default.
+#[test]
+fn an_edit_after_resetting_an_exact_profile_starts_from_its_fallback() {
+    let (device, exact, button) = ("mouse", r"c:\apps\code_1\code.exe", ButtonId::Back);
+    let fallback_map = BTreeMap::from([
+        (GestureDirection::Click, Action::Copy),
+        (GestureDirection::Left, Action::Undo),
+    ]);
+    let mut cfg = Config::default();
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.bindings
+            .insert(button, Binding::Single(Action::BrowserBack))
+    });
+    cfg.devices
+        .get_mut(device)
+        .unwrap()
+        .per_app_bindings
+        .insert(
+            "exe:code.exe".into(),
+            BTreeMap::from([(button, Binding::Gesture(fallback_map.clone()))]),
+        );
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_per_app_binding(&exact.into(), button, Some(Action::Paste));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_per_app_binding(&exact.into(), button, None);
+    });
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&exact.into()))
+        )[&button],
+        Binding::Gesture(fallback_map.clone()),
+        "the reset exact profile shows its fallback"
+    );
+
+    cfg.set_per_app_gesture_direction(
+        &ConfigKey::legacy_model(device),
+        &exact.into(),
+        button,
+        GestureDirection::Up,
+        Action::Redo,
+    );
+    let mut expected = fallback_map.clone();
+    expected.insert(GestureDirection::Up, Action::Redo);
+    assert_eq!(
+        cfg.device(&ConfigKey::legacy_model(device))
+            .per_app_overrides(&exact.into())
+            .unwrap()[&button],
+        Binding::Gesture(expected)
+    );
+
+    cfg.edit_device(&ConfigKey::legacy_model(device), |d| {
+        d.set_per_app_binding(&exact.into(), button, None);
+    });
+    cfg.disable_per_app_gestures(&ConfigKey::legacy_model(device), &exact.into(), button);
+    assert_eq!(
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model(device),
+            Some(AppContext::Profile(&exact.into()))
+        )[&button],
+        Binding::Single(Action::Copy),
+        "turning the shown gestures off keeps their click"
+    );
+    assert_eq!(
+        cfg.devices[device].per_app_disabled_gestures[exact][&button],
+        fallback_map
+    );
+    assert_eq!(
+        cfg.effective_bindings(&ConfigKey::legacy_model(device), None)[&button],
+        Binding::Single(Action::BrowserBack)
+    );
+}

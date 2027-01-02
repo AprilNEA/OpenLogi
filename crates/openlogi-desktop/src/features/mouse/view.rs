@@ -1,4 +1,5 @@
 use crate::ui::theme::FocusRingStyle as _;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection, HeldDrag};
+use openlogi_core::binding::{Action, Binding, ButtonId, GamingLayout, GestureDirection, HeldDrag};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -108,7 +109,8 @@ struct MouseWorkspaceData<'a> {
     wheel_hold: &'a BTreeSet<ButtonId>,
     drag_hold: &'a BTreeMap<ButtonId, HeldDrag>,
     editing_app: Option<String>,
-    overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    layer: BindingLayer,
+    overridden: Option<Cow<'a, BTreeMap<ButtonId, Binding>>>,
     extra_actions: &'static [Action],
     hidden_actions: &'static [Action],
 }
@@ -151,6 +153,7 @@ impl<'a> MouseWorkspaceData<'a> {
             } else {
                 state.editing_app().map(|app| profile_name(state, app))
             },
+            layer: state.binding_layer(),
             overridden: state.editing_app_overrides(),
             extra_actions: held_actions(
                 state.current_gaming_layout().is_some()
@@ -187,6 +190,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: &NO_WHEEL_HOLD,
             drag_hold: &NO_DRAG_HOLD,
             editing_app: None,
+            layer: BindingLayer::Normal,
             overridden: None,
             extra_actions: &[],
             hidden_actions: &[],
@@ -549,13 +553,21 @@ impl Render for MouseModelView {
             wheel_hold,
             drag_hold,
             editing_app,
+            layer,
             overridden,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
 
-        let (gesture_buttons, shown_drags) =
-            callout_held_modes(gesture_maps, drag_hold, editing_app.is_some(), overridden);
+        let overridden = overridden.as_deref();
+
+        let (gesture_buttons, shown_drags) = callout_held_modes(
+            gesture_maps,
+            drag_hold,
+            editing_app.is_some(),
+            layer,
+            overridden,
+        );
 
         let value = |control| {
             binding_label_for_control(control, bindings, &gesture_buttons, &shown_drags).text
@@ -621,6 +633,7 @@ impl Render for MouseModelView {
                 wheel_hold,
                 drag_hold,
                 editing_app: editing_app.as_deref(),
+                layer,
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                 extra_actions,

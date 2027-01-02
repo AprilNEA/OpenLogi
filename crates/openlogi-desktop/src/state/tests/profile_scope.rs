@@ -175,7 +175,7 @@ fn resetting_profiles_restores_inheritance_without_closing_the_editors() {
             .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
             .per_app_overrides(&chrome.into())
             .unwrap()[&ButtonId::Back],
-        Action::Paste
+        Binding::Single(Action::Paste)
     );
 
     let _ =

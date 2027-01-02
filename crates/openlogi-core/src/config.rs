@@ -93,9 +93,13 @@ const fn is_false(value: &bool) -> bool {
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
-pub const SCHEMA_VERSION: u32 = 13;
+/// v14 makes `per_app_bindings` values full
+/// [`Binding`](crate::binding::Binding)s, so an application profile can give a
+/// button its own gesture direction map, and adds the never-dispatched
+/// `per_app_disabled_gestures` stash those maps return from when gesture mode
+/// is turned back on. A single action still serializes as the bare [`Action`]
+/// older files hold.
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// An exact configuration entry key, distinct from a model or live inventory identifier.
 /// Deserialization preserves every released spelling, including legacy keys.

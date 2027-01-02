@@ -236,11 +236,19 @@ pub struct DeviceConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Keyed by the application identifier defined by
-    /// [`ForegroundApp::id`](crate::app::ForegroundApp::id). Deliberately
-    /// `Action`-valued (not `Binding`): a per-app override replaces the whole
-    /// button with one action, never a per-direction gesture overlay.
+    /// [`ForegroundApp::id`](crate::app::ForegroundApp::id). Each override
+    /// replaces the whole button with a [`Binding`] of any shape; a
+    /// [`Binding::Single`] serializes as the bare [`Action`] that schema 13 and
+    /// older stored here.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Binding>>,
+    /// The per-app counterpart of `disabled_gestures`: direction maps of
+    /// overrides whose gesture mode is currently OFF. Never dispatched: the
+    /// runtime reads only `per_app_bindings`, where a demoted button is a
+    /// [`Binding::Single`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_disabled_gestures:
+        BTreeMap<AppProfileKey, BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -453,6 +461,7 @@ impl Default for DeviceConfig {
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
+            per_app_disabled_gestures: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
             dpi: None,
@@ -575,7 +584,10 @@ struct RawDeviceConfig {
     #[serde(default)]
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
+    per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Binding>>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
+    per_app_disabled_gestures:
+        BTreeMap<AppProfileKey, BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -676,6 +688,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
+            per_app_disabled_gestures: raw.per_app_disabled_gestures,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,

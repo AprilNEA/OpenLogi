@@ -264,7 +264,9 @@ pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
         return None;
     }
     let editing_app = state.editing_app().map(|app| profile_name(state, app));
-    let override_count = state.editing_app_overrides().map_or(0, BTreeMap::len);
+    let override_count = state
+        .editing_app_overrides()
+        .map_or(0, |overrides| overrides.len());
     let summary = editing_app.as_deref().map_or_else(
         || tr!("profiles.default_bindings_description"),
         |app| app_profile_summary(app, override_count),

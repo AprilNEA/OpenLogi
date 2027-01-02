@@ -267,6 +267,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         bindings,
         disabled_gestures,
         per_app_bindings,
+        per_app_disabled_gestures,
         action_ring,
         dpi_presets,
         dpi,
@@ -321,6 +322,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_map_field!(bindings);
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
+    fold_map_field!(per_app_disabled_gestures);
     fold_map_field!(camera_profiles);
     fold_map_field!(g_key_profile_names);
 
@@ -971,7 +973,10 @@ mod tests {
         let legacy = DeviceConfig {
             per_app_bindings: std::collections::BTreeMap::from([(
                 "com.example.App".into(),
-                std::collections::BTreeMap::from([(ButtonId::MiddleClick, Action::Copy)]),
+                std::collections::BTreeMap::from([(
+                    ButtonId::MiddleClick,
+                    crate::binding::Binding::Single(Action::Copy),
+                )]),
             )]),
             ..DeviceConfig::default()
         };
@@ -991,7 +996,7 @@ mod tests {
             device.per_app_bindings.get("com.example.App"),
             Some(&std::collections::BTreeMap::from([(
                 ButtonId::MiddleClick,
-                Action::Copy
+                crate::binding::Binding::Single(Action::Copy)
             )])),
             "the app overlay survives adoption"
         );

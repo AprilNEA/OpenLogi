@@ -638,7 +638,7 @@ mod tests {
             .per_app_bindings
             .insert(
                 "app".into(),
-                BTreeMap::from([(slot(3, GridKey::TopLeft), Action::Cut)]),
+                BTreeMap::from([(slot(3, GridKey::TopLeft), Binding::Single(Action::Cut))]),
             );
 
         cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {

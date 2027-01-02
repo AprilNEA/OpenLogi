@@ -15,9 +15,10 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, h_flex};
-use openlogi_core::binding::{Action, ButtonId, HeldDrag, default_binding};
+use openlogi_core::binding::{Action, Binding, ButtonId, HeldDrag, default_binding};
 
 use super::{ModelRect, MouseModelView, SIDE_GAP, set_control_hovered};
+use crate::state::BindingLayer;
 
 /// Either side, in rems.
 const CARD_PAD_X: f32 = 0.75;
@@ -322,12 +323,14 @@ pub(in crate::features::mouse) const fn drag_hold_icon(drag: HeldDrag) -> &'stat
 }
 
 /// In an app profile a button the app overrides runs the app's action, so its
-/// global held mode is left out.
+/// global drag is left out. `gesture_maps` already follows the open profile, but
+/// not the G-Shift layer, whose single actions replace the gestures.
 pub(super) fn callout_held_modes<G>(
     gesture_maps: &std::collections::BTreeMap<ButtonId, G>,
     drag_holds: &std::collections::BTreeMap<ButtonId, HeldDrag>,
     editing_app: bool,
-    overridden: Option<&std::collections::BTreeMap<ButtonId, Action>>,
+    layer: BindingLayer,
+    overridden: Option<&std::collections::BTreeMap<ButtonId, Binding>>,
 ) -> (
     Vec<ButtonId>,
     std::collections::BTreeMap<ButtonId, HeldDrag>,
@@ -335,7 +338,11 @@ pub(super) fn callout_held_modes<G>(
     let shown = |button: &ButtonId| {
         !editing_app || !overridden.is_some_and(|overrides| overrides.contains_key(button))
     };
-    let gesture_buttons = gesture_maps.keys().copied().filter(shown).collect();
+    let gesture_buttons = gesture_maps
+        .keys()
+        .copied()
+        .filter(|button| layer == BindingLayer::Normal || shown(button))
+        .collect();
     let drags = drag_holds
         .iter()
         .filter(|(button, _)| shown(button))

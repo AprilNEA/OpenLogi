@@ -1,6 +1,7 @@
 //! Button, thumb-wheel, gesture and Actions Ring edits, global and per-app.
 
 use super::*;
+use crate::state::BindingLayer;
 use openlogi_core::binding::LongPressBinding;
 
 #[test]
@@ -229,7 +230,10 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
             .config
             .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
             .per_app_overrides(&"com.apple.Safari".into()),
-        Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
+        Some(&BTreeMap::from([(
+            ButtonId::Back,
+            Binding::Single(Action::Undo)
+        )]))
     );
     assert!(
         state
@@ -312,7 +316,10 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
             .config
             .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
             .per_app_overrides(&"com.apple.Safari".into()),
-        Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
+        Some(&BTreeMap::from([(
+            ButtonId::Back,
+            Binding::Single(Action::Undo)
+        )]))
     );
     assert_eq!(
         state.editing_app(),
@@ -377,21 +384,85 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
 }
 
 #[test]
-fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
-    // The trap this guards: `set_gesture_mode` writes the device's global bindings,
-    // so honouring it here would change every application from a panel labelled
-    // with one.
-    let mut state = state_editing("com.apple.Safari");
-
+fn app_gesture_edits_preserve_global_and_reset_to_inheritance() {
+    let mut state = state_with_a_known_mouse();
+    let global = state.gesture_bindings().clone();
+    let _ = state.set_editing_app(Some("com.apple.Safari".into()));
     let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
+    let _ = state.commit_gesture_binding(ButtonId::DpiToggle, GestureDirection::Up, Action::Copy);
+    let custom = state.gesture_bindings()[&ButtonId::DpiToggle].clone();
+    assert_eq!(custom[&GestureDirection::Up], Action::Copy);
+    assert_eq!(
+        state
+            .editing_app_overrides()
+            .unwrap()
+            .get(&ButtonId::DpiToggle),
+        Some(&Binding::Gesture(custom.clone()))
+    );
+    let _ = state.set_editing_app(None);
+    assert_eq!(state.gesture_bindings(), &global);
 
+    let _ = state.set_editing_app(Some("com.apple.Safari".into()));
+    let _ = state.commit_gesture_mode(ButtonId::DpiToggle, false);
+    assert!(!state.gesture_bindings().contains_key(&ButtonId::DpiToggle));
+    let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
+    assert_eq!(state.gesture_bindings()[&ButtonId::DpiToggle], custom);
+    let _ = state.commit_gesture_mode(ButtonId::DpiToggle, false);
+    let _ = state.clear_app_binding(ButtonId::DpiToggle);
+    assert_eq!(state.gesture_bindings(), &global);
+    assert!(state.editing_app_overrides().is_none());
     assert!(
-        !state
+        state
             .config
             .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
-            .is_gesture_mode(ButtonId::DpiToggle),
-        "a per-app profile must not promote a button globally"
+            .per_app_disabled_gestures
+            .is_empty()
     );
+}
+
+#[test]
+fn app_direction_edit_snapshots_inherited_map_and_other_apps_remain_unchanged() {
+    let mut state = state_with_a_known_mouse();
+    let _ =
+        state.commit_gesture_binding(ButtonId::GestureButton, GestureDirection::Up, Action::Copy);
+    let global = state.gesture_bindings().clone();
+    let _ = state.set_editing_app(Some("com.apple.Safari".into()));
+    let _ = state.commit_gesture_binding(
+        ButtonId::GestureButton,
+        GestureDirection::Click,
+        Action::Paste,
+    );
+    let custom = state.gesture_bindings()[&ButtonId::GestureButton].clone();
+    assert_eq!(custom[&GestureDirection::Up], Action::Copy);
+    assert_eq!(custom[&GestureDirection::Click], Action::Paste);
+    let _ = state.set_editing_app(Some("com.example.Other".into()));
+    assert_eq!(state.gesture_bindings(), &global);
+    let _ = state.set_editing_app(None);
+    assert_eq!(state.gesture_bindings(), &global);
+
+    let key = ConfigKey::legacy_model(KNOWN_MOUSE_KEY);
+    let _ = state.set_editing_app(Some("com.apple.Safari".into()));
+    let _ = state.remove_all_app_profiles(&key, &"com.apple.Safari".into());
+    assert!(state.config.device(&key).per_app_bindings.is_empty());
+    assert_eq!(state.gesture_bindings(), &global);
+}
+
+/// The G-Shift layer holds single actions, so a gesture edit arriving while it is
+/// open must not reach the default profile's gestures.
+#[test]
+fn gesture_edits_in_the_gshift_layer_leave_the_default_profile_alone() {
+    let mut state = state_with_a_known_mouse();
+    let key = ConfigKey::legacy_model(KNOWN_MOUSE_KEY);
+    let _ = state.commit_gesture_mode(ButtonId::Back, true);
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    assert_eq!(state.binding_layer(), BindingLayer::GShift);
+    let before = state.config.device(&key).clone();
+
+    let _ = state.commit_gesture_mode(ButtonId::Back, false);
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, true);
+    let _ = state.commit_gesture_binding(ButtonId::Back, GestureDirection::Up, Action::Paste);
+
+    assert_eq!(state.config.device(&key), &before);
 }
 
 #[test]
@@ -405,7 +476,7 @@ fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     assert_eq!(
         state.gesture_bindings(),
         &global,
-        "the inspector cache keeps inherited gestures while per-app editing hides their controls"
+        "the inspector cache keeps inherited gestures while app edits stay scoped"
     );
 
     let _ = state.set_editing_app(None);
