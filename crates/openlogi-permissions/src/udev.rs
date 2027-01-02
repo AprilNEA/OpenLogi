@@ -44,7 +44,20 @@ use std::process::{Command, Stdio};
 /// The rules every package installs, byte for byte.
 const RULES: &str = include_str!("../../../packaging/linux/udev/70-openlogi.rules");
 
+/// The only rule lines an older release installed (v0.6.8 to v0.6.23). An
+/// unmodified copy of that file is ours: [`place_rules`] removes it when the
+/// package ships the rules, and replaces it with [`RULES`] otherwise.
+const FIRST_RELEASE_RULES: &str = r#"SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:046D:*", TAG+="uaccess"
+KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
+"#;
+
 /// Where the packages and `install.sh` put [`RULES`].
+const PACKAGED_RULES_DIR: &str = "/usr/lib/udev/rules.d";
+
+/// Where the root half and the Flatpak host command put [`RULES`]: the
+/// administrator's directory, since `/usr` may be read-only. udev prefers it
+/// over [`PACKAGED_RULES_DIR`], so a copy here outlives package upgrades.
 const RULES_DIR: &str = "/etc/udev/rules.d";
 const RULES_FILE: &str = "70-openlogi.rules";
 
@@ -194,13 +207,23 @@ pub enum InstallError {
     /// The host's rules belong to a package manager or sandbox.
     #[error("the udev rules on this system are managed by {0}")]
     Managed(RulesManager),
-    /// The rules file could not be written.
-    #[error("could not write {}: {error}", path.display())]
+    /// The rules file could not be written or removed.
+    #[error("could not update {}: {error}", path.display())]
     Write {
         /// The file being written.
         path: PathBuf,
         /// What the filesystem reported.
         error: io::Error,
+    },
+    /// The administrator's own copy has rules other than the bundled ones (or
+    /// cannot be read) and takes precedence over them.
+    #[error(
+        "{} differs from the bundled udev rules and takes precedence over them; remove it and try again to use the bundled rules",
+        path.display()
+    )]
+    Overridden {
+        /// The administrator's copy.
+        path: PathBuf,
     },
     /// A `udevadm` step failed.
     #[error("`udevadm {command}` failed: {detail}")]
@@ -213,12 +236,16 @@ pub enum InstallError {
 }
 
 /// Needs root. Writes nothing when the installed file already matches, so a
-/// package's copy is left untouched and the run only re-applies it.
+/// package's copy is left untouched and the run only re-applies it. When the
+/// package ships the rules, an unmodified OpenLogi copy in `/etc/udev/rules.d`
+/// is removed so the package copy takes effect. Refuses with
+/// [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a copy with
+/// other rules, which would take precedence over the bundled rules.
 pub fn install_rules() -> Result<(), InstallError> {
     if let Some(manager) = rules_manager() {
         return Err(InstallError::Managed(manager));
     }
-    write_rules(Path::new(RULES_DIR))?;
+    place_rules(Path::new(PACKAGED_RULES_DIR), Path::new(RULES_DIR))?;
     for args in UDEVADM_STEPS {
         udevadm(args)?;
     }
@@ -228,9 +255,68 @@ pub fn install_rules() -> Result<(), InstallError> {
     Ok(())
 }
 
+/// Makes the packaged copy in `packaged_dir` the one udev reads. When it
+/// holds [`RULES`], an unmodified OpenLogi copy in `admin_dir` is removed, so
+/// it cannot shadow the package after later upgrades. Otherwise a copy with
+/// the same rule lines is left alone, whatever its comments, and one with the
+/// first release's rule lines is replaced. Any other copy, or one that cannot
+/// be read, belongs to the administrator and is never changed. A dangling
+/// symlink counts as no copy.
+fn place_rules(packaged_dir: &Path, admin_dir: &Path) -> Result<(), InstallError> {
+    let path = admin_dir.join(RULES_FILE);
+    let overridden = || InstallError::Overridden { path: path.clone() };
+    let packaged = holds_rules(packaged_dir);
+    match fs::read(&path) {
+        Ok(current) => {
+            let current = std::str::from_utf8(&current).map_err(|_| overridden())?;
+            let first_release = rule_lines(current).eq(rule_lines(FIRST_RELEASE_RULES));
+            if !first_release && !rule_lines(current).eq(rule_lines(RULES)) {
+                Err(overridden())
+            } else if packaged {
+                remove_admin_copy(&path)
+            } else if first_release {
+                write_rules(admin_dir)
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if packaged {
+                return Ok(());
+            }
+            write_rules(admin_dir)
+        }
+        Err(_) => Err(overridden()),
+    }
+}
+
+/// Deletes the administrator's copy. A copy that is already gone counts as done.
+fn remove_admin_copy(path: &Path) -> Result<(), InstallError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(InstallError::Write {
+            path: path.to_path_buf(),
+            error,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The lines udev acts on: not blank and not comments. Compared exactly.
+fn rule_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('#')
+    })
+}
+
+/// Whether `dir` holds a `70-openlogi.rules` identical to [`RULES`].
+fn holds_rules(dir: &Path) -> bool {
+    fs::read(dir.join(RULES_FILE)).is_ok_and(|current| current == RULES.as_bytes())
+}
+
 fn write_rules(dir: &Path) -> Result<(), InstallError> {
     let path = dir.join(RULES_FILE);
-    if fs::read(&path).is_ok_and(|current| current == RULES.as_bytes()) {
+    if holds_rules(dir) {
         return Ok(());
     }
     let write_error = |error| InstallError::Write {
