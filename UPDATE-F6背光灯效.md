@@ -27,7 +27,7 @@
 按 F6 切换灯效时，屏幕会弹出小卡片显示当前模式（如「灯效：呼吸」），样式与原有的背光亮度提示一致，约 1.5 秒后自动消失。
 
 - 中文界面显示「灯效：呼吸」，英文界面显示 "Lighting effect: Breathing"。
-- 繁体中文（zh-TW / zh-HK）也已同步支持。
+- 繁体中文（zh-TW / zh-HK）及全部 24 个语言文件均已补齐灯效提示与动作名词条。
 
 ### 3. 修复：0x1982 背光协议 v4 解析报错 🐛
 K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 v3 解析，遇到未知状态值（如 6）直接报错。现已：
@@ -58,22 +58,24 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 | 文件 | 改动 |
 |---|---|
 | `crates/openlogi-core/src/binding/action.rs` | 新增 `CycleBacklightEffect` 动作（追加在枚举末尾，保持序列化兼容） |
-| `crates/openlogi-core/src/binding/effect.rs` | 新动作对应的展示分支 |
-| `crates/openlogi-hidpp/src/feature/backlight.rs` | `0x1982` v4 解析容错（未知状态/灯效值不再报错） |
-| `crates/openlogi-device/src/write/backlight.rs` | 读取按版本分支；v4 写入不碰模式位；新增 `cycle_backlight_effect_on` |
+| `crates/openlogi-core/src/binding/effect.rs` | 新动作归为 `Effect::AgentSide`（设备侧动作，不是 `Effect::None`） |
+| `crates/openlogi-hidpp/src/feature/backlight.rs` | `0x1982` v4 只解码低字节 options 与模式位，不再把 `nb_levels` 当能力位；未知状态/灯效值容错 |
+| `crates/openlogi-device/src/write/backlight.rs` | 读取按版本分支；v4 控件只提供实测可用的亮度与时长；新增 `cycle_backlight_effect_on`，写入前做 `0x0003` unit ID 预检 |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | 导出新函数 |
-| `crates/openlogi-agent-core/src/hardware.rs` | 新增 `cycle_backlight_effect_in_background`（带完成回调上报灯效编号） |
-| `crates/openlogi-agent-core/src/backlight_overlay.rs` | 新增 `show_effect`：发布带灯效编号的悬浮提示 |
-| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | 拦截 F6（CID 0x01b1）触发灯效循环；经 mpsc 通道上报结果 |
-| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | 给带背光键盘自动绑定 F6 |
-| `crates/openlogi-agent-core/src/runtime.rs` | 动作分发加 `CycleBacklightEffect` 分支 |
-| `crates/openlogi-ipc/src/ipc.rs` | `BacklightObservation` 加 `effect: Option<u8>` 字段；协议 v49→v50 |
-| `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | 把键盘上报通道接到 overlay 管理器 |
+| `crates/openlogi-agent-core/src/hardware.rs` | 新增 `cycle_backlight_effect_in_background`，走共享 `WriteOrder` 顺序票；确认生效后以 `info!` 记录灯效 |
+| `crates/openlogi-agent-core/src/backlight_overlay.rs` | 新增 `show_effect`：保留上一次亮度状态并发布带灯效编号的悬浮提示 |
+| `crates/openlogi-agent-core/src/runtime.rs` | 通过 `CycleBacklightSink` 把动作执行器解析出的循环请求交回当前键盘 watcher；短按与长按共用同一按键路径 |
+| `crates/openlogi-agent-core/src/orchestrator/shared_handles.rs` | 新增共享背光顺序 `backlight_order` 与循环转发器 `backlight_cycles` |
+| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | 不再拦截 F6 的 `ButtonDown`；在事件循环里按 `config_key` 核对 route、unit ID 与会话身份后发起写入，仅由仍占用槽位的会话发布灯效回报 |
+| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | 给带背光键盘自动绑定 F6，并填充 `unit_id` |
+| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation` 加 `effect: Option<u8>`；协议 v49→v50；新动作线格式断言 `"46"` |
+| `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | 把键盘上报通道接到 overlay 管理器，并装配共享背光句柄 |
 | `crates/openlogi-agent/src/tray_windows.rs` | 任务栏拉起 GUI 改为干净句柄启动（`Stdio::null`），并记录子进程退出码 |
 | `crates/openlogi-desktop/src/main.rs` + `Cargo.toml` | 主界面新增每日文件日志（`tracing-appender`，与 agent 同一套目录） |
 | `crates/openlogi-overlay/src/backlight.rs` | 渲染「灯效：模式名」卡片；未知编号回退显示数字 |
 | `crates/openlogi-overlay/src/ipc.rs` | 适配新字段 |
-| `crates/openlogi-ui/locales/{en,zh-CN,zh-TW,zh-HK}.toml` | 新增 7 个灯效词条 |
+| `crates/openlogi-ui/locales/*.toml`（24 个） | 新增 7 个灯效提示词条与「切换灯效」动作名 |
+| `docs/CONFIGURATION.md`、`docs/USAGE.md`、`README.md` | 补充 F6 默认绑定、覆盖方式与易失性说明 |
 
 ---
 
@@ -95,7 +97,8 @@ K868 的背光功能走的是 HID++ `0x1982` **v4** 版本，OpenLogi 原来按 
 
 ## 四、验证结果
 
-- 自动化测试全部通过：agent-core 1026 个、IPC 54 个、overlay 78 个、agent 150 个
+- 自动化测试全部通过：agent-core 1026 个、IPC 54 个、overlay 78 个、agent 150 个（当时版本）
+- 后续代码审查修复后复核：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（48/48 个测试组）全部通过
 - 真机验证：
   - `backlight status` 读取正常（level=4/7），不再报错
   - Fn+F6 灯效循环切换正常

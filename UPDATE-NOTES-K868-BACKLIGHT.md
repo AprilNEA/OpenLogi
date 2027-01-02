@@ -26,7 +26,7 @@ Press **Fn + F6** (or plain F6 with Fn-lock off) to cycle through the six predef
 ### 2. New: On-Screen Display for Effect Switching (OSD) 📺
 Switching effects with F6 pops a small OSD card naming the current mode (e.g. "Lighting effect: Breathing"), styled like the existing backlight-level OSD; it auto-dismisses after ~1.5 s.
 
-- Localized for English and Simplified/Traditional Chinese (zh-CN / zh-TW / zh-HK).
+- Localized across all 24 locale catalogs (English, zh-CN / zh-TW / zh-HK, and the remaining locales).
 
 ### 3. Fixed: Backlight Feature 0x1982 v4 Parsing Errors 🐛
 The K868's backlight runs HID++ `0x1982` **v4**; OpenLogi parsed it as v3 and failed on unknown status values (e.g. 6). Now:
@@ -57,22 +57,24 @@ Custom-built binaries carry no official signature, so security software (e.g. 36
 | File | Change |
 |---|---|
 | `crates/openlogi-core/src/binding/action.rs` | New `CycleBacklightEffect` action (appended last, keeps serialization compatible) |
-| `crates/openlogi-core/src/binding/effect.rs` | Presentation branch for the new action |
-| `crates/openlogi-hidpp/src/feature/backlight.rs` | Tolerant `0x1982` v4 parsing (unknown status/effect bytes no longer error) |
-| `crates/openlogi-device/src/write/backlight.rs` | Version-branched reads; v4 writes leave mode bits alone; new `cycle_backlight_effect_on` |
+| `crates/openlogi-core/src/binding/effect.rs` | Classify the new action as `Effect::AgentSide` (not `Effect::None`) |
+| `crates/openlogi-hidpp/src/feature/backlight.rs` | v4 decodes only the low options byte and mode bits; `nb_levels` is no longer treated as capability bits; tolerant of unknown status/effect bytes |
+| `crates/openlogi-device/src/write/backlight.rs` | Version-branched reads; v4 controls expose only the verified level and duration settings; new `cycle_backlight_effect_on` with a `0x0003` unit ID preflight check |
 | `crates/openlogi-device/src/write.rs` / `lib.rs` | Export the new function |
-| `crates/openlogi-agent-core/src/hardware.rs` | New `cycle_backlight_effect_in_background` (reports the effect byte on completion) |
-| `crates/openlogi-agent-core/src/backlight_overlay.rs` | New `show_effect`: publishes an effect-carrying OSD observation |
-| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | Intercept F6 (CID 0x01b1) to cycle effects; report via an mpsc channel |
-| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | Auto-bind F6 on backlit keyboards |
-| `crates/openlogi-agent-core/src/runtime.rs` | Dispatch branch for `CycleBacklightEffect` |
-| `crates/openlogi-ipc/src/ipc.rs` | `BacklightObservation.effect: Option<u8>`; protocol v49→v50 |
-| `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | Forward keyboard reports to the overlay manager |
+| `crates/openlogi-agent-core/src/hardware.rs` | New `cycle_backlight_effect_in_background` on the shared `WriteOrder` ticket; logs the confirmed effect at `info!` |
+| `crates/openlogi-agent-core/src/backlight_overlay.rs` | New `show_effect`: preserves the last reported level and publishes an effect-carrying OSD observation |
+| `crates/openlogi-agent-core/src/runtime.rs` | Hands resolved cycles to the current keyboard watcher via `CycleBacklightSink`; short and long presses share the common press path |
+| `crates/openlogi-agent-core/src/orchestrator/shared_handles.rs` | Shared `backlight_order` and `backlight_cycles` handles |
+| `crates/openlogi-agent-core/src/watchers/keyboard.rs` | No longer intercepts F6 `ButtonDown`; resolves `Cycle` in the event loop against route, unit ID and owning session, and publishes effects only while that session owns its slot |
+| `crates/openlogi-agent-core/src/orchestrator/keyboard.rs` | Auto-bind F6 on backlit keyboards and populate `unit_id` |
+| `crates/openlogi-ipc/src/ipc.rs` / `tests/wire_format.rs` | `BacklightObservation.effect: Option<u8>`; protocol v49→v50; wire assertion `"46"` for the new action |
+| `crates/openlogi-agent/src/startup.rs` / `lifecycle.rs` | Forward keyboard reports to the overlay manager and wire the shared backlight handles |
 | `crates/openlogi-agent/src/tray_windows.rs` | Tray launches the GUI with a clean handle table (`Stdio::null`) and logs the child's exit code |
 | `crates/openlogi-desktop/src/main.rs` + `Cargo.toml` | GUI gains a daily file log (`tracing-appender`, same state dir as the agent) |
 | `crates/openlogi-overlay/src/backlight.rs` | Render the "effect name" card; unknown bytes fall back to the numeric label |
 | `crates/openlogi-overlay/src/ipc.rs` | Adapt to the new field |
-| `crates/openlogi-ui/locales/{en,zh-CN,zh-TW,zh-HK}.toml` | Seven new effect strings |
+| `crates/openlogi-ui/locales/*.toml` (24 files) | Seven effect caption strings and the action name |
+| `docs/CONFIGURATION.md`, `docs/USAGE.md`, `README.md` | Document the default F6 binding, override path, and volatile behavior |
 
 ---
 
@@ -94,7 +96,8 @@ Originals are backed up in the install directory: `backup-original-20270101\`
 
 ## 4. Verification
 
-- All automated tests pass: agent-core 1026, IPC 54, overlay 78, agent 150
+- All automated tests pass: agent-core 1026, IPC 54, overlay 78, agent 150 (at the time of that build)
+- Re-verified after the follow-up review fixes: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (48/48 test binaries) all pass
 - On-device:
   - `backlight status` reads cleanly (level=4/7), no more errors
   - Fn+F6 cycles effects correctly
