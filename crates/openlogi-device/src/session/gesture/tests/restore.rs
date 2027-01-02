@@ -1,7 +1,8 @@
 use hidpp::protocol::v20::FeatureIndex;
 
+use super::session::{device_with_features, feature_calls};
 use super::*;
-use crate::session::capture_restore::CaptureRestorePlan;
+use crate::session::capture_restore::OwedControls;
 
 /// A control that was *already* diverted when the session armed it — an agent
 /// killed mid-session, or another Logitech app — must not be handed that state
@@ -174,7 +175,7 @@ async fn a_withdrawn_restore_drains_its_native_write_before_retargeting() {
     let shared = SharedChannel::new(channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![
@@ -190,7 +191,7 @@ async fn a_withdrawn_restore_drains_its_native_write_before_retargeting() {
                     ),
                 ],
             ),
-            ..CaptureRestorePlan::default()
+            ..OwedControls::default()
         },
     )
     .unwrap()
@@ -198,7 +199,8 @@ async fn a_withdrawn_restore_drains_its_native_write_before_retargeting() {
     let mut request = [0; 20];
     request[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, 0, 0xc3, 0x22]);
     let native = wire.hold_next_write_completion(RequestMatch::Hidpp20, &request);
-    let (next_raw, next_wire) = ScriptedRawHidChannel::with_responder(|r| Some(r.to_vec()));
+    let (next_raw, next_wire) =
+        ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[(0x1b04, 0x22)]));
     registry.replace_node(
         NodeId::from("next".to_owned()),
         [next.clone()],
@@ -239,7 +241,7 @@ async fn a_withdrawn_restore_drains_its_native_write_before_retargeting() {
         pending.retry_via(next, &registry).await,
         CaptureSessionOutcome::Restored
     ));
-    assert_eq!(next_wire.written_reports().len(), 2);
+    assert_eq!(feature_calls(&next_wire), [0x22, 0x22]);
 }
 
 #[tokio::test]

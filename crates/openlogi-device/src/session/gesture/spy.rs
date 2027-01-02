@@ -10,6 +10,7 @@ use hidpp::{
         CreatableFeature,
         mouse_button_spy::{MouseButtonSpyEvent, MouseButtonSpyFeature},
         onboard_profiles::{OnboardMode, OnboardProfilesFeature},
+        root::RootFeature,
     },
     protocol::{
         DeviceIndex,
@@ -23,7 +24,7 @@ use tracing::{debug, info, warn};
 
 use super::CapturedInput;
 use crate::SharedChannel;
-use crate::session::capture_restore::CaptureError;
+use crate::session::capture_restore::{CaptureError, listed_index};
 use crate::write::set_report_rate_on;
 
 /// Onboard state a capture session sets up.
@@ -396,6 +397,25 @@ struct SpyRestore {
 }
 
 impl HostRestore {
+    /// This restore with its feature indexes looked up through `root`, or
+    /// `None` when the device lists no `0x8100` there and so has no host mode
+    /// to leave.
+    pub(crate) async fn relocated(&self, root: &RootFeature) -> Result<Option<Self>, Hidpp20Error> {
+        let Some(onboard_index) = listed_index(root, OnboardProfilesFeature::ID).await? else {
+            return Ok(None);
+        };
+        let spy = match &self.spy {
+            Some(spy) => listed_index(root, MouseButtonSpyFeature::ID)
+                .await?
+                .map(|index| SpyRestore {
+                    index,
+                    baseline: spy.baseline.clone(),
+                }),
+            None => None,
+        };
+        Ok(Some(Self { onboard_index, spy }))
+    }
+
     /// `false` keeps the restore owed. A mouse found onboard completes it
     /// without a write, so a mapping-only failure, which still left host mode,
     /// stays stale until a power cycle: the retry has nothing it can do.

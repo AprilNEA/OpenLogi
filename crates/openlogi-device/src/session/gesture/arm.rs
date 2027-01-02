@@ -21,6 +21,7 @@ use hidpp::protocol::{
 };
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
+use openlogi_core::device::UnitId;
 use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
@@ -30,9 +31,9 @@ use super::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
-    ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
-    DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
-    release_change,
+    ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, DivertedControls,
+    HiResWheelRestore, OwedControls, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
+    release_change, unit_to_restore,
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
@@ -47,6 +48,8 @@ pub(super) struct ArmedControls {
     pub(super) thumb: Option<ArmedThumb>,
     pub(super) main_wheel: Option<ArmedMainWheel>,
     pub(super) onboard: Option<ArmedOnboard>,
+    /// See [`OwedControls::unit`].
+    pub(super) unit: Option<UnitId>,
 }
 
 /// A device exposes the thumb wheel either through `0x2150` or, without that
@@ -155,17 +158,19 @@ impl ArmedControls {
             thumb,
             main_wheel,
             onboard,
+            unit,
             ..
         } = self;
         PendingCaptureRestore::new(
             retired,
-            CaptureRestorePlan {
+            OwedControls {
                 reprog: reprog.and_then(DivertedControls::into_restore),
                 thumb: thumb.as_ref().map(ArmedThumb::restore),
                 main_wheel: main_wheel.as_ref().map(|wheel| {
                     HiResWheelRestore::new(wheel.feature_index, wheel.restore_resolution)
                 }),
                 host: onboard.as_ref().and_then(ArmedOnboard::restore),
+                unit,
                 ..Default::default()
             },
         )
@@ -214,7 +219,8 @@ pub(super) async fn arm_controls(
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
     let (device, plan) = read_until_stopped(shutdown, async {
-        let device = open_device(shared).await?;
+        let mut device = open_device(shared).await?;
+        armed.unit = unit_to_restore(&mut device).await?;
         let plan = plan_diverts(&device, chan, slot, spec, &mut armed).await?;
         Ok((device, plan))
     })

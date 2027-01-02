@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use futures_lite::future::poll_once;
 use hidpp::channel::{ChannelError, HidppChannel};
+use hidpp::device::Device;
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
@@ -20,7 +21,9 @@ use hidpp::protocol::{
     DeviceIndex,
     v20::{FeatureIndex, Hidpp20Error},
 };
+use openlogi_core::device::UnitId;
 use thiserror::Error;
+use tracing::debug;
 
 use super::capture::ReportingChangeStream;
 use super::gesture::HostRestore;
@@ -30,7 +33,7 @@ use crate::backend::BackendError;
 use crate::channel::registry::PublicationState;
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::thumbwheel::{self, ThumbwheelReporting};
-use crate::{ChannelRegistry, DeviceRoute, IoSuspended, SharedChannel};
+use crate::{ChannelRegistry, DeviceRoute, HidppOperation, IoSuspended, SharedChannel};
 
 /// Why a capture manager is stopping an active session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +318,24 @@ impl DivertedControls {
     }
 }
 
+/// The [`OwedControls::unit`] to arm `device` with. Read before the first
+/// divert: a control diverted with no record of its device could not be handed
+/// back on another route.
+pub(crate) async fn unit_to_restore(device: &mut Device) -> Result<Option<UnitId>, CaptureError> {
+    crate::write::unit_id(device, HidppOperation::ResolveFeature)
+        .await
+        .map_err(|error| CaptureError::Hidpp(error.to_string()))
+}
+
+/// The index of feature `id` on the device behind `root` now, or `None` when
+/// it lists no such feature.
+pub(crate) async fn listed_index(
+    root: &RootFeature,
+    id: u16,
+) -> Result<Option<FeatureIndex>, Hidpp20Error> {
+    Ok(root.get_feature(id).await?.map(|info| info.index))
+}
+
 /// The `0x2150` wheel's mode and rotation sign, or the diversion bit of
 /// Gestures2 gesture 46 on devices without `0x2150`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,8 +422,28 @@ pub(crate) enum CaptureStop {
 /// What a capture session writes to hand its controls back.
 ///
 /// One untimed attempt per control; a failed one leaves the whole plan owed.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CaptureRestorePlan {
+    /// `None` for a [detached](PendingCaptureRestore::detached) token, which
+    /// has nothing to write.
+    armed: Option<ArmedRestore>,
+}
+
+#[derive(Debug)]
+struct ArmedRestore {
+    /// The route capture armed on. The feature indexes in `controls` are that
+    /// route's: a device can list its features at other indexes on another
+    /// transport.
+    route: DeviceRoute,
+    controls: OwedControls,
+}
+
+/// The controls a capture session diverted, and the device it took them from.
+#[derive(Default)]
+pub(crate) struct OwedControls {
+    /// The `0x0003` unit ID of the device capture armed on, or `None` for a
+    /// device without that feature.
+    pub(crate) unit: Option<UnitId>,
     pub(crate) reprog: Option<ReprogRestore>,
     pub(crate) thumb: Option<ThumbwheelRestore>,
     pub(crate) main_wheel: Option<HiResWheelRestore>,
@@ -410,9 +451,10 @@ pub struct CaptureRestorePlan {
     pub(crate) g_keys: Option<GKeysRestore>,
 }
 
-impl fmt::Debug for CaptureRestorePlan {
+impl fmt::Debug for OwedControls {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CaptureRestorePlan")
+        f.debug_struct("OwedControls")
+            .field("has_unit", &self.unit.is_some())
             .field(
                 "reporting_count",
                 &self
@@ -428,8 +470,60 @@ impl fmt::Debug for CaptureRestorePlan {
     }
 }
 
-impl RestorePlan for CaptureRestorePlan {
-    async fn restore_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
+impl OwedControls {
+    /// These controls with every feature index looked up on `current`. A feature
+    /// that `current` does not list leaves nothing to restore there.
+    async fn relocated(&self, current: &SharedChannel) -> Result<Self, Hidpp20Error> {
+        let root = RootFeature::new(
+            Arc::clone(current.channel()),
+            current.device_index(),
+            FeatureIndex::ROOT,
+        );
+        let reprog = match &self.reprog {
+            Some(reprog) => listed_index(&root, reprog_controls::FEATURE_ID)
+                .await?
+                .and_then(|index| ReprogRestore::new(index, reprog.controls.clone())),
+            None => None,
+        };
+        let thumb = match self.thumb {
+            Some(ThumbwheelRestore::Thumbwheel { status, .. }) => {
+                listed_index(&root, ThumbwheelFeature::ID)
+                    .await?
+                    .map(|feature_index| ThumbwheelRestore::Thumbwheel {
+                        feature_index,
+                        status,
+                    })
+            }
+            thumb @ (Some(ThumbwheelRestore::Gesture46) | None) => thumb,
+        };
+        let main_wheel = match self.main_wheel {
+            Some(wheel) => listed_index(&root, HiResWheelFeature::ID)
+                .await?
+                .map(|index| HiResWheelRestore::new(index, wheel.resolution)),
+            None => None,
+        };
+        let host = match &self.host {
+            Some(host) => host.relocated(&root).await?,
+            None => None,
+        };
+        let g_keys = match self.g_keys {
+            Some(_) => listed_index(&root, GamingGKeysFeature::ID)
+                .await?
+                .map(GKeysRestore::new),
+            None => None,
+        };
+        Ok(Self {
+            unit: self.unit,
+            reprog,
+            thumb,
+            main_wheel,
+            host,
+            g_keys,
+        })
+    }
+
+    /// Write every recorded control back through these feature indexes.
+    async fn write_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
         let channel = Arc::clone(current.channel());
         let device_index = current.device_index();
         let mut restored = true;
@@ -502,6 +596,37 @@ impl RestorePlan for CaptureRestorePlan {
     }
 }
 
+impl RestorePlan for CaptureRestorePlan {
+    async fn restore_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
+        // Boxed: every session future holds this one, and a second plan and
+        // its lookups would make each of them that much larger.
+        Box::pin(async {
+            let Some(ArmedRestore { route, controls }) = &self.armed else {
+                return true;
+            };
+            if route == current.route() {
+                return controls.write_on(current, registry).await;
+            }
+            // The route was elected for the device that owes this restore, but
+            // another one can take a receiver slot before inventory sees it.
+            // Its features would be found just as well.
+            match crate::get_unit_id_on(current, HidppOperation::ResolveFeature).await {
+                Ok(unit) if unit == controls.unit => {}
+                Ok(_) => {
+                    debug!(route = %current.route(), "another device answers on the route; not restoring");
+                    return false;
+                }
+                Err(error) => return restore_result(Err(error), "unit ID read"),
+            }
+            match controls.relocated(current).await {
+                Ok(controls) => controls.write_on(current, registry).await,
+                Err(error) => restore_result(Err(error), "feature lookup"),
+            }
+        })
+        .await
+    }
+}
+
 /// Firmware ownership a capture session could not release.
 pub type PendingCaptureRestore = PendingRestore<CaptureRestorePlan>;
 
@@ -515,28 +640,21 @@ impl PendingCaptureRestore {
     /// Token aimed at `route` whose retry writes nothing and completes once that route is current.
     #[must_use]
     pub fn detached(route: DeviceRoute) -> Self {
-        Self::without_channel(
-            route,
-            CaptureRestorePlan {
-                reprog: None,
-                thumb: None,
-                main_wheel: None,
-                host: None,
-                g_keys: None,
-            },
-        )
+        Self::without_channel(route, CaptureRestorePlan::default())
     }
 
-    pub(crate) fn new(retired: &SharedChannel, plan: CaptureRestorePlan) -> Option<Self> {
-        if plan.reprog.is_none()
-            && plan.thumb.is_none()
-            && plan.main_wheel.is_none()
-            && plan.host.is_none()
-            && plan.g_keys.is_none()
+    pub(crate) fn new(retired: &SharedChannel, controls: OwedControls) -> Option<Self> {
+        if controls.reprog.is_none()
+            && controls.thumb.is_none()
+            && controls.main_wheel.is_none()
+            && controls.host.is_none()
+            && controls.g_keys.is_none()
         {
             return None;
         }
-        Some(Self::owing(retired, plan))
+        let route = retired.route().clone();
+        let armed = Some(ArmedRestore { route, controls });
+        Some(Self::owing(retired, CaptureRestorePlan { armed }))
     }
 }
 

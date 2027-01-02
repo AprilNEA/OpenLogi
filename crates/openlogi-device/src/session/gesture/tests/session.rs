@@ -6,6 +6,9 @@ use crate::channel::scripted::{
     ScriptedControl, feature_error, reporting_writes as control_writes,
     scripted_mouse as control_mouse,
 };
+use crate::session::capture_restore::{
+    GKeysRestore, HiResWheelRestore, OwedControls, ThumbwheelRestore,
+};
 use hidpp::channel::HidppChannel;
 use hidpp::feature::CreatableFeature as _;
 use hidpp::protocol::v20::FeatureIndex;
@@ -407,7 +410,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
     let pending = PendingCaptureRestore::new(
         &retired,
-        crate::session::capture_restore::CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -416,10 +419,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
                     PointerDivert::RawXy,
                 )],
             ),
-            thumb: None,
-            main_wheel: None,
-            host: None,
-            g_keys: None,
+            ..Default::default()
         },
     )
     .expect("one diverted control should require restoration");
@@ -494,7 +494,7 @@ fn diverted_gesture(
     let retired = SharedChannel::new(std::sync::Arc::clone(channel), route.clone());
     PendingCaptureRestore::new(
         &retired,
-        crate::session::capture_restore::CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -503,13 +503,247 @@ fn diverted_gesture(
                     PointerDivert::RawXy,
                 )],
             ),
-            thumb: None,
-            main_wheel: None,
-            host: None,
-            g_keys: None,
+            ..Default::default()
         },
     )
     .expect("one diverted control should require restoration")
+}
+
+/// Two transports of `0x046d` mice, for a handoff between them.
+const USB_ROUTE: DeviceRoute = DeviceRoute::Direct {
+    vendor_id: 0x046d,
+    product_id: 0xc08a,
+};
+const BLUETOOTH_ROUTE: DeviceRoute = DeviceRoute::Direct {
+    vendor_id: 0x046d,
+    product_id: 0xb020,
+};
+
+/// A device whose root lists `features` as `(feature ID, index)`. Any other
+/// index refuses its calls, as firmware does for a write that was meant for
+/// another feature.
+pub(super) fn device_with_features(
+    features: &'static [(u16, u8)],
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let index = request[2];
+        if index == 0 {
+            let id = u16::from_be_bytes([request[4], request[5]]);
+            let mut response = request.to_vec();
+            response[4..].fill(0);
+            response[4] = features
+                .iter()
+                .find(|(listed, _)| *listed == id)
+                .map_or(0, |(_, index)| *index);
+            return Some(response);
+        }
+        if features.iter().any(|(_, listed)| *listed == index) {
+            return Some(request.to_vec());
+        }
+        Some(feature_error(request, 0x07))
+    }
+}
+
+/// The feature index of every call the device received, without the lookups
+/// through its root.
+pub(super) fn feature_calls(handle: &crate::replay::ReplayChannelHandle) -> Vec<u8> {
+    handle
+        .written_reports()
+        .iter()
+        .map(|report| report[2])
+        .filter(|index| *index != 0)
+        .collect()
+}
+
+/// #2952: a mouse lists its features at other indexes over Bluetooth than
+/// over USB, so a restore armed on one must not write through the indexes of
+/// the other.
+#[tokio::test]
+async fn pending_restore_finds_its_features_again_on_another_transport() {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let (usb_raw, usb) = ScriptedRawHidChannel::with_responder(|_| None);
+        let retired = SharedChannel::new(scripted_channel(usb_raw).await, USB_ROUTE);
+        let (gaming, _mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
+        let host_mode = arm(&gaming, &three_slot_host_spec()).await;
+        let pending = PendingCaptureRestore::new(
+            &retired,
+            OwedControls {
+                reprog: ReprogRestore::new(
+                    FeatureIndex::new(0x08),
+                    vec![ArmedReporting::pointer(
+                        reprog_controls::ControlId(0x0056),
+                        reporting(false, None),
+                        PointerDivert::RawXy,
+                    )],
+                ),
+                thumb: Some(ThumbwheelRestore::new(FeatureIndex::new(0x09), None)),
+                main_wheel: Some(HiResWheelRestore::new(FeatureIndex::new(0x0b), None)),
+                host: host_mode.onboard.as_ref().unwrap().restore(),
+                g_keys: Some(GKeysRestore::new(FeatureIndex::new(0x0c))),
+                ..Default::default()
+            },
+        )
+        .expect("the session diverted controls");
+
+        let (bluetooth_raw, bluetooth) =
+            ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[
+                (0x1b04, 0x0a),
+                (0x2150, 0x0b),
+                (0x2121, 0x0c),
+                (0x8010, 0x0d),
+                (0x8100, 0x0e),
+                (0x8110, 0x0f),
+            ]));
+        let registry = ChannelRegistry::default();
+        registry.replace_node(
+            NodeId::from("bluetooth-node".to_owned()),
+            [BLUETOOTH_ROUTE],
+            scripted_channel(bluetooth_raw).await,
+        );
+
+        assert!(matches!(
+            pending.retry_via(BLUETOOTH_ROUTE, &registry).await,
+            CaptureSessionOutcome::Restored
+        ));
+        assert!(usb.written_reports().is_empty());
+        let mut written = feature_calls(&bluetooth);
+        written.sort_unstable();
+        written.dedup();
+        assert_eq!(written, [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
+    })
+    .await
+    .expect("the restore must finish on the new transport");
+}
+
+/// A transport that does not list a feature holds nothing of it to restore,
+/// so the debt must not block the successor session.
+#[tokio::test]
+async fn pending_restore_skips_a_feature_the_new_transport_lacks() {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let (usb_raw, _usb) = ScriptedRawHidChannel::with_responder(|_| None);
+        let pending = diverted_gesture(&USB_ROUTE, &scripted_channel(usb_raw).await);
+        let (bluetooth_raw, bluetooth) =
+            ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[]));
+        let registry = ChannelRegistry::default();
+        registry.replace_node(
+            NodeId::from("bluetooth-node".to_owned()),
+            [BLUETOOTH_ROUTE],
+            scripted_channel(bluetooth_raw).await,
+        );
+
+        assert!(matches!(
+            pending.retry_via(BLUETOOTH_ROUTE, &registry).await,
+            CaptureSessionOutcome::Restored
+        ));
+        assert!(feature_calls(&bluetooth).is_empty());
+    })
+    .await
+    .expect("the restore must finish without the missing feature");
+}
+
+/// A failed lookup says nothing about the device or its feature, so the
+/// restore stays owed and nothing is written through an unconfirmed index.
+#[tokio::test]
+async fn pending_restore_stays_owed_when_a_lookup_fails() {
+    for failing in [0x0003, 0x1b04] {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (usb_raw, _usb) = ScriptedRawHidChannel::with_responder(|_| None);
+            let pending = diverted_gesture(&USB_ROUTE, &scripted_channel(usb_raw).await);
+            let device = device_with_features(&[(0x1b04, 0x0a)]);
+            let (bluetooth_raw, bluetooth) =
+                ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+                    if request[2] == 0 && u16::from_be_bytes([request[4], request[5]]) == failing {
+                        return Some(feature_error(request, 0x08));
+                    }
+                    device(request)
+                });
+            let registry = ChannelRegistry::default();
+            registry.replace_node(
+                NodeId::from("bluetooth-node".to_owned()),
+                [BLUETOOTH_ROUTE],
+                scripted_channel(bluetooth_raw).await,
+            );
+
+            assert!(matches!(
+                pending.retry_via(BLUETOOTH_ROUTE, &registry).await,
+                CaptureSessionOutcome::RestorePending(_)
+            ));
+            assert!(feature_calls(&bluetooth).is_empty());
+        })
+        .await
+        .expect("the restore must end when its lookup fails");
+    }
+}
+
+/// Another device can take the elected receiver slot before inventory sees it.
+/// It lists the same features, so only its unit ID tells it apart.
+#[tokio::test]
+async fn pending_restore_leaves_another_device_on_the_elected_route_alone() {
+    const UNIT_INDEX: u8 = 0x02;
+    const OWN: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+    const OTHER: [u8; 4] = [0x9a, 0xbc, 0xde, 0xf0];
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let slot = DeviceRoute::Bolt {
+            receiver_uid: "receiver-a".into(),
+            slot: 2,
+        };
+        let (usb_raw, _usb) = ScriptedRawHidChannel::with_responder(|_| None);
+        let retired = SharedChannel::new(scripted_channel(usb_raw).await, USB_ROUTE);
+        let pending = PendingCaptureRestore::new(
+            &retired,
+            OwedControls {
+                reprog: ReprogRestore::new(
+                    FeatureIndex::new(0x08),
+                    vec![ArmedReporting::pointer(
+                        reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                        reporting(false, None),
+                        PointerDivert::RawXy,
+                    )],
+                ),
+                unit: Some(OWN.into()),
+                ..Default::default()
+            },
+        )
+        .expect("the session diverted a control");
+
+        let paired = Arc::new(Mutex::new(OTHER));
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let paired = Arc::clone(&paired);
+            let features = device_with_features(&[(0x0003, UNIT_INDEX), (0x1b04, 0x0a)]);
+            move |request| {
+                if request[2] != UNIT_INDEX {
+                    return features(request);
+                }
+                let mut response = vec![0u8; 20];
+                response[0] = 0x11;
+                response[1..4].copy_from_slice(&request[1..4]);
+                response[5..9].copy_from_slice(&*paired.lock().unwrap());
+                Some(response)
+            }
+        });
+        let registry = ChannelRegistry::default();
+        registry.replace_node(
+            NodeId::from("receiver-node".to_owned()),
+            [slot.clone()],
+            scripted_channel(raw).await,
+        );
+
+        let CaptureSessionOutcome::RestorePending(pending) =
+            pending.retry_via(slot, &registry).await
+        else {
+            panic!("the device that owes the restore is not on the route");
+        };
+        assert!(!feature_calls(&handle).contains(&0x0a));
+
+        *paired.lock().unwrap() = OWN;
+        assert!(matches!(
+            pending.retry(&registry).await,
+            CaptureSessionOutcome::Restored
+        ));
+        assert!(feature_calls(&handle).contains(&0x0a));
+    })
+    .await
+    .expect("both retries must finish");
 }
 
 #[tokio::test]
@@ -541,7 +775,7 @@ async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
             retired_channel,
         );
         let (successor_raw, successor_handle) =
-            ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
+            ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[(0x1b04, 0x22)]));
         registry.replace_node(
             NodeId::from("receiver-b-node".to_owned()),
             [successor_route.clone()],
@@ -562,8 +796,8 @@ async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
             "handoff must not time out against the receiver the device left"
         );
         assert_eq!(
-            successor_handle.written_reports().len(),
-            1,
+            feature_calls(&successor_handle),
+            [0x22],
             "native reporting must be restored before capture arms on the successor route"
         );
     }
@@ -591,7 +825,7 @@ async fn pending_restore_remembers_a_successor_route_that_appears_later() {
         }
     };
     let (successor_raw, successor_handle) =
-        ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
+        ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[(0x1b04, 0x22)]));
     registry.replace_node(
         NodeId::from("receiver-b-node".to_owned()),
         [successor_route],
@@ -603,8 +837,8 @@ async fn pending_restore_remembers_a_successor_route_that_appears_later() {
         CaptureSessionOutcome::Restored
     ));
     assert_eq!(
-        successor_handle.written_reports().len(),
-        1,
+        feature_calls(&successor_handle),
+        [0x22],
         "later retries must keep following the elected successor route"
     );
 }
@@ -671,7 +905,7 @@ async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
         CaptureSessionOutcome::Restored => panic!("the intermediate route is not published"),
     };
     let (latest_raw, latest_handle) =
-        ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
+        ScriptedRawHidChannel::with_dynamic_responder(device_with_features(&[(0x1b04, 0x22)]));
     registry.replace_node(
         NodeId::from("receiver-c-node".to_owned()),
         [latest.clone()],
@@ -684,8 +918,8 @@ async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
     ));
     assert!(origin_handle.written_reports().is_empty());
     assert_eq!(
-        latest_handle.written_reports().len(),
-        1,
+        feature_calls(&latest_handle),
+        [0x22],
         "a later publication must replace the route stored by the first handoff"
     );
 }
@@ -708,7 +942,7 @@ async fn replace_mid_restore(replies: bool) {
     let retired = SharedChannel::new(retired_channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &retired,
-        crate::session::capture_restore::CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -717,10 +951,7 @@ async fn replace_mid_restore(replies: bool) {
                     PointerDivert::RawXy,
                 )],
             ),
-            thumb: None,
-            main_wheel: None,
-            host: None,
-            g_keys: None,
+            ..Default::default()
         },
     )
     .expect("one diverted control should require restoration");
@@ -779,7 +1010,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
     let shared = SharedChannel::new(channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        crate::session::capture_restore::CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -788,10 +1019,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
                     PointerDivert::RawXy,
                 )],
             ),
-            thumb: None,
-            main_wheel: None,
-            host: None,
-            g_keys: None,
+            ..Default::default()
         },
     );
 
@@ -836,7 +1064,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
     let shared = SharedChannel::new(channel.clone(), route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        crate::session::capture_restore::CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -845,10 +1073,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
                     PointerDivert::RawXy,
                 )],
             ),
-            thumb: None,
-            main_wheel: None,
-            host: None,
-            g_keys: None,
+            ..Default::default()
         },
     );
     registry.replace_node(node.clone(), [sibling.clone()], channel.clone());
