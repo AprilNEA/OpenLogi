@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::ScrollBounce;
@@ -24,7 +24,7 @@ use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{LIST_FADE_H, list_fade};
-use crate::ui::theme::{Palette, Typography as _};
+use crate::ui::theme::{ContentWidth, Palette, Typography as _};
 
 type ValidationFn = Rc<dyn Fn(Option<PowerUserKind>, &mut gpui::App)>;
 
@@ -52,6 +52,16 @@ impl PowerUserInputs {
     }
 }
 
+/// Shortest the slot editor gets, whatever the window height
+const EDITOR_MIN_H: f32 = 420.;
+/// Window height taken by everything around the slot editor
+const EDITOR_VERTICAL_RESERVE: f32 = 240.;
+
+/// Height that fills the window below the page heading.
+pub(super) fn editor_height(viewport_height: Pixels) -> Pixels {
+    (viewport_height - px(EDITOR_VERTICAL_RESERVE)).max(px(EDITOR_MIN_H))
+}
+
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
@@ -60,7 +70,7 @@ pub(super) fn action_library(
     power_user: &PowerUserInputs,
     library_scroll: &ScrollHandle,
     pal: Palette,
-) -> impl IntoElement {
+) -> Div {
     let current_action = current.map(ActionRingEntry::action).cloned();
     let current_label = current_action
         .as_ref()
@@ -70,8 +80,8 @@ pub(super) fn action_library(
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(320.0))
-        .h(px(420.0))
+        .max_w(ContentWidth::Small.rems())
+        .h(px(EDITOR_MIN_H))
         .overflow_hidden()
         .rounded(pal.card_radius)
         .border_1()
@@ -106,6 +116,7 @@ pub(super) fn action_library(
         .child(action_rows_scroller(
             v_flex()
                 .p_1p5()
+                .pr_4()
                 .pb(px(LIST_FADE_H))
                 .when_some(current_action.as_ref(), |library, action| {
                     library.child(icon_editor(
@@ -149,7 +160,8 @@ pub(super) fn action_library(
                 .flex_none()
                 .border_t_1()
                 .border_color(pal.border)
-                .px_1p5()
+                .pl_1p5()
+                .pr_4()
                 .pb_2()
                 .child(shortcut_editor(slot, shortcut_input, power_user, pal)),
         )
